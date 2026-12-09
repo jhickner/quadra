@@ -93,17 +93,25 @@ class Store:
         ms = self.cfg.readable_markings(person)
         return [g["iri"] for g in self.cfg.graphs.values() if g["marking"] in ms]
 
+    def static_graphs(self):
+        return [g for g in list(self.cfg.graphs.values()) if g.get("iri") and not self.cfg.prefix_graph(g["key"])]
+
+    def prefix_markings(self):
+        return [(pre, (self.cfg.modules.get(m) or {}).get("marking") or "") for pre, m in self.cfg.graph_prefixes]
+
     async def sync_graph_meta(self):
-        if len(self.cfg.graphs) == self._meta_n:
+        if len(self.static_graphs()) == self._meta_n:
             return
         import asyncio
         if self._meta_lock is None:
             self._meta_lock = asyncio.Lock()
         async with self._meta_lock:
-            gs = [g for g in list(self.cfg.graphs.values()) if g.get("iri")]
-            if len(self.cfg.graphs) == self._meta_n:
+            gs = self.static_graphs()
+            if len(gs) == self._meta_n:
                 return
             iris, keys, marks = [g["iri"] for g in gs], [g["key"] for g in gs], [g.get("marking") or "" for g in gs]
+            pm = self.prefix_markings()
+            pres, pmarks = [p for p, _ in pm], [m for _, m in pm]
             async with self.pool.connection() as c:
                 async with c.transaction():
                     await c.execute("""insert into graph_meta (gid, iri, key, marking)
@@ -111,26 +119,34 @@ class Store:
                                        on conflict (gid) do update set iri = excluded.iri, key = excluded.key, marking = excluded.marking
                                        where (graph_meta.iri, graph_meta.key, graph_meta.marking) is distinct from (excluded.iri, excluded.key, excluded.marking)""",
                                     (iris, keys, marks))
-                    await c.execute("delete from graph_meta where not (iri = any(%s::text[]))", (iris,))
+                    await c.execute("""update graph_meta m set marking = x.m from unnest(%s::text[], %s::text[]) as x(p, m)
+                                       where starts_with(m.iri, x.p) and m.marking <> x.m""", (pres, pmarks))
+                    await c.execute("""delete from graph_meta where not (iri = any(%s::text[]))
+                                       and not exists (select 1 from unnest(%s::text[]) p where starts_with(iri, p))""", (iris, pres))
             self._meta_n = len(gs)
 
-    async def graph_validity(self, iris):
+    async def graph_validity(self, gs):
         await self.sync_graph_meta()
-        rows = await self.q("select iri, key, valid_from, valid_to, keys from graph_meta where iri = any(%s::text[]) order by key", (iris,))
+        rows = {r["iri"]: r for r in await self.q("select iri, key, valid_from, valid_to, keys from graph_meta where iri = any(%s::text[])", ([g["iri"] for g in gs],))}
         import datetime
         utc = datetime.timezone.utc
-        return [{"graph": r["key"], "iri": r["iri"], "valid_from": r["valid_from"].astimezone(utc).isoformat() if r["valid_from"] else None,
-                 "valid_to": r["valid_to"].astimezone(utc).isoformat() if r["valid_to"] else None, "keys": r["keys"]} for r in rows]
+        out = []
+        for g in sorted(gs, key=lambda g: g["key"]):
+            r = rows.get(g["iri"]) or {}
+            out.append({"graph": g["key"], "iri": g["iri"], "valid_from": r["valid_from"].astimezone(utc).isoformat() if r.get("valid_from") else None,
+                        "valid_to": r["valid_to"].astimezone(utc).isoformat() if r.get("valid_to") else None, "keys": r.get("keys") or []})
+        return out
 
     async def set_graph_validity(self, items):
         await self.sync_graph_meta()
-        iris = [x["iri"] for x in items]
         async with self.pool.connection() as c:
-            cur = await c.execute("""update graph_meta m set valid_from = x.f, valid_to = x.t, keys = coalesce(x.k, '{}')
-                                     from (select i, f, t, (select array_agg(e) from jsonb_array_elements_text(k) e) as k
-                                           from unnest(%s::text[], %s::timestamptz[], %s::timestamptz[], %s::jsonb[]) as u(i, f, t, k)) x
-                                     where m.iri = x.i""",
-                                  (iris, [x["valid_from"] for x in items], [x["valid_to"] for x in items], [json.dumps(x["keys"]) for x in items]))
+            cur = await c.execute("""insert into graph_meta (gid, iri, key, marking, valid_from, valid_to, keys)
+                                     select sp_intern(row(1, u.i, '', '')::rt), u.i, u.g, u.m, u.f, u.t,
+                                            coalesce((select array_agg(e) from jsonb_array_elements_text(u.k) e), '{}')
+                                     from unnest(%s::text[], %s::text[], %s::text[], %s::timestamptz[], %s::timestamptz[], %s::jsonb[]) as u(i, g, m, f, t, k)
+                                     on conflict (gid) do update set valid_from = excluded.valid_from, valid_to = excluded.valid_to, keys = excluded.keys""",
+                                  ([x["iri"] for x in items], [x["key"] for x in items], [x["marking"] for x in items],
+                                   [x["valid_from"] for x in items], [x["valid_to"] for x in items], [json.dumps(x["keys"]) for x in items]))
             return cur.rowcount
 
     async def readable_gids(self, person):

@@ -30,9 +30,10 @@ static const char *usage =
     "\n"
     "  init    schema= [reset=1] [closures=IRI ...]   install the runtime, create the dataset schema\n"
     "  whoami  schema=                                 the database user and whether the session is read-only\n"
-    "  query   schema= [as_of=N] [acl=IRI ...] [vis=1 [markings=M ...] [asof=TIME] [hide=KEY ...]] [limit=N] [timeout_ms=N] [max_cost=X] [max_patterns=N] [base=IRI] [sql=1] [plan=1] [fns=IRI=SQLFN ...]\n"
+    "  query   schema= [as_of=N] [acl=IRI ...] [vis=1 [markings=M ...] [graph_prefixes=PREFIX ...] [asof=TIME] [hide=KEY ...]] [limit=N] [timeout_ms=N] [max_cost=X] [max_patterns=N] [base=IRI] [sql=1] [plan=1] [fns=IRI=SQLFN ...]\n"
     "          [knn=IRI knn_sql=TEMPLATE] [settings=K]\n"
-    "          vis=1: graph_meta rows with a readable marking, valid at asof and without a hidden key, plus the default graph\n"
+    "          vis=1: graph_meta rows with a readable marking, valid at asof and without a hidden key, graphs under graph_prefixes\n"
+    "          without a graph_meta row, plus the default graph\n"
     "          part 0: SPARQL query; plan=1 answers the decoding SQL, vars and cost without running it;\n"
     "          settings=K: parts 1..2K are name and value pairs set with set_config for the query's transaction;\n"
     "          knn: triple patterns ?x <IRI> (\"text\"|<node> k \"exact\" \"model=ID\") run TEMPLATE as a subquery with column s,\n"
@@ -323,6 +324,14 @@ static int vis_word(ctx *c, const char *w, void *x) {
   return 1;
 }
 
+static int vis_prefix(ctx *c, const char *w, void *x) {
+  (void)c;
+  bput(x, " or starts_with(t.lex, ");
+  bsqlstr(x, w);
+  bput(x, ")");
+  return 1;
+}
+
 static int set_vis(ctx *c, req *r) {
   if (!arg(r, "vis")) return 1;
   buf b = {0};
@@ -342,6 +351,12 @@ static int set_vis(ctx *c, req *r) {
     bput(&b, " and not (m.keys && array[''");
     each_word(h, vis_word, c, &b);
     bput(&b, "]::text[])");
+  }
+  const char *pre = arg(r, "graph_prefixes");
+  if (pre && *pre) {
+    bput(&b, " union all select gr.id from graph gr join term t on t.id = gr.id where t.kind = 1 and (false");
+    each_word(pre, vis_prefix, c, &b);
+    bput(&b, ") and not exists (select 1 from graph_meta m where m.gid = gr.id)");
   }
   c->allow_sql = pbuf(c, &b);
   return 1;

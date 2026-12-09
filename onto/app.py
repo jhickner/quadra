@@ -241,8 +241,10 @@ class App:
         asof, hide = VIS.get()
         if isinstance(asof, Exception):
             raise asof
-        ms = sorted(m for m in self.cfg.readable_markings(person) if m)
-        return {"vis": "1", "markings": " ".join(ms), "asof": asof, "hide": " ".join(hide)}
+        rm = self.cfg.readable_markings(person)
+        ms = sorted(m for m in rm if m)
+        pre = [p for p, m in self.store.prefix_markings() if m in rm]
+        return {"vis": "1", "markings": " ".join(ms), "graph_prefixes": " ".join(pre), "asof": asof, "hide": " ".join(hide)}
 
     async def query(self, text, person, version=None, limit=None, run=None):
         lim = self.cfg.limits_for(person)
@@ -1265,9 +1267,12 @@ def make(app: App):
 
     def validity_graph(x):
         g = cfg.graphs.get(x) or cfg.graph_by_iri.get(x)
+        k = None if g else (x if cfg.prefix_graph(x) and cfg.dynamic_key(x) else cfg.dynamic_key_for_iri(x))
+        if not g and k and cfg.prefix_graph(k):
+            g = {"key": k, "iri": cfg.graph_iri(k), "marking": (cfg.modules.get(k.partition("/")[0]) or {}).get("marking", "")}
         if not g:
             raise Rejected(f"unknown graph {str(x)[:200]}", 404)
-        return g["iri"]
+        return g
 
     async def graph_validity(req, p):
         if req.method == "GET":
@@ -1288,7 +1293,8 @@ def make(app: App):
             f, t = vis_time(x.get("valid_from")), vis_time(x.get("valid_to"))
             if f and t and dt.datetime.fromisoformat(f) >= dt.datetime.fromisoformat(t):
                 raise Rejected(f"valid_from must be before valid_to for {x['graph']}")
-            items.append({"iri": validity_graph(x["graph"]), "valid_from": f, "valid_to": t, "keys": sorted(set(keys))})
+            g = validity_graph(x["graph"])
+            items.append({"iri": g["iri"], "key": g["key"], "marking": g.get("marking") or "", "valid_from": f, "valid_to": t, "keys": sorted(set(keys))})
         if not items:
             return err("graphs required")
         n = await app.store.set_graph_validity(items)

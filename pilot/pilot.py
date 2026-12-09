@@ -3380,6 +3380,31 @@ async def g_gprefix(S):
     rl = await j(await c.get("/api/rules?tab=graphs"))
     keys = [g["key"] for g in rl.get("graphs", [])]
     check("kb/*" in keys and not any(k.startswith("kb/T-") for k in keys), f"gprefix: the rules view lists the prefix, not each graph {len(keys)} {[k for k in keys if k.startswith('kb')][:5]}")
+    import psycopg
+    with psycopg.connect(S.db, autocommit=True) as db:
+        nm = db.execute("select count(*) from pilot_srv.graph_meta where starts_with(iri, %s)", (KB_G,)).fetchone()[0]
+    check(nm == 0, f"gprefix: graph_meta holds no row per prefix graph {nm}")
+    gq = "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s <urn:x:p/title> ?o } }"
+    ex = await j(await c.post("/api/query/explain", json={"query": gq}))
+    sql = ex.get("sql") or ""
+    check(f"starts_with(t.lex, '{KB_G}')" in sql and f"{KB_G}T-" not in sql and len(sql) < 4000,
+          f"gprefix: the graph access table takes the module prefix, not a list of its graphs {len(sql)} {sql[:300]}")
+    r = await c.post("/api/graphs/validity", json={"graphs": [{"graph": "kb/T-1", "valid_to": "2026-01-01"}, {"graph": f"{KB_G}T-2", "keys": ["K-1"]}]})
+    check(r.status_code == 200 and r.json().get("updated") == 2, f"gprefix: the board sets validity on graphs under a prefix by key or IRI {r.status_code} {r.text[:200]}")
+    it = {x["graph"]: x for x in (await j(await c.get("/api/graphs/validity", params=[("graph", "kb/T-1"), ("graph", f"{KB_G}T-3")]))).get("items", [])}
+    check((it.get("kb/T-1") or {}).get("valid_to", "").startswith("2026-01-01") and (it.get("kb/T-3") or {}).get("valid_to", 1) is None,
+          f"gprefix: validity reads back for prefix graphs with and without a row {it}")
+
+    async def kcount(**params):
+        r = await c.post("/sparql", content=gq, params=params, headers={"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"})
+        b = r.json()["results"]["bindings"] if r.status_code == 200 else []
+        return int(b[0]["n"]["value"]) if b else None
+
+    n1, n2, n3 = await kcount(), await kcount(asof="2026-06-01"), await kcount(hide="K-1")
+    check(n1 == KB_N + 1 and n2 == KB_N and n3 == KB_N, f"gprefix: asof and hide apply to graphs under a prefix {n1} {n2} {n3}")
+    with psycopg.connect(S.db, autocommit=True) as db:
+        nm = db.execute("select count(*) from pilot_srv.graph_meta where starts_with(iri, %s)", (KB_G,)).fetchone()[0]
+    check(nm == 2, f"gprefix: graph_meta keeps rows only for prefix graphs with validity {nm}")
     S.A = await S.serve("srv", "pilot_srv", S.cfg, S.port)
     S.c = S.A.as_("dev-admin")
     n = await S.count(S.c, "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s <urn:x:p/title> ?o } }")
