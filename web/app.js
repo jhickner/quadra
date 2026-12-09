@@ -388,6 +388,11 @@ async function route() {
     S.nav = null;
     return window.QuadraWorkbench.mount($('#app'), WB);
   }
+  if (path === '/graph') {
+    if (S.nav) S.nav.abort();
+    S.nav = null;
+    return window.QuadraGraphView.mount($('#app'), WB);
+  }
   if (!$('#view')) shell();
   const view = $('#view');
   if (!view) return;
@@ -1294,7 +1299,7 @@ async function boot() {
     const s = await api('/api/session');
     S.me = s.person; S.inst = s.instance; S.head = s.head; S.counts = s.counts; S.now = new Date(s.now); S.csrf = s.csrf || null; S.auth = s.auth; S.logins = 0;
     document.title = S.inst.name;
-    if (location.pathname !== '/') shell();
+    if (location.pathname !== '/' && location.pathname !== '/graph') shell();
     await route();
   } catch (e) { if (e.status !== 401) { $('#app').innerHTML = errHtml(e); bindRetry($('#app'), () => boot()); ready(e.status === 0 ? 'unreachable' : 'error'); } }
 }

@@ -37,7 +37,7 @@ function load() {
 }
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ tabs: W.tabs.map((t) => ({ id: t.id, name: t.name, text: t.text, ran: !!t.ran })), active: W.active, vtext: W.vec.text, vfilters: W.vec.filters, ver: W.ver }));
+    localStorage.setItem(KEY, JSON.stringify({ tabs: W.tabs.map((t) => ({ id: t.id, name: t.name, text: t.text, ran: !!t.ran, node: t.node })), active: W.active, vtext: W.vec.text, vfilters: W.vec.filters, ver: W.ver }));
   } catch (_) {}
 }
 
@@ -137,11 +137,13 @@ function shellHtml() {
       <button class="wb-ds" id="wbds" type="button"><i class="wb-dot"></i><span class="id mono" id="wbdsid"></span><span class="at mono" id="wbdsat"></span>${SVG.chev}</button>
       <span class="wb-stats mono" id="wbstats"></span>
     </div>
+    ${window.QuadraNav ? QuadraNav.html('workbench') : ''}
     <div class="wb-tr">
       <a class="wb-link" href="/search" data-nav>Browse</a>
       <button class="wb-link" id="wbexport" type="button">Export TTL</button>
       <button class="wb-icon" id="wbtheme" type="button" aria-label="Theme"></button>
       <button class="wb-primary" id="wbnew" type="button">New query</button>
+      ${window.QuadraNav ? QuadraNav.btn() : ''}
     </div>
   </header>
   <div class="wb-body">
@@ -158,7 +160,7 @@ function shellHtml() {
       </div>
       <div class="wb-res" id="wbres">
         <div class="wb-rh">
-          <div class="wb-rhl"><span class="wb-h">Results</span><span class="wb-cnt mono hidden" id="wbcnt"></span><span class="wb-ms mono" id="wbms"></span></div>
+          <div class="wb-rhl"><span class="wb-h">Results</span><span class="wb-cnt mono hidden" id="wbcnt"></span><span class="wb-ms mono" id="wbms"></span><a class="wb-link sm hidden" id="wbgraph" href="/graph" data-nav>Graph view</a></div>
           <div class="wb-rhr">
             <label class="wb-filter">${SVG.search()}<input id="wbfilter" placeholder="Filter rows" autocomplete="off"></label>
             <div class="wb-seg" id="wbview"><button data-v="table" class="on">Table</button><button data-v="json">JSON</button><button data-v="graph">Graph</button></div>
@@ -262,6 +264,7 @@ async function header() {
 
 function bind() {
   $('#wbtheme').addEventListener('click', () => { C.toggleTheme(); $('#wbtheme').innerHTML = C.themeIcon(); });
+  if (window.QuadraNav) QuadraNav.bind($('.wb-top'), C);
   $('#wbnew').addEventListener('click', () => newTab('', DEFAULT_Q, false));
   $('#wbexport').addEventListener('click', (e) => download('CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }', 'text/turtle', (C.inst.server || 'dataset') + '.ttl', e.currentTarget));
   $('#wbttl').addEventListener('click', (e) => {
@@ -784,7 +787,16 @@ function valHtml(c, first) {
   return esc(cellText(c));
 }
 
+function graphLink() {
+  const a = $('#wbgraph');
+  if (!a) return;
+  const t = activeTab();
+  a.classList.toggle('hidden', !t || !t.node);
+  if (t && t.node) a.setAttribute('href', '/graph?' + new URLSearchParams({ iri: t.node }));
+}
+
 function drawResults() {
+  graphLink();
   const r = W.res;
   const out = $('#wbout');
   if (!r) { clearResults(); return; }
@@ -844,7 +856,7 @@ function graphData(vars, rows, text) {
     if (!nodes.has(id)) {
       const lit = c.kind !== 'iri';
       if (lit) lits = true;
-      nodes.set(id, { id, label: lit ? cellText(c) : (c.qname || qname(c.iri)), lit, g: lit ? 0 : grp('?' + col), href: lit ? null : C.termHref(c.iri) });
+      nodes.set(id, { id, label: lit ? cellText(c) : (c.qname || qname(c.iri)), lit, g: lit ? 0 : grp('?' + col), href: lit ? null : C.termHref(c.iri), ghref: lit ? null : '/graph?' + new URLSearchParams({ iri: c.iri }) });
     }
     return nodes.get(id).id;
   };
@@ -993,7 +1005,10 @@ function openNode(u, el) {
   $$('#wbmatches .wb-match.sel').forEach((x) => { x.classList.remove('sel'); x.setAttribute('aria-selected', 'false'); });
   if (el) { el.classList.add('sel'); el.setAttribute('aria-selected', 'true'); }
   const v = iri(u);
-  newTab('Node ' + qname(u), `SELECT ?subject ?predicate ?object\nWHERE {\n  { VALUES ?subject { ${v} } ?subject ?predicate ?object }\n  UNION\n  { VALUES ?object { ${v} } ?subject ?predicate ?object }\n}\nORDER BY ?predicate ?subject ?object`, true);
+  const nt = newTab('Node ' + qname(u), `SELECT ?subject ?predicate ?object\nWHERE {\n  { VALUES ?subject { ${v} } ?subject ?predicate ?object }\n  UNION\n  { VALUES ?object { ${v} } ?subject ?predicate ?object }\n}\nORDER BY ?predicate ?subject ?object`, true);
+  nt.node = u;
+  save();
+  graphLink();
 }
 
 async function vecInit() {
