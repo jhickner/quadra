@@ -113,6 +113,8 @@ class App:
         if not same:
             await self.store.x(sch.decode())
             await self.store.x("insert into meta (key, val) values ('app_schema', %s) on conflict (key) do update set val = excluded.val", (sh,))
+        with open(os.path.join(HERE, "compact.sql"), "rb") as f:
+            await self.store.x(f.read().decode())
         have = await self.store.q1("select hash from app_config order by id desc limit 1")
         if not have or have["hash"] != self.cfg.hash:
             await self.store.x("insert into app_config (yaml, hash, by, at) values (%s, %s, %s, %s)",

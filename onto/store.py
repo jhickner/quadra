@@ -940,7 +940,7 @@ def turtle(qs, prefixes):
                 return t["value"]
             if dt:
                 q = prefixes.qname(dt)
-                if q:
+                if q and re.fullmatch(r"[A-Za-z][\w\-.]*:[\w:][\w\-.:]*", q) and not q.endswith("."):
                     used.add(q.split(":", 1)[0])
                     return '"' + terms.esc(t["value"]) + '"^^' + q
         return nt

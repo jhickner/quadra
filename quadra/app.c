@@ -493,6 +493,11 @@ int quadra_app_start(quadra_app *app, quadra_ctx *x) {
     }
     quadra_exec_cmd(c->pg, "insert into meta (key, val) values ('app_schema', $1) on conflict (key) do update set val = excluded.val", 1, shp, 0, &he);
   }
+  const quadra_asset *cmp = quadra_asset_get("compact.sql");
+  if (quadra_exec_cmd(c->pg, (const char *)cmp->data, 0, 0, 0, &e)) {
+    quadra_conn_close(c);
+    quadra_raise(x, 500, "%s", e.msg);
+  }
   quadra_conn_close(c);
   qj *have = Q10(x, "select hash from app_config order by id desc limit 1");
   if (!have || strcmp(qj_gs(have, "hash") ? qj_gs(have, "hash") : "", cfg->hash))

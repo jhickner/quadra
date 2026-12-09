@@ -278,6 +278,32 @@ static spc_rel *c_extend(spc *c, spc_rel *a, const sp_node *var, const sp_node *
     spc_rel_free(a);
     return 0;
   }
+  if ((e->type == SP_N_IRI || e->type == SP_N_LIT) && spc_rel_find(a, id) < 0) {
+    spc_sb *b = spc_sb_new();
+    spc_sb_appendall(b, "SELECT ");
+    int first = 1;
+    spc_rel_cols(c, b, a, "x", 1, &first);
+    spc_sep(b, &first);
+    if (ns(c) == 1) {
+      if (!c->d->const_slots(c, b, e)) {
+        spc_free(spc_fin(c, b));
+        spc_rel_free(a);
+        return 0;
+      }
+      spc_sb_appendf(b, " AS v%d%s FROM (%s) AS x", id, sfx(c, 0), a->sql);
+    } else {
+      for (int k = 0; k < ns(c); k++) spc_sb_appendf(b, "%scolumn%d AS v%d%s", k ? ", " : "", k + 1, id, sfx(c, k));
+      spc_sb_appendf(b, " FROM (%s) AS x, (VALUES (", a->sql);
+      if (!c->d->const_slots(c, b, e)) {
+        spc_free(spc_fin(c, b));
+        spc_rel_free(a);
+        return 0;
+      }
+      spc_sb_appendall(b, ")) AS vt");
+    }
+    spc_rel_add(c, a, id, 0);
+    return spc_rel_done(c, a, b);
+  }
   spc_scope s = {0};
   char A[16];
   spc_fresh(c, A, sizeof A, 'e');

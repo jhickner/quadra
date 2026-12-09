@@ -303,7 +303,7 @@ static void *ix_loop(void *arg) {
     if (setjmp(jb)) {
       quadra_log(QUADRA_WARN, "ix rebuild failed: %s", x.err.msg);
       pthread_mutex_lock(&app->mu);
-      snprintf(app->ix.error, sizeof app->ix.error, "%s", x.err.msg);
+      snprintf(app->ix.error, sizeof app->ix.error, "%.*s", (int)sizeof app->ix.error - 1, x.err.msg);
       app->ix.failed = 1;
       app->ix.full = 0;
       app->ix.passes++;

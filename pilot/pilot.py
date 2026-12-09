@@ -2,6 +2,7 @@ import argparse
 import datetime as dt
 from urllib.parse import parse_qs, urlparse
 import asyncio
+import glob
 import hashlib
 import json
 import math
@@ -16,6 +17,7 @@ import time
 import httpx
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 PY = os.path.join(ROOT, ".venv", "bin", "python")
 MODE = {"server": os.environ.get("PILOT_SERVER", "c"), "san": False}
 
@@ -88,6 +90,7 @@ SEEDS = {"pilot": (FIXTURE_CONFIG, "pilot/fixture"), "dgs_fw": ("examples/two-te
 TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "wb", "teammcp", "pin", "deploy", "vector"]
 BULK_GROUPS = ["bulk", "stream"]
 QUERY_GROUPS = ["qvalid", "qacl", "qfilter"]
+QPERF_GROUPS = ["qperf"]
 
 
 def seed_hash(schema="pilot"):
@@ -5562,32 +5565,36 @@ moda:Q-7 rdfs:label "Rail feature spec" .
 
 
 class Query:
-    def __init__(self, db, port):
-        self.db = db
+    def __init__(self, db, port, schema="pilot_query", name="query", config=None):
+        self.db, self.schema, self.name = db, schema, name
         self.port = free_port(port)
         self.base = f"http://127.0.0.1:{self.port}"
-        self.dir = os.path.join(SHOTS, "query")
-        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_SCHEMA="pilot_query", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
+        self.dir = os.path.join(SHOTS, name)
+        os.makedirs(self.dir, exist_ok=True)
+        self.config = config(self.dir) if config else os.path.join(ROOT, FIXTURE_CONFIG)
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_SCHEMA=schema, ONTO_CONFIG=self.config)
         self.proc = None
 
     async def cli(self, *args):
-        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_query", *args), cwd=ROOT, env=self.env,
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", self.schema, *args), cwd=ROOT, env=self.env,
                                        capture_output=True, text=True)
 
-    async def start(self):
-        os.makedirs(self.dir, exist_ok=True)
+    async def start(self, data=QDATA, seed=None):
         r = await self.cli("init", "--reset")
-        check(r.returncode == 0, f"query: init scratch schema {r.stderr[-300:]}")
-        for k, ttl in QDATA.items():
+        check(r.returncode == 0, f"{self.name}: init scratch schema {r.stderr[-300:]}")
+        if seed:
+            await seed(self)
+        for k, ttl in data.items():
             f = os.path.join(self.dir, k.replace("/", "-") + ".ttl")
             with open(f, "w") as fh:
                 fh.write(ttl)
             r = await self.cli("load", f, "--graph", k)
             check(r.returncode == 0 and '"applied": true' in r.stdout, f"query: load {k} {r.stdout[-200:]} {r.stderr[-200:]}")
-        self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_query", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
-                                     stdout=open(os.path.join(SHOTS, "server-query.log"), "w"), stderr=subprocess.STDOUT)
+        log = os.path.join(SHOTS, f"server-{self.name}.log")
+        self.proc = subprocess.Popen(cli_cmd("--schema", self.schema, "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
+                                     stdout=open(log, "w"), stderr=subprocess.STDOUT)
         if not await wait_http(self.base + "/api/login/fixtures", self.proc):
-            raise RuntimeError("query server did not start " + open(os.path.join(SHOTS, "server-query.log")).read()[-500:])
+            raise RuntimeError(f"{self.name} server did not start " + open(log).read()[-500:])
         self.A = Api(self.base)
         if MODE["server"] != "c":
             from onto.engine import Engine, default_path
@@ -5623,12 +5630,13 @@ class Query:
         st, rows = await self.sel(f"SELECT ?s WHERE {{ ?s <{QL}> ?l {where} }}", token, params, headers)
         return sorted(r[0].rsplit("/", 1)[-1] for r in rows) if st == 200 else (st, rows)
 
-    async def sql(self, q, markings="restricted spec-docs", **kw):
+    async def sql(self, q, markings="restricted spec-docs", asof=None, **kw):
         if MODE["server"] == "c":
-            r = await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_query", "sql", "--person", "admin", q), cwd=ROOT, env=self.env, capture_output=True, text=True)
+            r = await asyncio.to_thread(subprocess.run, cli_cmd("--schema", self.schema, "sql", "--person", "admin", *(["--asof", asof] if asof else []), q),
+                                        cwd=ROOT, env=self.env, capture_output=True, text=True)
             return r.stdout if r.returncode == 0 else f"error {r.stderr[-300:]}"
         try:
-            r = await self.E.call("query", [q], schema="pilot_query", union_default="1", vis="1", markings=markings, sql="1", **kw)
+            r = await self.E.call("query", [q], schema=self.schema, union_default="1", vis="1", markings=markings, sql="1", **({"asof": asof} if asof else {}), **kw)
             return r.get("sql", "")
         except Exception as e:
             return f"error {e}"
@@ -5695,8 +5703,8 @@ async def g_qacl(Q):
         mk = dict(db.execute("select key, marking from pilot_query.graph_meta").fetchall())
     check(n >= 9 and mk.get("hw/regdb") == "restricted" and mk.get("feature/moda") == "spec-docs", f"qacl: graph_meta mirrors the configured graphs and markings {n} {mk}")
     sql = await Q.sql(f"SELECT ?s WHERE {{ ?s <{QL}> ?l . OPTIONAL {{ GRAPH ?g {{ ?s ?p ?o }} }} }}")
-    check("sp_acl as materialized" in sql and "in (select id from sp_acl)" in sql and not re.search(r"\.g in \(\d", sql),
-          f"qacl: the allowed graphs are one CTE joined per pattern, not an id list {sql[:300]}")
+    check("sp_acl as not materialized (select gr.id from graph gr where" in sql and "in (select id from sp_acl)" in sql and not re.search(r"\.g in \(\d", sql),
+          f"qacl: the allowed graphs are one graph-table relation the planner probes per pattern, not an id list {sql[:300]}")
     con = await Q.labels("dev-contributor")
     check("Q-1" in con and "Q-9" not in con and "Q-10" not in con and "Q-7" not in con, f"qacl: a contributor sees unmarked graphs only {con}")
     ag = await Q.labels("dev-moda-fw-agent")
@@ -5772,6 +5780,145 @@ async def run_query(groups, db, port):
                 import traceback
                 check(False, f"group {g} raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
             print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await Q.close()
+
+
+QP_G, QP_NS = 20000, 3
+QP_KB = "https://example.org/kb/"
+QP_T0 = dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)
+QP_CUT = (QP_T0 + dt.timedelta(minutes=5 * int(QP_G * 0.84))).isoformat()
+
+
+def qp_seed_sync(db, schema):
+    import psycopg
+    rdf, rdfs = "http://www.w3.org/1999/02/22-rdf-syntax-ns#", "http://www.w3.org/2000/01/rdf-schema#"
+    with psycopg.connect(db, autocommit=True) as c:
+        lib = c.execute(f"select val from {schema}.meta where key = 'lib'").fetchone()[0]
+        c.execute(f"set search_path = {schema}, {lib}")
+        fixed = [rdf + "type", rdfs + "label", QP_KB + "Ticket", QP_KB + "status"] + [f"{QP_KB}status/S{i}" for i in range(8)]
+        for i in fixed:
+            c.execute("select sp_intern(row(1, %s, '', '')::rt)", (i,))
+        fid = dict(c.execute("select lex, id from term where kind = 1 and lex = any(%s)", (fixed,)).fetchall())
+        xs = c.execute("select sp_intern(row(1, 'http://www.w3.org/2001/XMLSchema#string', '', '')::rt)").fetchone()[0]
+        a = {"b": c.execute("select coalesce(max(id), 0) + 1 from term").fetchone()[0], "ng": QP_G + 1, "ns": QP_NS, "xs": xs}
+        a["sb"] = a["b"] + a["ng"]
+        a["lb"] = a["sb"] + a["ng"] * QP_NS
+        c.execute("""insert into term (id, kind, lex, dt, lang, h) select %(b)s + i - 1, 1, 'urn:x:g/T-' || i, null, '', sp_hash(1, 'urn:x:g/T-' || i, '', '')
+                     from generate_series(1, %(ng)s) i""", a)
+        c.execute("""insert into term (id, kind, lex, dt, lang, h)
+                     select %(sb)s + (g - 1) * %(ns)s + j, 1, s, null, '', sp_hash(1, s, '', '')
+                     from generate_series(1, %(ng)s) g, generate_series(0, %(ns)s - 1) j, lateral (select '""" + QP_KB + """T-' || g || '/i' || j as s) x""", a)
+        c.execute("""insert into term (id, kind, lex, dt, lang, h)
+                     select %(lb)s + (g - 1) * %(ns)s + j, 3, l, %(xs)s, '', sp_hash(3, l, 'http://www.w3.org/2001/XMLSchema#string', '')
+                     from generate_series(1, %(ng)s) g, generate_series(0, %(ns)s - 1) j, lateral (select 'Ticket ' || g || ' item ' || j as l) x""", a)
+        c.execute("select setval('term_seq', (select max(id) from term))")
+        a["v"] = c.execute("select coalesce(max(id), 0) + 1 from version").fetchone()[0]
+        c.execute("insert into version (id, changeset, adds) values (%(v)s, 0, %(ng)s::bigint * %(ns)s * 3)", a)
+        c.execute("insert into graph (id, added_in) select %(b)s + i - 1, %(v)s from generate_series(1, %(ng)s) i", a)
+        c.execute("""insert into graph_meta (gid, iri, key, marking, valid_from, valid_to, keys)
+                     select %(b)s + i - 1, 'urn:x:g/T-' || i, 'kb/T-' || i, '', %(t0)s::timestamptz + i * interval '5 minutes',
+                            case when i %% 7 = 0 then %(t0)s::timestamptz + (i + 500) * interval '5 minutes' end,
+                            case when i = 2 then '{QP-HIDE}'::text[] else '{}' end
+                     from generate_series(1, %(ng)s - 1) i""", dict(a, t0=QP_T0.isoformat()))
+        a["q0"] = c.execute("select coalesce(max(id), 0) from quad_head").fetchone()[0]
+        a["st"] = fid[QP_KB + "status/S0"]
+        for k, (p, o) in enumerate([(fid[rdf + "type"], str(fid[QP_KB + "Ticket"])), (fid[rdfs + "label"], "%(lb)s + (g - 1) * %(ns)s + j"),
+                                    (fid[QP_KB + "status"], "%(st)s + (g + j) %% 8")]):
+            c.execute(f"""insert into quad_head (id, g, s, p, o, added_in)
+                          select %(q0)s + ((g - 1) * %(ns)s + j) * 3 + {k + 1}, %(b)s + g - 1, %(sb)s + (g - 1) * %(ns)s + j, {p}, {o}, %(v)s
+                          from generate_series(1, %(ng)s) g, generate_series(0, %(ns)s - 1) j""", a)
+        c.execute("select setval('quad_seq', (select max(id) from quad_head))")
+        c.execute("select setval('version_seq', %(v)s)", a)
+        c.execute("delete from pred_stats")
+        c.execute("insert into pred_stats (p, part_group, n, ns, no) select p, 0, count(*), count(distinct s), count(distinct o) from quad_head group by p")
+        for tb in ("term", "graph", "graph_meta", "quad_head", "quad_hist", "pred_stats", "version"):
+            c.execute(f"analyze {tb}")
+        return c.execute("select count(*) from graph_meta where starts_with(iri, 'urn:x:g/')").fetchone()[0], lib
+
+
+def qp_plan_nodes(n):
+    yield n
+    for k in n.get("Plans", []):
+        yield from qp_plan_nodes(k)
+
+
+async def g_qperf(Q):
+    import psycopg
+    n = Q.seeded
+    check(n == QP_G, f"qperf: {QP_G:,} prefix graphs carry a validity row, one does not {n}")
+    mid, last = QP_G // 2, QP_G + 1
+    S = f"{QP_KB}T-{mid}/i0"
+    L = "http://www.w3.org/2000/01/rdf-schema#label"
+    qs = {"lookup": f"SELECT ?p ?o WHERE {{ <{S}> ?p ?o }}",
+          "bind": f"SELECT ?p ?o WHERE {{ BIND(<{S}> AS ?s) ?s ?p ?o }}",
+          "bind2": f"SELECT ?l ?st WHERE {{ BIND(<{S}> AS ?s) ?s <{L}> ?l . ?s <{QP_KB}status> ?st }}",
+          "bindlit": f"SELECT ?s WHERE {{ BIND(\"Ticket {mid} item 0\" AS ?l) ?s <{L}> ?l }}",
+          "graph": f"SELECT ?g WHERE {{ GRAPH ?g {{ <{S}> ?p ?o }} }}"}
+    with psycopg.connect(Q.db, autocommit=True) as db:
+        db.execute(f"set search_path = {Q.schema}, {Q.lib}")
+        for k, q in qs.items():
+            sql = (await Q.sql(q, markings="", asof=QP_CUT, graph_prefixes="urn:x:g/")).strip().splitlines()[-1:] or [""]
+            sql = sql[0]
+            if not sql.startswith(("select", "with")):
+                check(False, f"qperf: {k} translates {sql[:300]}")
+                continue
+            plan = db.execute("explain (format json) " + sql).fetchone()[0][0]["Plan"]
+            seq = sorted({x.get("Relation Name") for x in qp_plan_nodes(plan) if x["Node Type"] in ("Seq Scan", "CTE Scan")} - {None})
+            check(not seq, f"qperf: {k} at an asof cut reads graphs, validity rows and quads by index, no full scan {seq}")
+            best = min(db.execute("explain (analyze, format json) " + sql).fetchone()[0][0]["Execution Time"] for _ in range(3))
+            check(best < 50, f"qperf: {k} runs in {best:.1f} ms against {QP_G:,} graphs (under 50 ms)")
+        bplan = json.dumps(db.execute("explain (format json) " + (await Q.sql(qs["bind"], markings="", graph_prefixes="urn:x:g/")).strip().splitlines()[-1]).fetchone()[0])
+        check("sp_intern" not in bplan and re.search(r'"Index Cond": "\(s = \'?\d+', bplan), f"qperf: a BIND constant becomes the subject key of the triple pattern {bplan[:400]}")
+    a = {"asof": QP_CUT}
+    st, rows = await Q.sel(qs["lookup"], params=a)
+    st2, rows2 = await Q.sel(qs["bind"], params=a)
+    check(st == 200 and len(rows) == 3 and rows == rows2, f"qperf: a BIND-bound subject answers like the constant {st} {rows} {st2} {rows2}")
+    _, r3 = await Q.sel(qs["bind2"], params=a)
+    _, r4 = await Q.sel(qs["bindlit"], params=a)
+    check(r3 == [(f"Ticket {mid} item 0", f"{QP_KB}status/S{mid % 8}")] and r4 == [(S,)], f"qperf: BIND constants join two patterns and bind a literal object {r3} {r4}")
+    _, early = await Q.sel(qs["lookup"], params={"asof": QP_T0.isoformat()})
+    check(early == [], f"qperf: a graph is invisible before its valid_from {early}")
+    gone = f"{QP_KB}T-7/i0"
+    _, g1 = await Q.sel(f"SELECT ?o WHERE {{ <{gone}> <{L}> ?o }}", params=a)
+    _, g2 = await Q.sel(f"SELECT ?o WHERE {{ <{gone}> <{L}> ?o }}")
+    check(g1 == [] and len(g2) == 1, f"qperf: a graph past its valid_to drops out at the cut and shows without one {g1} {g2}")
+    _, h1 = await Q.sel(f"SELECT ?o WHERE {{ BIND(<{QP_KB}T-2/i0> AS ?s) ?s <{L}> ?o }}", params={"hide": "QP-HIDE"})
+    _, h2 = await Q.sel(f"SELECT ?o WHERE {{ BIND(<{QP_KB}T-2/i0> AS ?s) ?s <{L}> ?o }}")
+    check(h1 == [] and len(h2) == 1, f"qperf: hide keys drop a graph for BIND-bound queries {h1} {h2}")
+    _, nm = await Q.sel(f"SELECT ?o WHERE {{ <{QP_KB}T-{last}/i0> <{L}> ?o }}", params=a)
+    _, nmg = await Q.sel(f"SELECT ?g WHERE {{ GRAPH ?g {{ <{QP_KB}T-{last}/i0> <{L}> ?o }} }}", params=a)
+    check(nm == [(f"Ticket {last} item 0",)] and nmg == [(f"urn:x:g/T-{last}",)], f"qperf: a prefix graph without a validity row stays visible at any cut {nm} {nmg}")
+    _, cnt = await Q.sel(f"SELECT (COUNT(*) AS ?n) WHERE {{ ?s <{L}> ?l }}", params=a)
+    want = sum(1 for i in range(1, QP_G + 1) if QP_T0 + dt.timedelta(minutes=5 * i) <= dt.datetime.fromisoformat(QP_CUT)
+               and not (i % 7 == 0 and QP_T0 + dt.timedelta(minutes=5 * (i + 500)) <= dt.datetime.fromisoformat(QP_CUT))) * QP_NS + QP_NS
+    check(cnt == [(str(want),)], f"qperf: a full count at the cut covers exactly the graphs valid then {cnt} {want}")
+    cq = f'CONSTRUCT {{ <{S}> <{QP_KB}due> "2025-01-31"^^<http://www.w3.org/2001/XMLSchema#date> }} WHERE {{ }}'
+    for acc in ("*/*", "text/turtle"):
+        r = await Q.A.as_("dev-admin").post("/sparql", content=cq, headers={"Content-Type": "application/sparql-query", "Accept": acc})
+        used = sorted(set(re.findall(r"(?<![\w<\"])([A-Za-z][\w\-.]*):(?!//)", re.sub(r"<[^>]*>|@prefix[^\n]*|\"(?:[^\"\\\\]|\\\\.)*\"(?!\^)", "", r.text))))
+        declared = re.findall(r"@prefix ([\w\-.]*):", r.text)
+        short = acc == "*/*"
+        check(r.status_code == 200 and (not short or "xsd:date" in r.text and "@prefix xsd: <http://www.w3.org/2001/XMLSchema#>" in r.text) and set(used) <= set(declared),
+              f"qperf: Turtle ({acc}) declares xsd and every prefix it uses {used} {declared} {r.text[:300]}")
+
+
+async def run_qperf(groups, db, port):
+    Q = Query(db, port, schema="pilot_qperf", name="qperf", config=srv_config)
+
+    async def seed(Q):
+        Q.seeded, Q.lib = await asyncio.to_thread(qp_seed_sync, db, Q.schema)
+    try:
+        t = time.monotonic()
+        await Q.start(data={}, seed=seed)
+        print(f"qperf setup {time.monotonic() - t:.1f}s, server {Q.base}", flush=True)
+        t = time.monotonic()
+        try:
+            await g_qperf(Q)
+        except Exception as e:
+            import traceback
+            check(False, f"group qperf raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+        print(f"group qperf {time.monotonic() - t:.1f}s", flush=True)
     finally:
         await Q.close()
 
@@ -6034,14 +6181,15 @@ async def g_win(S):
         os.remove(os.path.join(gb, "obj", "qshacl.o"))
     if os.path.exists(gexe):
         os.remove(gexe)
-    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_AR={gcc[:-3]}ar", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
+    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_CXX={gcc[:-3]}g++", f"WIN_AR={gcc[:-3]}ar", f"WIN_RANLIB={gcc[:-3]}ranlib", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
                                 cwd=ROOT, capture_output=True, text=True)
     out = r.stdout + r.stderr
     warn = sorted(set(re.findall(r"-W(?:error=)?([a-z-]+)\]", out)))
     head = open(gexe, "rb").read(2) if os.path.exists(gexe) else b""
     check(r.returncode == 0 and head == b"MZ" and not warn, f"win: mingw gcc builds quadra.exe with -Wall -Wextra -Werror (clobbered, format, use-after-free) {r.returncode} {warn} {out[-600:]}")
-    nm = subprocess.run([gcc[:-3] + "nm", gexe], capture_output=True, text=True).stdout if head else ""
-    check(head and "__mingw_vsnprintf" not in nm and "__mingw_printf" not in nm, "win: quadra.exe formats through the UCRT printf, not mingw's")
+    objs = glob.glob(os.path.join(gb, "obj", "quadra", "*.o")) + [os.path.join(gb, "obj", n) for n in ("qshacl.o", "assets.o")]
+    nm = subprocess.run([gcc[:-3] + "nm", "-u"] + objs, capture_output=True, text=True).stdout if head else ""
+    check(head and "printf" in nm and not re.search(r"__mingw_\w*printf", nm), "win: quadra's own objects format through the UCRT printf, not mingw's")
 
 
 SRV_GROUPS = ["gprefix", "localonto", "win"]
@@ -7216,7 +7364,7 @@ async def run_ix(db, port):
 
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -7422,6 +7570,8 @@ async def main():
     qgroups = [g for g in groups if g in QUERY_GROUPS]
     if qgroups:
         runners.append(guard("query", run_query(qgroups, a.db, a.port + 400)))
+    if "qperf" in groups:
+        runners.append(guard("qperf", run_qperf(["qperf"], a.db, a.port + 1100)))
     agroups = [g for g in groups if g in AUTH_GROUPS]
     if agroups:
         runners.append(guard("auth", run_auth(agroups, a.db, a.port + 700)))
