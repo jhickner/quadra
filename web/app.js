@@ -402,6 +402,7 @@ async function routeInner(path, p, view) {
   } catch (e) {
     if (e.name === 'AbortError') throw e;
     if (e.status === 401) return;
+    if (e.status === 404) { view.innerHTML = '<div class="empty">Not found</div>'; ready('notfound'); return; }
     view.innerHTML = errHtml(e);
     bindRetry(view, () => route());
     ready(e.status === 0 ? 'unreachable' : 'error');

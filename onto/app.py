@@ -392,7 +392,7 @@ def make(app: App):
         if h.lower().startswith("bearer "):
             tok = h[7:].strip()
         tok = tok or req.cookies.get("onto_token")
-        p = cfg.tokens.get(tok) if tok else None
+        p = (cfg.tokens.get(tok) if tok else None) or cfg.open_person
         if not p:
             return None
         try:
