@@ -5724,7 +5724,7 @@ async def g_win(S):
         os.remove(os.path.join(gb, "obj", "qshacl.o"))
     if os.path.exists(gexe):
         os.remove(gexe)
-    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_AR={gcc[:-3]}ar", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
+    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_CXX={gcc[:-3]}g++", f"WIN_AR={gcc[:-3]}ar", f"WIN_RANLIB={gcc[:-3]}ranlib", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
                                 cwd=ROOT, capture_output=True, text=True)
     out = r.stdout + r.stderr
     warn = sorted(set(re.findall(r"-W(?:error=)?([a-z-]+)\]", out)))

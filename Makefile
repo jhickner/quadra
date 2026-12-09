@@ -20,6 +20,7 @@ WCC = $(WIN_CC) $(WINDEFS)
 WIN_CXX ?= zig c++ -target x86_64-windows-gnu
 WIN_AR ?= zig ar
 WIN_RANLIB ?= zig ranlib
+WIN_CXXLIB ?= $(if $(findstring zig,$(WIN_CXX)),-lc++,-lstdc++)
 WIN_PQ ?= $(B)/win/lib
 
 ifeq ($(SAN),1)
@@ -98,9 +99,9 @@ $(B)/bin/embed-assets$(EXE): quadra/tools/embed.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -o $@ $<
 
-$(B)/gen/assets.c: $(B)/bin/embed-assets$(EXE) $(WEB) onto/schema.sql
+$(B)/gen/assets.c: $(B)/bin/embed-assets$(EXE) $(WEB) onto/schema.sql onto/compact.sql
 	@mkdir -p $(dir $@)
-	$(B)/bin/embed-assets$(EXE) $@ schema.sql=onto/schema.sql $(foreach f,$(WEB),$(f)=$(f))
+	$(B)/bin/embed-assets$(EXE) $@ schema.sql=onto/schema.sql compact.sql=onto/compact.sql $(foreach f,$(WEB),$(f)=$(f))
 
 $(B)/gen/embed.flag: FORCE
 	@mkdir -p $(dir $@)
@@ -236,7 +237,7 @@ $(WB)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 
 $(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a $(if $(filter 1,$(EMBED)),$(WEMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
-	$(WCC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a $(if $(filter 1,$(EMBED)),$(WEMBED_LIB) -lc++) -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
+	$(WCC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a $(if $(filter 1,$(EMBED)),$(WEMBED_LIB) $(WIN_CXXLIB)) -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
 
 clean:
 	rm -rf build build-san build-fuzz
