@@ -554,6 +554,7 @@ select:disabled { cursor: default; opacity: .6; }
 .qfilters select, .qsel select, .sortsel { padding-right: 16px; background-position: right 0 center; }
 
 .tsecs { display: flex; flex-direction: column; gap: 22px; margin-bottom: 26px; }
+.tsecs.after { margin: 26px 0 0; }
 .tsec { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .tsh { display: flex; gap: 8px; align-items: baseline; font-size: 11px; line-height: 14px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
 .tsh .n { color: var(--faint); font-variant-numeric: tabular-nums; letter-spacing: 0; }

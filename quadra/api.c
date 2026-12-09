@@ -216,16 +216,22 @@ static const char *needs_me(quadra_ctx *x, const qj *p, quadra_params *pr) {
 static qj *counts(quadra_ctx *x, const qj *p) {
   quadra_params pr = {.a = A_};
   const char *f = needs_me(x, p, &pr);
-  qj *r = qj_at(quadra_qp(x, quadra_printf(A_, "select count(*) filter (where %s) as needs_me, count(*) as changesets, (select count(*) from workspace) as workspaces, "
-                                               "count(*) filter (where action = 'promote' and status in ('proposed', 'approved')) as promotions from cs", f), &pr), 0);
+  qj *nm = quadra_count_cap(x, quadra_printf(A_, "select 1 from cs where status = 'proposed' and %s", f), pr.n, pr.v, 0);
+  qj *ncs = quadra_count_cap(x, "select 1 from cs", 0, 0, 0);
+  qj *nws = quadra_count_cap(x, "select 1 from workspace", 0, 0, 0);
+  qj *npr = quadra_count_cap(x, "select 1 from cs where status in ('proposed', 'approved') and action = 'promote'", 0, 0, 0);
   const char *ms = quadra_pg_array(A_, quadra_cfg_readable_markings(CFG, A_, p));
   qj *dc = quadra_count_cap(x, "select 1 from ix where status = 'deprecated' and marking = any($1::text[])", 1, (const char *[]){ms}, 0);
   qj *o = obj(x);
   qj_set(o, "rules", qj_get(Q10(x, "select count(*) as n from approval_rule where active"), "n"));
-  qj_set(o, "needs_me", qj_get(r, "needs_me"));
-  qj_set(o, "changesets", qj_get(r, "changesets"));
-  qj_set(o, "workspaces", qj_get(r, "workspaces"));
-  qj_set(o, "promotions", qj_get(r, "promotions"));
+  qj_set(o, "needs_me", qj_at(nm, 0));
+  qj_set(o, "needs_me_capped", qj_at(nm, 1));
+  qj_set(o, "changesets", qj_at(ncs, 0));
+  qj_set(o, "changesets_capped", qj_at(ncs, 1));
+  qj_set(o, "workspaces", qj_at(nws, 0));
+  qj_set(o, "workspaces_capped", qj_at(nws, 1));
+  qj_set(o, "promotions", qj_at(npr, 0));
+  qj_set(o, "promotions_capped", qj_at(npr, 1));
   qj_set(o, "deprecations", qj_at(dc, 0));
   qj_set(o, "deprecations_capped", qj_at(dc, 1));
   return o;
@@ -295,8 +301,10 @@ static qj *h_term(call *c) {
   qj *t = quadra_term(x, iri, c->p, v, clamp(qint(c, "size", 50), 1, 200));
   qj *bad = term_or_redirect(c, iri, t);
   if (bad) return bad;
-  qj *oc = Q1(x, "select id from cs where status in ('proposed', 'approved') and subjects @> array[$1]::text[] order by id desc limit 1", iri);
-  qj_set(t, "open_changeset", oc ? quadra_cs_view(x, qj_gi(oc, "id", 0), c->p, 0) : qj_null(A_));
+  qj *oc = Q1(x, "with m as materialized (select id, status from cs where subjects @> array[$1]::text[]) "
+                 "select id from m where status in ('proposed', 'approved') order by id desc limit 1", iri);
+  qj *card = oc ? quadra_cs_card(x, qj_gi(oc, "id", 0)) : 0;
+  qj_set(t, "open_changeset", card ? card : qj_null(A_));
   qj_set(t, "watching", qj_bool(A_, watching(x, iri, c->p)));
   qj *one = qj_arr(A_);
   qj_push(one, qj_str(A_, iri));
@@ -349,7 +357,8 @@ static qj *h_term_changesets(call *c) {
   const char *iri = term_iri(c);
   long long size = clamp(qint(c, "size", 50), 1, 200);
   const char *before = qp(c, "before");
-  qj *rows = Q(x, "select id, title, status, author, action, updated from cs where subjects @> array[$1]::text[] and id < $2::bigint order by id desc limit $3", iri,
+  qj *rows = Q(x, "with m as materialized (select id from cs where subjects @> array[$1]::text[] and id < $2::bigint) "
+                  "select c.id, c.title, c.status, c.author, c.action, c.updated from cs c join (select id from m order by id desc limit $3) z using (id) order by c.id desc", iri,
                before && *before ? before : QUADRA_VMAX, quadra_i(x, size + 1));
   qj *items = qj_arr(A_), *r;
   QJ_EACH(i, r, rows) {
@@ -684,7 +693,8 @@ static qj *impact_of(quadra_ctx *x, const char *iri, const qj *p, const char *af
   long long t = quadra_tid(x, iri);
   const char *gids = quadra_pg_int_array(A_, quadra_readable_gids(x, p));
   qj *inc = quadra_count_cap(x, "select 1 from quad_head where o = $1 and g = any($2::bigint[])", 2, (const char *[]){quadra_i(x, t >= 0 ? t : -1), gids}, 0);
-  qj *oc = Q(x, "select id, title, status from cs where status in ('proposed', 'approved') and subjects @> array[$1]::text[] order by id desc limit 50", iri), *r;
+  qj *oc = Q(x, "with m as materialized (select id, status from cs where subjects @> array[$1]::text[]) "
+                "select c.id, c.title, c.status from cs c join (select id from m where status in ('proposed', 'approved') order by id desc limit 50) z using (id) order by c.id desc", iri), *r;
   qj *ocl = qj_arr(A_);
   QJ_EACH(i, r, oc) {
     qj *o = obj(x);

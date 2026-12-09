@@ -1863,7 +1863,7 @@ async def rects(pg, sels):
     return await pg.evaluate("(ss) => ss.map((s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; })", sels)
 
 
-async def g_terms(browser, base, A):
+async def g_terms(browser, base, A, db=None):
     c = A.as_("dev-admin")
     for q in ("", "rail", "register"):
         r = await j(await c.get("/api/search", params={"q": q} if q else {}))
@@ -1981,6 +1981,8 @@ async def g_terms(browser, base, A):
     check("https://example.org/lifecycle/description" in (sess["instance"].get("text_preds") or []), "terms text: text predicates come from config")
     for w, h, theme in ((1440, 900, "dark"), (390, 844, "light")):
         await terms_text(browser, base, w, h, theme)
+    if db:
+        await terms_scale(browser, db, int(base.rsplit(":", 1)[1]) + 950)
 
 
 async def terms_text(browser, base, w, h, theme):
@@ -4788,6 +4790,175 @@ async def run_gvscale(groups, db, port):
         await G.close()
 
 
+TS_N = int(os.environ.get("PILOT_TS_TICKETS") or 30000)
+TS_T = "https://example.org/fw/moda/tk/"
+TS_J = "https://example.org/fw/moda/jira#"
+TS_REQ_MS = float(os.environ.get("PILOT_TS_REQ_MS") or 500)
+TS_PAGE_S = float(os.environ.get("PILOT_TS_PAGE_S") or 2.0)
+
+
+def ts_data(d, n):
+    os.makedirs(d, exist_ok=True)
+    lit = lambda x: '"' + str(x).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    j = lambda x: f"<{TS_J}{x}>"
+    T = RDF_T
+    people = [f"<{TS_T}person/p{k:03d}>" for k in range(200)]
+    base = [f"{p} {GV_LBL} {lit(f'Person {k:03d}')} ." for k, p in enumerate(people)]
+
+    def tickets(v):
+        out = list(base)
+        for k in range(n):
+            tk = f"<{TS_T}TK-{k:05d}>"
+            rev = v if k % 3 == 0 else 0
+            desc = (f"h2. Summary\nRail {k} hangs after resume (rev {rev}).\n\nh3. Steps\n# Suspend\n# Resume\n* see [log|https://example.org/log/{k}]\n"
+                    "{code}\nwhile (!ready) {}\n{code}\n" + "\n".join(f"Note {i}: rail held high for {i * 10} ms" for i in range(8)))
+            out += [f"{tk} {T} <https://example.org/lifecycle/JiraIssue> .", f"{tk} {GV_LBL} {lit(f'TK-{k:05d} rail issue {k}')} .",
+                    f"{tk} <https://example.org/lifecycle/description> {lit(desc)} .", f"{tk} {j('status')} {lit(['Open', 'In Progress', 'Closed'][(k + rev) % 3])} .",
+                    f"{tk} {j('assignee')} {people[k % 200]} ."]
+            nc = 20 if k % 50 == 0 else 3 + k % 4
+            for c in range(nc):
+                cm = f"<{TS_T}TK-{k:05d}/c{c:02d}>"
+                out += [f"{tk} {j('hasComment')} {cm} .", f"{cm} {T} {j('Comment')} .", f"{cm} {j('body')} {lit(f'Comment {c} on {k}: checked rail.\nSecond line')} .",
+                        f"{cm} {j('author')} {people[(k + c) % 200]} .", f"{cm} {j('created')} {lit(f'2026-01-{1 + c % 28:02d}T{c % 24:02d}:00:00Z')} ."]
+        return out
+    files = {}
+    for v in range(3):
+        files[v] = os.path.join(d, f"tickets-v{v}.nt")
+        with open(files[v], "w") as f:
+            f.write("\n".join(tickets(v)) + "\n")
+    return files
+
+
+TS_SQL = """
+insert into cs (title, action, author, base_version, status, subjects, graphs, edits, required, created, updated, applied_version)
+select 'Jira sync ' || i, 'sparqlUpdate', 'dev-jira', 1, case when i %% 500 = 0 then 'proposed' else 'applied' end,
+       array['https://example.org/fw/moda/tk/TK-' || lpad(((i * 7) %% %(n)s)::text, 5, '0'), 'https://example.org/fw/moda/tk/TK-' || lpad(((i * 13) %% %(n)s)::text, 5, '0')],
+       '{feature/moda}', '[]', case when i %% 500 = 0 then '[{"group": "moda-fw-owners", "quorum": 1}]'::jsonb else '[]'::jsonb end,
+       now() - make_interval(secs => i), now() - make_interval(secs => i), null
+from generate_series(1, %(ncs)s) i;
+insert into cs (title, action, author, base_version, status, subjects, graphs, edits, created, updated, applied_version)
+select 'Jira import ' || i, 'importRdf', 'dev-jira', 1, 'applied', (select array_agg(lex) from term where kind = 1 and starts_with(lex, 'https://example.org/fw/moda/tk/')),
+       '{feature/moda}', (select jsonb_agg(jsonb_build_array(1, 'g', 's' || k, 'p', 'o' || k)) from generate_series(1, 20000) k), now() - make_interval(days => i), now() - make_interval(days => i), 1
+from generate_series(1, 6) i;
+insert into cs (title, action, author, base_version, status, subjects, graphs, edits, adds, required, created, updated)
+select 'Jira import pending', 'importRdf', 'dev-jira', 3, 'approved', (select array_agg(lex) from term where kind = 1 and starts_with(lex, 'https://example.org/fw/moda/tk/')),
+       '{feature/moda}', (select jsonb_agg(jsonb_build_array(1, '<https://example.org/fw/graph/feature/moda>', '<https://example.org/fw/moda/tk/TK-' || lpad((k %% %(n)s)::text, 5, '0') || '>',
+       '<https://example.org/lifecycle/description>', '"Rail ' || k || ' hangs after resume. ' || repeat(md5(k::text), 12) || '"')) from generate_series(1, 300000) k),
+       300000, '[{"group": "moda-fw-owners", "quorum": 1}]', now(), now();
+insert into comment (target, person, body, at)
+select 'https://example.org/fw/moda/tk/TK-' || lpad((i %% %(n)s)::text, 5, '0'), 'dev-admin', 'Discussion ' || i, now() - make_interval(secs => i)
+from generate_series(1, %(ncm)s) i;
+analyze
+"""
+
+
+class TermScale:
+    def __init__(self, db, port):
+        self.db, self.port = db, free_port(port)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.dir = os.path.join(SHOTS, "ts")
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG), QUADRA_SLOW_MS="200")
+        self.proc = None
+
+    async def cli(self, *args):
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_ts", *args), cwd=ROOT, env=self.env, capture_output=True, text=True)
+
+    async def start(self):
+        import inspect
+        import psycopg
+        stamp = hashlib.sha256((inspect.getsource(ts_data) + TS_SQL + str(TS_N)).encode()).hexdigest()[:16]
+        seeded = False
+
+        def have():
+            try:
+                with psycopg.connect(self.db, autocommit=True) as c:
+                    r = c.execute("select val from pilot_ts.meta where key = 'ts_stamp'").fetchone()
+                    return r and r[0]
+            except Exception:
+                return None
+        if await asyncio.to_thread(have) != stamp:
+            files = await asyncio.to_thread(ts_data, self.dir, TS_N)
+            r = await self.cli("init", "--reset")
+            check(r.returncode == 0, f"terms scale: init {r.stderr[-300:]}")
+            for v in range(3):
+                r = await self.cli("load", files[v], "--graph", "feature/moda", "--replace")
+                check(r.returncode == 0 and '"applied": true' in r.stdout, f"terms scale: load v{v} {r.stdout[-200:]} {r.stderr[-300:]}")
+
+            def extra():
+                with psycopg.connect(self.db, autocommit=True) as c:
+                    c.execute("set search_path = pilot_ts, public")
+                    for stmt in TS_SQL.split(";"):
+                        if stmt.strip():
+                            c.execute(stmt, {"n": TS_N, "ncs": 60000, "ncm": 60000})
+                    c.execute("insert into meta values ('ts_stamp', %s) on conflict (key) do update set val = excluded.val", (stamp,))
+            await asyncio.to_thread(extra)
+            seeded = True
+        self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_ts", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
+                                     stdout=open(os.path.join(SHOTS, "server-ts.log"), "w"), stderr=subprocess.STDOUT)
+        if not await wait_http(self.base + "/api/login/fixtures", self.proc):
+            raise RuntimeError("terms scale server did not start " + open(os.path.join(SHOTS, "server-ts.log")).read()[-500:])
+        return seeded
+
+    async def close(self):
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+async def terms_scale(browser, db, port):
+    from urllib.parse import quote
+    S = TermScale(db, port)
+    try:
+        t0 = time.monotonic()
+        seeded = await S.start()
+        MODE["ts_seeded"] = seeded
+        print(f"  terms scale: setup {time.monotonic() - t0:.1f}s{' (seeded)' if seeded else ''}, server {S.base}", flush=True)
+        async with httpx.AsyncClient(base_url=S.base, headers={"Authorization": "Bearer dev-admin"}, timeout=60) as c:
+            sess = await j(await c.get("/api/session"))
+            k = sess.get("counts") or {}
+            check(k.get("changesets") == 10000 and k.get("changesets_capped") is True and k.get("needs_me_capped") is False, f"terms scale: session counts are capped {k}")
+        ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+        ctx.set_default_timeout(30000)
+        await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": S.base}])
+        pg = await ctx.new_page()
+        errs, live, reqs = [], {}, []
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.on("request", lambda r: live.__setitem__(r, time.monotonic()) if "/api/" in r.url else None)
+
+        def done(r):
+            if r in live:
+                reqs.append((r.url.split("/api/")[1].split("?")[0] + ("?" + r.url.split("tab=")[1].split("&")[0] if "tab=" in r.url else ""), (time.monotonic() - live.pop(r)) * 1000))
+        pg.on("requestfinished", done)
+        pg.on("requestfailed", done)
+        T = TS_T + "TK-00050"
+        t = time.monotonic()
+        await pg.goto(S.base + "/term?tab=facts&iri=" + quote(T, safe=""))
+        await wait_ready(pg, "term", -1)
+        page_s = time.monotonic() - t
+        print(f"  terms scale: term page {page_s * 1000:.0f} ms", flush=True)
+        check(page_s <= TS_PAGE_S, f"terms scale: term page under {TS_PAGE_S:.1f}s ({page_s:.2f}s)")
+        check(await pg.locator("table[data-list=facts] tbody tr").count() >= 2 and await pg.locator(".cs-card").count() == 1, "terms scale: facts and open change set card shown")
+        check(await pg.locator(".tsec[data-sec=comments] .tcm").count() == 20 and await pg.locator(".tsec[data-sec=text] .titem").count() == 1, "terms scale: text and 20 comments shown")
+        for tab in ("links", "history", "changesets", "comments", "facts"):
+            s = await seq(pg)
+            await pg.click(f".tabs [data-tab={tab}]")
+            await wait_ready(pg, "term", s)
+        for path, ms in sorted(reqs, key=lambda x: -x[1])[:6]:
+            print(f"  terms scale: {path} {ms:.0f} ms", flush=True)
+        slow = [(p, round(ms)) for p, ms in reqs if ms > TS_REQ_MS]
+        check(reqs and not slow, f"terms scale: every term page request under {TS_REQ_MS:.0f} ms {slow[:6]}")
+        log = open(os.path.join(SHOTS, "server-ts.log")).read()
+        bad = [l[:160] for l in log.splitlines() if "slow sql" in l and "from cs" in l]
+        check(not bad, f"terms scale: no slow change set reads {bad[:2]}")
+        check(not errs, f"terms scale: no page errors {errs[:2]}")
+        await ctx.close()
+    finally:
+        await S.close()
+
+
 VEC = "https://example.org/vec/"
 VOCAB = ["power", "rail", "suspend", "fan", "noise", "thermal", "boot", "hang", "display", "flicker", "audio", "crackle", "usb", "drop", "memory", "leak"]
 TOPICS = [("power", "rail"), ("fan", "noise"), ("thermal", "boot"), ("display", "flicker"), ("audio", "crackle"), ("usb", "drop"), ("memory", "leak"), ("boot", "hang")]
@@ -6750,7 +6921,7 @@ async def main():
                     if "vdiff" in par:
                         jobs.append(g_vdiff(browser, base, A, a.db))
                     if "terms" in par:
-                        jobs.append(g_terms(browser, base, A))
+                        jobs.append(g_terms(browser, base, A, a.db))
                     res = await asyncio.gather(*jobs, return_exceptions=True)
                     for g, r in zip(par, res):
                         if isinstance(r, Exception):
@@ -6814,7 +6985,7 @@ async def main():
         for n in reports[:3]:
             print(open(os.path.join(sdir, n)).read()[-2000:])
     dt = time.monotonic() - t0
-    budget = a.budget + (60 if seeded else 0) + (150 if MODE["san"] else 0) + (20 if embed_task else 0) + (40 if MODE["server"] == "py" else 0)
+    budget = a.budget + (60 if seeded else 0) + (240 if MODE.get("ts_seeded") else 0) + (150 if MODE["san"] else 0) + (20 if embed_task else 0) + (40 if MODE["server"] == "py" else 0)
     print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {budget:.0f}s)")
     if dt > budget:
         print("FAIL over budget")
