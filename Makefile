@@ -71,8 +71,12 @@ vendor-shacl:
 	rm -rf $(QS) && mkdir -p $(QS) && git -C $(QUADRA_SHACL) archive $$rev src include | tar -x -C $(QS) && \
 	echo $$rev > $(QS)/REVISION && echo "$(QS) at $$rev"
 
-$(SB)/lib/libsparql_pg.a: FORCE
+SPARQL_SRCS := $(shell find $(SRC) -type f \( -name '*.c' -o -name '*.h' -o -name '*.sql' -o -name Makefile \))
+
+$(B)/lib/libsparql_pg.a: $(SPARQL_SRCS)
 	@$(MAKE) -s -C $(SRC) B=$(SB) OPT="$(OPT)" $(SB)/lib/libsparql_pg.a
+	@mkdir -p $(dir $@)
+	cp $(SB)/lib/libsparql_pg.a $@
 	@touch $@
 
 $(B)/bin/embed-assets: quadra/tools/embed.c
@@ -107,13 +111,13 @@ $(EMBED_LIB):
 $(EMBED_MODEL):
 	$(MAKE) -C $(QEMBED)/embed model
 
-$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql_pg.a $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
+$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/lib/libsparql_pg.a $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
+	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
 
-$(B)/bin/onto-engine$(EXE): engine/onto-engine.c $(SB)/lib/libsparql_pg.a
+$(B)/bin/onto-engine$(EXE): engine/onto-engine.c $(B)/lib/libsparql_pg.a
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -g -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm
+	$(CC) -O2 -g -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(B)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm
 
 $(WB)/bin/onto-engine.exe: engine/onto-engine.c FORCE
 	@mkdir -p $(WB)/tools $(dir $@)

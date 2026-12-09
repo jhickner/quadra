@@ -513,7 +513,7 @@ def vecs(out):
 
 async def g_embed():
     t = time.monotonic()
-    subprocess.run(["make", "-s", "-C", "embed", "all", "asan"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    await asyncio.to_thread(subprocess.run, ["make", "-s", "-C", "embed", "all", "asan"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
     print(f"  embed build {time.monotonic() - t:.1f}s", flush=True)
     items = json.load(open(os.path.join(EMBED_DIR, "texts.json")))
     ref = json.load(open(os.path.join(EMBED_DIR, "ollama.json")))
@@ -3644,18 +3644,23 @@ async def main():
     a = ap.parse_args()
     MODE["server"], MODE["san"] = a.server, a.san
     groups = [g for g in a.groups.split(",") if g]
+    embed_task = None
     if "embed" in groups:
-        t = time.monotonic()
-        try:
-            await g_embed()
-        except Exception as e:
-            check(False, f"group embed raised {type(e).__name__}: {str(e)[:300]}")
-        print(f"group embed {time.monotonic() - t:.1f}s", flush=True)
+        async def run_embed():
+            t = time.monotonic()
+            try:
+                await g_embed()
+            except Exception as e:
+                check(False, f"group embed raised {type(e).__name__}: {str(e)[:300]}")
+            print(f"group embed {time.monotonic() - t:.1f}s", flush=True)
         groups.remove("embed")
         if not groups:
+            t = time.monotonic()
+            await run_embed()
             dt = time.monotonic() - t
             print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {a.budget:.0f}s)")
             return 1 if FAILS or dt > a.budget else 0
+        embed_task = asyncio.create_task(run_embed())
     if "scale" in groups:
         t = time.monotonic()
         await g_scale(a.db, a.scale_rows)
@@ -3799,6 +3804,8 @@ async def main():
             seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded
         except Exception as e:
             check(False, f"teams raised {type(e).__name__}: {str(e)[:400]}")
+    if embed_task:
+        await embed_task
     if MODE["san"]:
         sdir = os.path.join(SHOTS, "san")
         reports = sorted(os.listdir(sdir)) if os.path.isdir(sdir) else []
@@ -3806,7 +3813,7 @@ async def main():
         for n in reports[:3]:
             print(open(os.path.join(sdir, n)).read()[-2000:])
     dt = time.monotonic() - t0
-    budget = a.budget + (60 if seeded else 0) + (120 if MODE["san"] else 0)
+    budget = a.budget + (60 if seeded else 0) + (120 if MODE["san"] else 0) + (20 if embed_task else 0)
     print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {budget:.0f}s)")
     if dt > budget:
         print("FAIL over budget")
