@@ -22,6 +22,12 @@ graphs:
   chunks: {label: Document chunks, steward: vec-leads}
   sealed: {label: Sealed chunks, steward: vec-leads, marking: sealed}
 
+modules:
+  kb:
+    label: KB tickets
+    steward: vec-leads
+    graph_prefix: "https://example.org/vec/kb/*"
+
 namespaces:
   - {prefix: t, iri: "https://example.org/vec/ticket/", graph: tickets}
   - {prefix: ch, iri: "https://example.org/vec/chunk/", graph: chunks}
@@ -38,10 +44,12 @@ roles:
   steward: {kind: human, can: [propose, approve, comment, release]}
   contributor: {kind: human, can: [propose, comment]}
   loader: {kind: service, can: [vectors]}
+  replay: {kind: agent, can: [], routes: [sparql], asof: required}
 
 people:
   - {id: lead, name: Lead, title: Steward, role: steward, token: dev-vec-lead, groups: [vec-leads]}
   - {id: reader, name: Reader, title: Contributor, role: contributor, token: dev-vec-reader, groups: [vec-readers]}
+  - {id: replay, name: replay, role: replay, token: dev-vec-replay, groups: [vec-readers]}
   - {id: chunk-loader, name: chunk-loader, role: loader, token: dev-vec-loader, groups: []}
 
 embeddings:
@@ -50,6 +58,7 @@ embeddings:
   dim: 16
   document_prefix: ""
   query_prefix: ""
+  max_scan_tuples: 40
 
 limits:
   human: {timeout_ms: 10000, max_patterns: 30, page_rows: 10000, max_cost: 0}

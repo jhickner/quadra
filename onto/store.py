@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import hashlib
 import json
 import os
@@ -46,12 +47,12 @@ left join lateral (select n.name || ':' || substr(t.lex, length(n.base) + 1) as 
                      and substr(t.lex, length(n.base) + 1) ~ '^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$' and right(t.lex, 1) <> '.'
                    order by length(n.base) desc limit 1) pf on true
 cross join lateral (select
-  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%(lp)s)
-                   order by array_position(%(lp)s, q.p), o.lang <> 'en', o.lex limit 1), ''),
+  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o left join graph_meta gm on gm.gid = q.g where q.s = t.id and q.p = any(%(lp)s)
+                   order by array_position(%(lp)s, q.p), gm.valid_to is not null, gm.valid_to desc, gm.valid_from desc nulls last, o.lang <> 'en', o.lex limit 1), ''),
            (select nullif(concat_ws(' · ', f.c, coalesce(f.k || ': ' || f.v, f.k, f.v, case when f.c is not null then substring(t.lex from '[#/:]([^#/:]+)$') end)), '') from (select (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any(%(lp)s) order by array_position(%(lp)s, lq.p), l.lang <> 'en', l.lex limit 1), substring(ct.lex from '[#/:]([^#/:]+)$'), ct.lex) from quad_head q join term ct on ct.id = q.o where q.s = t.id and q.p = %(ty)s and ct.kind = 1 and not starts_with(ct.lex, 'http://www.w3.org/') order by ct.lex limit 1) as c, (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any(%(lp)s) order by array_position(%(lp)s, lq.p), l.lang <> 'en', l.lex limit 1), substring(o.lex from '[#/:]([^#/:]+)$'), o.lex) from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 1 and q.p <> %(ty)s and pt.lex ~* '(kind|type|category|status|severity|role|state)$' order by pt.lex, o.lex limit 1) as k, (select o.lex from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 3 and q.p <> all(%(lp)s) and q.p <> all(%(dp)s) and length(o.lex) between 1 and 80 and strpos(o.lex, chr(10)) = 0 order by pt.lex !~* '(name|title|value|code|key|id|number|summary)$', pt.lex, o.lex limit 1) as v) f), 
            substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label,
-  coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%(dp)s)
-            order by array_position(%(dp)s, q.p), o.lex limit 1), '') as def,
+  coalesce((select o.lex from quad_head q join term o on o.id = q.o left join graph_meta gm on gm.gid = q.g where q.s = t.id and q.p = any(%(dp)s)
+            order by array_position(%(dp)s, q.p), gm.valid_to is not null, gm.valid_to desc, gm.valid_from desc nulls last, o.lex limit 1), '') as def,
   array(select z.lex from (select distinct o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %(ty)s) z
         order by z.lex like 'http://www.w3.org/%%', z.lex) as types,
   nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %(st)s limit 1), '') as status,
@@ -61,6 +62,49 @@ cross join lateral (select
 where exists (select 1 from quad_head q where q.s = t.id)
 """
 
+
+
+IX_COLS = "term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search"
+
+CUT_H_SQL = """
+select coalesce(array_agg(m.gid), '{}') as h from graph_meta m
+where (%(asof)s::timestamptz is not null and not ((m.valid_from is null or m.valid_from <= %(asof)s::timestamptz)
+                                                 and (m.valid_to is null or m.valid_to > %(asof)s::timestamptz)))
+   or (cardinality(%(hide)s::text[]) > 0 and m.keys && (array['']::text[] || %(hide)s::text[]))
+"""
+
+
+def cut_sql(src):
+    body = IX_BUILD_SQL[IX_BUILD_SQL.index("select "):].replace("from ix_todo d", "from cut_a d").replace("quad_head ", "cut_q ")
+    return f"""
+with cut_q as not materialized (select * from quad_head where not (g = any(%(cut_h)s::bigint[]))),
+cut_a as materialized ({src}),
+cut_born as materialized (select d.term from cut_a d
+  where exists (select 1 from quad_head q where q.s = d.term and q.p = %(ty)s and q.g = any(%(cut_h)s::bigint[]))
+    and not exists (select 1 from quad_head q where q.s = d.term and q.p = %(ty)s and not (q.g = any(%(cut_h)s::bigint[]))))
+select (select coalesce(array_agg(term), '{{}}') from cut_a) as a,
+       (select coalesce(jsonb_agg(to_jsonb(r)), '[]') from ({body}) r({IX_COLS}) where r.term not in (select term from cut_born)) as r
+"""
+
+
+CUT_ALL = """select q.s as term from quad_head q where q.g = any(%(cut_h)s::bigint[]) group by q.s
+  union select q.s from (select distinct q.s from quad_head q where q.g = any(%(cut_h)s::bigint[])) d join quad_head q on q.o = d.s
+  where not exists (select 1 from quad_head l where l.s = q.s and l.p = any(%(lp)s))"""
+
+CUT_SOME = """select z.t as term from unnest(%(cut_t)s::bigint[]) z(t)
+  where exists (select 1 from quad_head q where q.s = z.t and q.g = any(%(cut_h)s::bigint[]))
+     or exists (select 1 from quad_head q join quad_head h on h.s = q.o and h.g = any(%(cut_h)s::bigint[]) where q.s = z.t
+                and not exists (select 1 from quad_head l where l.s = z.t and l.p = any(%(lp)s)))"""
+
+VIS = contextvars.ContextVar("vis", default=(None, ()))
+GIDS = contextvars.ContextVar("gids", default=None)
+
+
+def vis_now():
+    asof, hide = VIS.get()
+    if isinstance(asof, Exception):
+        raise asof
+    return asof, tuple(hide or ())
 
 
 THREAD_SQL = """
@@ -200,25 +244,45 @@ class Store:
                                      on conflict (gid) do update set valid_from = excluded.valid_from, valid_to = excluded.valid_to, keys = excluded.keys""",
                                   ([x["iri"] for x in items], [x["key"] for x in items], [x["marking"] for x in items],
                                    [x["valid_from"] for x in items], [x["valid_to"] for x in items], [json.dumps(x["keys"]) for x in items]))
-            return cur.rowcount
+            n = cur.rowcount
+        async with self.pool.connection() as c:
+            async with c.transaction():
+                await self._lock(c)
+                args = await self._ix_args()
+                await self._todo(c, "select distinct q.s from quad_head q join term g on g.id = q.g where g.kind = 1 and g.lex = any(%(gi)s::text[])",
+                                 dict(args, gi=[x["iri"] for x in items]))
+                await self._reindex_todo(c, args)
+        return n
 
     async def readable_gids(self, person):
-        ids = [0]
-        for i in self.readable_graphs(person):
-            t = await self.tid(i)
-            if t is not None:
-                ids.append(t)
+        d = GIDS.get()
+        key = tuple(sorted(self.cfg.readable_markings(person)))
+        if d is not None and key in d:
+            return d[key]
+        ids = await self.vis_gids(person)
+        if d is not None:
+            d[key] = ids
         return ids
 
     def short(self, nt):
         return self.cfg.prefixes.short(nt)
 
-    async def labels(self, iris):
+    async def labels(self, iris, cut=None):
         iris = [i for i in set(iris) if i]
         if not iris:
             return {}
-        rows = await self.q("select iri, label from ix where iri = any(%s)", (iris,))
-        return {r["iri"]: r["label"] for r in rows}
+        rows = await self.q(*self.cut_wrap("select term, iri, label from ix where iri = any(%s)", [iris], cut))
+        out = {r["iri"]: r["label"] for r in rows}
+        if not cut:
+            hs, cr = await self.cut_rows([r["term"] for r in rows])
+            for r in rows:
+                if r["term"] in cr:
+                    c = cr[r["term"]]
+                    if c:
+                        out[r["iri"]] = c["label"]
+                    else:
+                        out.pop(r["iri"], None)
+        return out
 
     def ix_rows(self):
         ns = []
@@ -231,7 +295,7 @@ class Store:
 
     def ix_hash(self):
         ns, pf = self.ix_rows()
-        return hashlib.sha256(json.dumps([ns, pf, self.cfg.label_preds, self.cfg.def_preds, "label2"]).encode()).hexdigest()
+        return hashlib.sha256(json.dumps([ns, pf, self.cfg.label_preds, self.cfg.def_preds, "label2", "current"]).encode()).hexdigest()
 
     async def _ix_args(self):
         return {"lp": await self.tids(self.cfg.label_preds), "dp": await self.tids(self.cfg.def_preds),
@@ -408,10 +472,66 @@ class Store:
         await self._reindex_todo(c, args)
         await c.execute("update ix_state set version = %s where id = 1", (to,))
 
-    async def count_cap(self, sql, args, cap=None):
+    async def count_cap(self, sql, args, cap=None, cut=None):
         cap = cap or self.cap
-        r = await self.q1(f"select count(*) as n from ({sql} limit {cap + 1}) z", args)
+        r = await self.q1(*self.cut_wrap(f"select count(*) as n from ({sql} limit {cap + 1}) z", args, cut))
         return min(r["n"], cap), r["n"] > cap
+
+    async def cut_h(self):
+        asof, hide = vis_now()
+        if not asof and not hide:
+            return None
+        return (await self.q1(CUT_H_SQL, {"asof": asof, "hide": list(hide)}))["h"] or None
+
+    async def cut(self, vis=None):
+        hs = await self.cut_h()
+        if not hs:
+            return None
+        args = dict(await self._ix_args(), cut_h=hs)
+        r = await self.q1(cut_sql(CUT_ALL), args)
+        return {"h": hs, "a": r["a"], "r": json.dumps(r["r"])}
+
+    async def cut_rows(self, ids):
+        hs = await self.cut_h()
+        ids = [i for i in ids if i is not None and i >= 0]
+        if not hs or not ids:
+            return None, {}
+        r = await self.q1(cut_sql(CUT_SOME), dict(await self._ix_args(), cut_h=hs, cut_t=ids))
+        rows = {x["term"]: x for x in r["r"]}
+        return hs, {t: rows.get(t) for t in r["a"]}
+
+    async def vis_gids(self, person):
+        asof, hide = vis_now()
+        await self.sync_graph_meta()
+        a = {"ms": [""] + sorted(m for m in self.cfg.readable_markings(person) if m)}
+        sql = "select 0::bigint as id union all select m.gid from graph_meta m where m.marking = any(%(ms)s)"
+        if asof:
+            a["asof"] = asof
+            sql += " and (m.valid_from is null or m.valid_from <= %(asof)s::timestamptz) and (m.valid_to is null or m.valid_to > %(asof)s::timestamptz)"
+        if hide:
+            a["hide"] = [""] + list(hide)
+            sql += " and not (m.keys && %(hide)s::text[])"
+        rm = self.cfg.readable_markings(person)
+        pre = [p for p, m in self.prefix_markings() if m in rm]
+        if pre:
+            a["pre"] = pre
+            sql += (" union all select gr.id from graph gr join term t on t.id = gr.id where t.kind = 1"
+                    " and exists (select 1 from unnest(%(pre)s::text[]) x where starts_with(t.lex, x)) and not exists (select 1 from graph_meta m where m.gid = gr.id)")
+        return [r["id"] for r in await self.q(sql, a)]
+
+    async def cut_hidden(self, t):
+        hs, rows = await self.cut_rows([t])
+        return bool(hs) and t in rows and rows[t] is None
+
+    @staticmethod
+    def cut_wrap(sql, args, cut):
+        if not cut or not cut["a"]:
+            return sql, args
+        head = (f"ix as not materialized (select {IX_COLS} from ix where term not in (select unnest(%s::bigint[])) "
+                f"union all select {IX_COLS} from jsonb_populate_recordset(null::ix, %s::jsonb))")
+        sql = sql.lstrip()
+        sql = "with " + head + ", " + sql[5:] if sql.startswith("with ") else "with " + head + " " + sql
+        return sql, [cut["a"], cut["r"]] + list(args or [])
 
     def _filters(self, f, person, skip=None):
         w, a = [], []
@@ -433,43 +553,44 @@ class Store:
             a += [q, like, like, like]
         return " and ".join(w) or "true", a
 
-    async def _facet(self, dim, f, person, ms):
+    async def _facet(self, dim, f, person, ms, cut=None):
         w, a = self._filters(f, person, skip=dim)
         cap = self.cap
         if dim == "type":
-            rows = await self.q(f"""with s as (select types from ix where {w} limit {cap + 1}),
+            rows = await self.q(*self.cut_wrap(f"""with s as (select types from ix where {w} limit {cap + 1}),
                                     c as (select k, count(*) as n from s, unnest(s.types) k group by k)
                                     select c.k, c.n, (select count(*) from s) > {cap} as capped from c left join ix l on l.iri = c.k
-                                    order by lower(coalesce(l.label, substring(c.k from '[#/:]([^#/:]+)$'), c.k)) collate "C", c.k collate "C" limit 500""", a)
+                                    order by lower(coalesce(l.label, substring(c.k from '[#/:]([^#/:]+)$'), c.k)) collate "C", c.k collate "C" limit 500""", a, cut))
         else:
             sql = f"""with s as (select {dim} as k from ix where {w} limit {cap + 1})
                       select k, count(*) as n, (select count(*) from s) > {cap} as capped from s group by k"""
-            rows = await self.q(sql, a)
+            rows = await self.q(*self.cut_wrap(sql, a, cut))
         return [(r["k"], r["n"], r["capped"]) for r in rows]
 
     async def search(self, f, person, page=1, size=50, sort="relevance"):
+        cut = await self.cut()
         w, a = self._filters(f, person)
         ms = list(self.cfg.readable_markings(person))
         q = (f.get("q") or "").strip()
         cap = self.cap
         page = max(1, min(page, max(1, cap // size)))
-        total, capped = await self.count_cap(f"select 1 from ix where {w}", a)
+        total, capped = await self.count_cap(f"select 1 from ix where {w}", a, cut=cut)
         if sort == "relevance" and q:
-            rows = await self.q(f"""select ix.* from ix join (select term from ix where {w} and lower(label) = %s
+            rows = await self.q(*self.cut_wrap(f"""select ix.* from ix join (select term from ix where {w} and lower(label) = %s
                                     union select term from (select term from ix where {w} limit {cap}) c) z using (term)
                                   order by ts_rank(search, plainto_tsquery('simple', %s)) desc, (lower(label) = %s) desc,
                                            similarity(lower(label), %s) desc, label limit %s offset %s""",
-                                a + [q.lower()] + a + [q, q.lower(), q.lower(), size, (page - 1) * size])
+                                a + [q.lower()] + a + [q, q.lower(), q.lower(), size, (page - 1) * size], cut))
         else:
             order = "since desc nulls last, label" if sort == "recent" else "label"
-            rows = await self.q(f"select * from ix where {w} order by {order} limit %s offset %s", a + [size, (page - 1) * size])
-        facets = {d: await self._facet(d, f, person, ms) for d in ("prefix", "status", "owner", "type")}
-        tl = await self.labels([k for k, _, _ in facets["type"]])
+            rows = await self.q(*self.cut_wrap(f"select * from ix where {w} order by {order} limit %s offset %s", a + [size, (page - 1) * size], cut))
+        facets = {d: await self._facet(d, f, person, ms, cut) for d in ("prefix", "status", "owner", "type")}
+        tl = await self.labels([k for k, _, _ in facets["type"]], cut)
         types_all = set()
         for r in rows:
             types_all.update(r["types"])
-        tl.update(await self.labels(list(types_all)))
-        hi = await self.with_instances([r["term"] for r in rows], person)
+        tl.update(await self.labels(list(types_all), cut))
+        hi = await self.with_instances([r["term"] for r in rows], person, cut)
         lab = {"prefix": lambda k: k + ":" if k else "(none)", "type": lambda k: tl.get(k) or terms.local_name(k),
                "status": self.cfg.status_label, "owner": self.cfg.group_label}
         return {"total": total, "total_capped": capped, "cap": cap, "page": page, "size": size,
@@ -477,13 +598,13 @@ class Store:
                 "facets": {d: sorted(({"value": k, "label": lab[d](k), "n": n, "capped": c} for k, n, c in facets[d]),
                                      key=lambda e: ((e["label"] or "").encode().lower(), (e["value"] or "").encode())) for d in facets}}
 
-    async def with_instances(self, ids, person):
+    async def with_instances(self, ids, person, cut=None):
         ids = [i for i in ids if i is not None and i >= 0]
         ty = await self.tid(terms.RDF_TYPE)
         if not ids or ty is None:
             return set()
-        rows = await self.q("select t from unnest(%s::bigint[]) t where exists (select 1 from quad_head q where q.p = %s and q.o = t and q.g = any(%s))",
-                            (ids, ty, await self.readable_gids(person)))
+        rows = await self.q("select t from unnest(%s::bigint[]) t where exists (select 1 from quad_head q where q.p = %s and q.o = t and q.g = any(%s)"
+                            " and not (q.g = any(%s::bigint[])))", (ids, ty, await self.readable_gids(person), cut["h"] if cut else []))
         return {r["t"] for r in rows}
 
     def item(self, r, tl=None):
@@ -496,9 +617,10 @@ class Store:
 
     async def similar(self, text, person, limit=10):
         ms = list(self.cfg.readable_markings(person))
-        rows = await self.q("""select *, greatest(similarity(lower(label), lower(%s)), similarity(lower(definition), lower(%s))) as score
+        cut = await self.cut()
+        rows = await self.q(*self.cut_wrap("""select *, greatest(similarity(lower(label), lower(%s)), similarity(lower(definition), lower(%s))) as score
                                from ix where marking = any(%s) and (lower(label) %% lower(%s) or lower(definition) %% lower(%s))
-                               order by score desc limit %s""", (text, text, ms, text, text, limit))
+                               order by score desc limit %s""", [text, text, ms, text, text, limit], cut))
         return [dict(self.item(r), score=round(r["score"], 3)) for r in rows]
 
     async def resolve(self, iri, version=None):
@@ -528,6 +650,8 @@ class Store:
     async def facts(self, iri, person, version=None, direction="out", preds=None, after=None, size=50, skip=None):
         t = await self.tid(iri)
         if t is None:
+            return {"items": [], "next": None}
+        if await self.cut_hidden(t):
             return {"items": [], "next": None}
         gids = await self.readable_gids(person)
         col, other = ("s", "o") if direction == "out" else ("o", "s")
@@ -589,6 +713,11 @@ class Store:
         t = await self.tid(iri)
         if not r and t is None:
             return None, None, None
+        hs, cr = await self.cut_rows([t] if t is not None else [])
+        if t in cr:
+            if not cr[t]:
+                return None, None, None
+            r = dict(cr[t], since=cr[t].get("since"))
         if r and r["marking"] not in self.cfg.readable_markings(person):
             return {"iri": iri, "forbidden": True}, t, r
         tl = await self.labels(r["types"] if r else [])
@@ -628,7 +757,7 @@ class Store:
             return await self.count_cap("select 1 from cs where subjects @> array[%s]", (iri,))
         if tab == "comments":
             return await self.count_cap("select 1 from comment where target = %s", (iri,))
-        if t is None:
+        if t is None or await self.cut_hidden(t):
             return 0, False
         if tab == "history":
             return await self.count_cap("""

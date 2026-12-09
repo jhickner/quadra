@@ -1,4 +1,5 @@
 #include "ix.h"
+#include "endpoint.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,12 +22,12 @@
   "                     and substr(t.lex, length(n.base) + 1) ~ '^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$' and right(t.lex, 1) <> '.' " \
   "                   order by length(n.base) desc limit 1) pf on true " \
   "cross join lateral (select " \
-  "  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any({LP}) " \
-  "                   order by array_position({LP}, q.p), o.lang <> 'en', o.lex limit 1), ''), " \
+  "  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o left join graph_meta gm on gm.gid = q.g where q.s = t.id and q.p = any({LP}) " \
+  "                   order by array_position({LP}, q.p), gm.valid_to is not null, gm.valid_to desc, gm.valid_from desc nulls last, o.lang <> 'en', o.lex limit 1), ''), " \
   "           (select nullif(concat_ws(' · ', f.c, coalesce(f.k || ': ' || f.v, f.k, f.v, case when f.c is not null then substring(t.lex from '[#/:]([^#/:]+)$') end)), '') from (select (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any({LP}) order by array_position({LP}, lq.p), l.lang <> 'en', l.lex limit 1), substring(ct.lex from '[#/:]([^#/:]+)$'), ct.lex) from quad_head q join term ct on ct.id = q.o where q.s = t.id and q.p = {TY} and ct.kind = 1 and not starts_with(ct.lex, 'http://www.w3.org/') order by ct.lex limit 1) as c, (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any({LP}) order by array_position({LP}, lq.p), l.lang <> 'en', l.lex limit 1), substring(o.lex from '[#/:]([^#/:]+)$'), o.lex) from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 1 and q.p <> {TY} and pt.lex ~* '(kind|type|category|status|severity|role|state)$' order by pt.lex, o.lex limit 1) as k, (select o.lex from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 3 and q.p <> all({LP}) and q.p <> all({DP}) and length(o.lex) between 1 and 80 and strpos(o.lex, chr(10)) = 0 order by pt.lex !~* '(name|title|value|code|key|id|number|summary)$', pt.lex, o.lex limit 1) as v) f), " \
 "           substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label, " \
-  "  coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any({DP}) " \
-  "            order by array_position({DP}, q.p), o.lex limit 1), '') as def, " \
+  "  coalesce((select o.lex from quad_head q join term o on o.id = q.o left join graph_meta gm on gm.gid = q.g where q.s = t.id and q.p = any({DP}) " \
+  "            order by array_position({DP}, q.p), gm.valid_to is not null, gm.valid_to desc, gm.valid_from desc nulls last, o.lex limit 1), '') as def, " \
   "  array(select z.lex from (select distinct o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {TY}) z " \
   "        order by z.lex like 'http://www.w3.org/%', z.lex) as types, " \
   "  nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {ST} limit 1), '') as status, " \
@@ -102,6 +103,7 @@ static const char *ix_hash(quadra_ctx *x) {
   qj_push(all, x->app->cfg->label_preds);
   qj_push(all, x->app->cfg->def_preds);
   qj_push(all, qj_str(A_, "label2"));
+  qj_push(all, qj_str(A_, "current"));
   char *t = qj_text(A_, all);
   char h[65];
   quadra_sha256_hex(t, strlen(t), h);
@@ -360,12 +362,161 @@ void quadra_ix_reset_end(quadra_ctx *x, long long to) {
   X(x, "update ix_state set version = $1 where id = 1", quadra_i(x, to));
 }
 
+void quadra_ix_reindex_graphs(quadra_ctx *x, const qj *iris) {
+  quadra_begin(x);
+  X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
+  X0(x, "drop table if exists ix_todo");
+  X0(x, "create temp table ix_todo (term bigint primary key) on commit drop");
+  X(x, "insert into ix_todo select distinct q.s from quad_head q join term g on g.id = q.g where g.kind = 1 and g.lex = any($1::text[]) on conflict do nothing",
+    quadra_pg_array(A_, iris));
+  reindex_todo(x);
+  quadra_commit(x);
+}
+
 void quadra_ix_reindex_since(quadra_ctx *x, long long to) {
   todo(x, quadra_printf(A_, "select distinct s from edit_all where version > %lld", to));
 }
 
+#define IX_COLS "term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search"
+
+typedef struct {
+  const char *with, *h;
+} ix_cut;
+
+static int cut_on(quadra_ctx *x) {
+  if (x->vis_bad) quadra_raise(x, x->vis_err.status ? x->vis_err.status : 400, "%s", x->vis_err.msg);
+  return x->vis_asof || qj_len(x->vis_hide);
+}
+
+static const char *cut_h(quadra_ctx *x) {
+  if (!cut_on(x)) return 0;
+  qj *hr = Q1(x, "select coalesce(array_to_string(array_agg(m.gid), ','), '') as h from graph_meta m "
+                 "where (nullif($1, '')::timestamptz is not null and not ((m.valid_from is null or m.valid_from <= nullif($1, '')::timestamptz) "
+                 "and (m.valid_to is null or m.valid_to > nullif($1, '')::timestamptz))) "
+                 "or (cardinality($2::text[]) > 0 and m.keys && (array['']::text[] || $2::text[]))",
+              x->vis_asof ? x->vis_asof : "", quadra_pg_array(A_, x->vis_hide ? x->vis_hide : qj_arr(A_)));
+  const char *hs = qj_gs(hr, "h");
+  return hs && *hs ? quadra_printf(A_, "'{%s}'::bigint[]", hs) : 0;
+}
+
+static const char *cut_ctes(quadra_ctx *x, const char *h, const char *src) {
+  const char *lp = ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds));
+  long long ty = quadra_tid(x, Q_RDF_TYPE);
+  src = quadra_replace(A_, quadra_replace(A_, src, "{H}", h), "{LP}", lp);
+  return quadra_printf(A_,
+                       "with cut_q as not materialized (select * from quad_head where not (g = any(%s))), "
+                       "cut_a as materialized (%s), "
+                       "cut_born as materialized (select d.term from cut_a d "
+                       "where exists (select 1 from quad_head q where q.s = d.term and q.p = %lld and q.g = any(%s)) "
+                       "and not exists (select 1 from quad_head q where q.s = d.term and q.p = %lld and not (q.g = any(%s)))) ",
+                       h, src, ty, h, ty, h);
+}
+
+static const char *cut_body(quadra_ctx *x) {
+  const char *b = strstr(build_sql(x), "select ");
+  b = quadra_replace(A_, quadra_replace(A_, b, "from ix_todo d", "from cut_a d"), "quad_head ", "cut_q ");
+  return quadra_printf(A_, "select * from (%s) r(" IX_COLS ") where r.term not in (select term from cut_born)", b);
+}
+
+#define CUT_ALL                                                                                                                                  \
+  "select q.s as term from quad_head q where q.g = any({H}) group by q.s "                                                                       \
+  "union select q.s from (select distinct q.s from quad_head q where q.g = any({H})) d join quad_head q on q.o = d.s "                           \
+  "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any({LP}))"
+
+static ix_cut cut_of(quadra_ctx *x) {
+  ix_cut c = {0, "'{}'::bigint[]"};
+  const char *h = cut_h(x);
+  if (!h) return c;
+  c.h = h;
+  qj *r = Q10(x, quadra_printf(A_, "%s select (select coalesce(array_to_string(array_agg(term), ','), '') from cut_a) as a, "
+                                   "(select coalesce(jsonb_agg(to_jsonb(r)), '[]')::text from (%s) r) as r",
+                               cut_ctes(x, h, CUT_ALL), cut_body(x)));
+  const char *a = qj_gs(r, "a");
+  if (!a || !*a) return c;
+  quadra_buf w = {0};
+  quadra_buf_printf(&w, "ix as not materialized (select " IX_COLS " from ix where term not in (select unnest('{%s}'::bigint[])) "
+                        "union all select " IX_COLS " from jsonb_populate_recordset(null::ix, ", a);
+  quadra_buf_sqlstr(&w, qj_gs(r, "r") ? qj_gs(r, "r") : "[]");
+  quadra_buf_printf(&w, "::jsonb))");
+  c.with = quadra_buf_take(&w, A_);
+  return c;
+}
+
+static qj *cut_rows(quadra_ctx *x, const qj *ids) {
+  const char *h = cut_h(x);
+  qj *v = qj_arr(A_), *i;
+  QJ_EACH(k, i, ids) if (i->t == QJ_INT && i->i >= 0) qj_push(v, i);
+  if (!h || !v->n) return 0;
+  const char *src = quadra_printf(A_, "select z.t as term from unnest('%s'::bigint[]) z(t) "
+                                      "where exists (select 1 from quad_head q where q.s = z.t and q.g = any({H})) "
+                                      "or exists (select 1 from quad_head q join quad_head h on h.s = q.o and h.g = any({H}) where q.s = z.t "
+                                      "and not exists (select 1 from quad_head l where l.s = z.t and l.p = any({LP})))",
+                                  quadra_pg_int_array(A_, v));
+  qj *rows = quadra_q(x, quadra_printf(A_, "%s select a.term as cut_term, r.* from cut_a a left join (%s) r on r.term = a.term", cut_ctes(x, h, src), cut_body(x)), 0, 0);
+  qj *out = qj_obj(A_), *r;
+  QJ_EACH(k, r, rows) qj_set(out, quadra_i(x, qj_gi(r, "cut_term", -1)), qj_get(r, "term") && qj_get(r, "term")->t != QJ_NULL ? r : qj_null(A_));
+  return out;
+}
+
+int quadra_cut_hidden(quadra_ctx *x, long long t) {
+  if (t < 0 || !cut_on(x)) return 0;
+  qj *one = qj_arr(A_);
+  qj_push(one, qj_int(A_, t));
+  qj *cr = cut_rows(x, one);
+  qj *v = cr ? qj_get(cr, quadra_i(x, t)) : 0;
+  return v && v->t == QJ_NULL;
+}
+
+static const char *cut_wrap(quadra_ctx *x, const ix_cut *c, const char *sql) {
+  if (!c->with) return sql;
+  while (*sql == ' ' || *sql == '\n') sql++;
+  if (!strncmp(sql, "with ", 5)) return quadra_printf(A_, "with %s, %s", c->with, sql + 5);
+  return quadra_printf(A_, "with %s %s", c->with, sql);
+}
+
+static qj *labels_cut(quadra_ctx *x, const qj *iris, const ix_cut *c) {
+  qj *out = qj_obj(A_), *u = qj_arr(A_), *i;
+  QJ_EACH(k, i, iris) if (qj_s(i) && *qj_s(i) && !qj_has_str(u, qj_s(i))) qj_push(u, i);
+  if (!u->n) return out;
+  qj *rows = Q(x, cut_wrap(x, c, "select term, iri, label from ix where iri = any($1::text[])"), quadra_pg_array(A_, u)), *r;
+  QJ_EACH(k, r, rows) qj_set(out, qj_gs(r, "iri"), qj_get(r, "label"));
+  if (!c->with && cut_on(x)) {
+    qj *ids = qj_arr(A_);
+    QJ_EACH(k, r, rows) qj_push(ids, qj_get(r, "term"));
+    qj *cr = cut_rows(x, ids);
+    if (cr) QJ_EACH(k, r, rows) {
+        qj *v = qj_get(cr, quadra_i(x, qj_gi(r, "term", -1)));
+        if (!v) continue;
+        if (v->t == QJ_NULL) qj_del(out, qj_gs(r, "iri"));
+        else qj_set(out, qj_gs(r, "iri"), qj_get(v, "label"));
+      }
+  }
+  return out;
+}
+
+static qj *with_instances_cut(quadra_ctx *x, const qj *ids, const qj *person, const char *h) {
+  qj *out = qj_obj(A_), *v = qj_arr(A_), *i;
+  QJ_EACH(k, i, ids) if (i->t == QJ_INT && i->i >= 0) qj_push(v, i);
+  long long ty = quadra_tid(x, Q_RDF_TYPE);
+  if (!v->n || ty < 0) return out;
+  qj *rows = Q(x, quadra_printf(A_, "select t from unnest($1::bigint[]) t where exists (select 1 from quad_head q where q.p = $2 and q.o = t "
+                                    "and q.g = any($3::bigint[]) and not (q.g = any(%s)))", h),
+               quadra_pg_int_array(A_, v), quadra_i(x, ty), quadra_pg_int_array(A_, quadra_readable_gids(x, person)));
+  QJ_EACH(k, i, rows) qj_set(out, quadra_i(x, qj_gi(i, "t", -1)), qj_bool(A_, 1));
+  return out;
+}
+
 qj *quadra_readable_gids(quadra_ctx *x, const qj *person) {
   qj *ids = qj_arr(A_), *i;
+  const char *who = qj_text(A_, quadra_cfg_readable_markings(x->app->cfg, A_, person));
+  if (x->gids && x->gids_who && !strcmp(x->gids_who, who)) return x->gids;
+  if (person) {
+    quadra_sync_graph_meta(x);
+    QJ_EACH(k, i, quadra_q(x, quadra_vis_sql(x, person), 0, 0)) qj_push(ids, qj_int(A_, qj_gi(i, "id", 0)));
+    x->gids = ids;
+    x->gids_who = who;
+    return ids;
+  }
   qj_push(ids, qj_int(A_, 0));
   QJ_EACH(k, i, quadra_cfg_readable_graphs(x->app->cfg, A_, person)) {
     long long t = quadra_tid(x, qj_s(i));
@@ -375,12 +526,8 @@ qj *quadra_readable_gids(quadra_ctx *x, const qj *person) {
 }
 
 qj *quadra_labels(quadra_ctx *x, const qj *iris) {
-  qj *out = qj_obj(A_), *u = qj_arr(A_), *i;
-  QJ_EACH(k, i, iris) if (qj_s(i) && *qj_s(i) && !qj_has_str(u, qj_s(i))) qj_push(u, i);
-  if (!u->n) return out;
-  qj *r;
-  QJ_EACH(k, r, Q(x, "select iri, label from ix where iri = any($1::text[])", quadra_pg_array(A_, u))) qj_set(out, qj_gs(r, "iri"), qj_get(r, "label"));
-  return out;
+  ix_cut c = {0, "'{}'::bigint[]"};
+  return labels_cut(x, iris, &c);
 }
 
 const char *quadra_action_label(quadra_ctx *x, const char *key) {
@@ -500,7 +647,7 @@ static int facet_cmp(const void *pa, const void *pb) {
   return c ? c : strcmp(va ? va : "", vb ? vb : "");
 }
 
-static qj *facet(quadra_ctx *x, const char *dim, const qj *f, const qj *person) {
+static qj *facet(quadra_ctx *x, const char *dim, const qj *f, const qj *person, const ix_cut *cut) {
   quadra_params p = {.a = A_};
   const char *w = filters(x, f, person, dim, &p);
   long long cap = QCAP(x);
@@ -511,42 +658,43 @@ static qj *facet(quadra_ctx *x, const char *dim, const qj *f, const qj *person) 
                               "order by lower(coalesce(l.label, substring(c.k from '[#/:]([^#/:]+)$'), c.k)) collate \"C\", c.k collate \"C\" limit 500", w, cap + 1, cap)
           : quadra_printf(A_, "with s as (select %s as k from ix where %s limit %lld) select k, count(*) as n, (select count(*) from s) > %lld as capped "
                               "from s group by k", dim, w, cap + 1, cap);
-  return quadra_qp(x, sql, &p);
+  return quadra_qp(x, cut_wrap(x, cut, sql), &p);
 }
 
 qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long page, long long size, const char *sort) {
   quadra_config *c = x->app->cfg;
   long long cap = QCAP(x);
+  ix_cut cut = cut_of(x);
   quadra_params p = {.a = A_};
   const char *w = filters(x, f, person, 0, &p);
   const char *q = quadra_trim(A_, qj_gs(f, "q"));
   long long maxp = cap / size > 1 ? cap / size : 1;
   if (page > maxp) page = maxp;
   if (page < 1) page = 1;
-  qj *tc = quadra_count_cap(x, quadra_printf(A_, "select 1 from ix where %s", w), p.n, p.v, 0);
+  qj *tc = quadra_count_cap(x, cut_wrap(x, &cut, quadra_printf(A_, "select 1 from ix where %s", w)), p.n, p.v, 0);
   qj *rows;
   if (!strcmp(sort, "relevance") && *q) {
     const char *ql = quadra_param(&p, quadra_lower(A_, q)), *qq = quadra_param(&p, q);
     const char *lim = quadra_param(&p, quadra_i(x, size)), *off = quadra_param(&p, quadra_i(x, (page - 1) * size));
-    rows = quadra_qp(x, quadra_printf(A_, "select ix.* from ix join (select term from ix where %s and lower(label) = %s "
-                                          "union select term from (select term from ix where %s limit %lld) c) z using (term) "
-                                          "order by ts_rank(search, plainto_tsquery('simple', %s)) desc, (lower(label) = %s) desc, "
-                                          "similarity(lower(label), %s) desc, label limit %s offset %s", w, ql, w, cap, qq, ql, ql, lim, off), &p);
+    rows = quadra_qp(x, cut_wrap(x, &cut, quadra_printf(A_, "select ix.* from ix join (select term from ix where %s and lower(label) = %s "
+                                                           "union select term from (select term from ix where %s limit %lld) c) z using (term) "
+                                                           "order by ts_rank(search, plainto_tsquery('simple', %s)) desc, (lower(label) = %s) desc, "
+                                                           "similarity(lower(label), %s) desc, label limit %s offset %s", w, ql, w, cap, qq, ql, ql, lim, off)), &p);
   } else {
     const char *order = !strcmp(sort, "recent") ? "since desc nulls last, label" : "label";
     const char *lim = quadra_param(&p, quadra_i(x, size)), *off = quadra_param(&p, quadra_i(x, (page - 1) * size));
-    rows = quadra_qp(x, quadra_printf(A_, "select * from ix where %s order by %s limit %s offset %s", w, order, lim, off), &p);
+    rows = quadra_qp(x, cut_wrap(x, &cut, quadra_printf(A_, "select * from ix where %s order by %s limit %s offset %s", w, order, lim, off)), &p);
   }
   static const char *dims[] = {"prefix", "status", "owner", "type", 0};
   qj *facets = qj_obj(A_);
-  for (int i = 0; dims[i]; i++) qj_set(facets, dims[i], facet(x, dims[i], f, person));
+  for (int i = 0; dims[i]; i++) qj_set(facets, dims[i], facet(x, dims[i], f, person, &cut));
   qj *tk = qj_arr(A_), *r, *t;
   QJ_EACH(i, r, qj_get(facets, "type")) qj_push(tk, qj_get(r, "k"));
   QJ_EACH(i, r, rows) QJ_EACH(k, t, qj_get(r, "types")) qj_push(tk, t);
-  qj *tl = quadra_labels(x, tk);
+  qj *tl = labels_cut(x, tk, &cut);
   qj *ids = qj_arr(A_);
   QJ_EACH(i, r, rows) qj_push(ids, qj_get(r, "term"));
-  qj *hi = quadra_with_instances(x, ids, person);
+  qj *hi = with_instances_cut(x, ids, person, cut.h);
   qj *out = qj_obj(A_);
   qj_set(out, "total", qj_at(tc, 0));
   qj_set(out, "total_capped", qj_at(tc, 1));
@@ -598,8 +746,9 @@ qj *quadra_with_instances(quadra_ctx *x, const qj *ids, const qj *person) {
 
 qj *quadra_ix_similar(quadra_ctx *x, const char *text, const qj *person, long long limit) {
   qj *ms = quadra_cfg_readable_markings(x->app->cfg, A_, person);
-  qj *rows = Q(x, "select *, greatest(similarity(lower(label), lower($1)), similarity(lower(definition), lower($1))) as score "
-                  "from ix where marking = any($2::text[]) and (lower(label) % lower($1) or lower(definition) % lower($1)) order by score desc limit $3",
+  ix_cut cut = cut_of(x);
+  qj *rows = Q(x, cut_wrap(x, &cut, "select *, greatest(similarity(lower(label), lower($1)), similarity(lower(definition), lower($1))) as score "
+                                    "from ix where marking = any($2::text[]) and (lower(label) % lower($1) or lower(definition) % lower($1)) order by score desc limit $3"),
                text, quadra_pg_array(A_, ms), quadra_i(x, limit));
   qj *out = qj_arr(A_), *r;
   QJ_EACH(i, r, rows) {
@@ -659,6 +808,11 @@ qj *quadra_facts(quadra_ctx *x, const char *iri, const qj *person, long long ver
   long long t = quadra_tid(x, iri);
   qj *out = qj_obj(A_);
   if (t < 0) {
+    qj_set(out, "items", qj_arr(A_));
+    qj_set(out, "next", qj_null(A_));
+    return out;
+  }
+  if (quadra_cut_hidden(x, t)) {
     qj_set(out, "items", qj_arr(A_));
     qj_set(out, "next", qj_null(A_));
     return out;
@@ -732,8 +886,22 @@ static qj *head_row(quadra_ctx *x, const char *iri, const qj *person, long long 
   qj *r = Q1(x, "select * from ix where iri = $1", iri);
   long long t = quadra_tid(x, iri);
   *tid = t;
+  if (!r && t < 0) {
+    *row = r;
+    return 0;
+  }
+  if (t >= 0 && cut_on(x)) {
+    qj *one = qj_arr(A_);
+    qj_push(one, qj_int(A_, t));
+    qj *cr = cut_rows(x, one);
+    qj *v = cr ? qj_get(cr, quadra_i(x, t)) : 0;
+    if (v && v->t == QJ_NULL) {
+      *row = 0;
+      return 0;
+    }
+    if (v) r = v;
+  }
   *row = r;
-  if (!r && t < 0) return 0;
   if (r && !qj_has_str(quadra_cfg_readable_markings(c, A_, person), qj_gs(r, "marking"))) {
     qj *f = qj_obj(A_);
     qj_set(f, "iri", qj_str(A_, iri));
@@ -821,7 +989,7 @@ qj *quadra_tab_count(quadra_ctx *x, const char *iri, const qj *person, const cha
   long long t = quadra_tid(x, iri);
   if (!strcmp(tab, "changesets")) return quadra_count_cap(x, "select 1 from cs where subjects @> array[$1]::text[]", 1, (const char *[]){iri}, 0);
   if (!strcmp(tab, "comments")) return quadra_count_cap(x, "select 1 from comment where target = $1", 1, (const char *[]){iri}, 0);
-  if (t < 0) {
+  if (t < 0 || quadra_cut_hidden(x, t)) {
     qj *o = qj_arr(A_);
     qj_push(o, qj_int(A_, 0));
     qj_push(o, qj_bool(A_, 0));

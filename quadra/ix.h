@@ -7,6 +7,7 @@ void quadra_ix_catch_up(quadra_ctx *x);
 void quadra_ix_catch_up_txn(quadra_ctx *x);
 void quadra_ix_rebuild(quadra_ctx *x);
 void quadra_ix_reindex_since(quadra_ctx *x, long long to);
+void quadra_ix_reindex_graphs(quadra_ctx *x, const qj *iris);
 void quadra_ix_reset_end(quadra_ctx *x, long long to);
 void quadra_ix_start(quadra_app *app);
 void quadra_ix_stop(quadra_app *app);
@@ -16,6 +17,7 @@ int quadra_ix_rebuilding(quadra_app *app);
 
 const char *quadra_qsrc(quadra_ctx *x, long long version);
 qj *quadra_readable_gids(quadra_ctx *x, const qj *person);
+int quadra_cut_hidden(quadra_ctx *x, long long t);
 qj *quadra_labels(quadra_ctx *x, const qj *iris);
 qj *quadra_item(quadra_ctx *x, const qj *row, const qj *tl);
 qj *quadra_term_view(quadra_ctx *x, const char *nt, const qj *lab);

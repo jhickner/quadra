@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "http.h"
+#include "ix.h"
 #include "yaml.h"
 
 #define CFG (x->app->cfg)
@@ -22,7 +23,7 @@ struct quadra_vectors {
   int running;
   const char *url, *model, *doc_prefix, *query_prefix;
   int on, autoidx, dim, batch, queue, ef;
-  long long max_scan;
+  long long max_scan, exact_below;
   double timeout;
   long long terms, embedded;
   char *error;
@@ -141,6 +142,8 @@ void quadra_vectors_start(quadra_ctx *x) {
   v->queue = (int)qj_gi(e, "queue_batch", 512);
   v->timeout = qj_get(e, "timeout_s") ? qj_d(qj_get(e, "timeout_s")) : 60;
   v->max_scan = qj_gi(e, "max_scan_tuples", 0);
+  v->exact_below = qj_gi(e, "exact_below", 20000);
+  if (v->exact_below <= 0) v->exact_below = 20000;
   v->ef = (int)qj_gi(e, "ef_search", 40);
   if (mp && *mp) {
     quadra_embed_opts eo = {0};
@@ -158,8 +161,16 @@ void quadra_vectors_start(quadra_ctx *x) {
   app->fns = QUADRA_FN_SIMILAR "=quadra_similar";
   const char *m = quadra_printf(A_, "coalesce(nullif({model}, ''), %s)", lit(x, v->model));
   const char *q = quadra_printf(A_, "quadra_vec(row({kind}, {arg}, '', '')::rt, %s)", m);
-  app->knn_sql = quadra_printf(&app->perm, "select v.term as s from node_vec v where v.model = %s and {vis(v.term)} "
-                                           "order by case when {exact} then (v.vec operator(public.<=>) %s) + 0 else v.vec operator(public.<=>) %s end limit {k}", m, q, q);
+  app->knn_sql = quadra_printf(&app->perm,
+                               "with a as materialized (select v.term as s from node_vec v where v.model = %s and not {exact} "
+                               "and coalesce(current_setting('quadra.knn_vis', true), '') = '' and {vis(v.term)} "
+                               "order by v.vec operator(public.<=>) %s limit {k}) "
+                               "select a.s from a where (select count(*) from a) >= {k} "
+                               "union all (select z.s from (select v.term as s, (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v "
+                               "where v.model = %s and (coalesce(current_setting('quadra.knn_vis', true), '') = '' or v.term in (select q.s from quad_head q "
+                               "where q.g = any(nullif(current_setting('quadra.knn_vis', true), '')::bigint[]))) "
+                               "order by d offset 0) z where (select count(*) from a) < {k} and {vis(z.s)} order by z.d limit {k})",
+                               m, q, q, m);
   X0(x, "create extension if not exists vector with schema public");
   X0(x, "create table if not exists vec_state (id integer primary key, model text not null, dim integer not null)");
   qj *cur = Q10(x, "select model, dim from vec_state where id = 1");
@@ -175,6 +186,7 @@ void quadra_vectors_start(quadra_ctx *x) {
   }
   X0(x, "drop table if exists text_vec");
   X0(x, "alter table node_vec add column if not exists imp bigint; create index if not exists node_vec_imp on node_vec (imp, term) where imp is not null");
+  X0(x, "alter table node_vec add column if not exists th text");
   X(x, "insert into vec_state (id, model, dim) values (1, $1, $2) on conflict (id) do update set model = excluded.model, dim = excluded.dim", v->model, quadra_i(x, v->dim));
   ensure_index(x, v->model);
   X0(x, "drop function if exists quadra_vec(rt)");
@@ -209,6 +221,7 @@ void quadra_vectors_stop(quadra_app *app) {
   pthread_join(v->th, 0);
 }
 
+#define TH_SQL "(select encode(sha256(convert_to(" BODY ", 'UTF8')), 'hex') from ix where ix.term = v.term)"
 #define BODY "ix.label || case when ix.definition <> '' then E'\\n' || ix.definition else '' end"
 
 static void set_error(quadra_vectors *v, const char *m) {
@@ -548,7 +561,7 @@ static void cache_put(quadra_vectors *v, const char *key, const char *vec) {
   pthread_mutex_unlock(&v->mu);
 }
 
-qj *quadra_vectors_settings(quadra_ctx *x, const char *text) {
+qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person) {
   quadra_vectors *v = V(x);
   qj *out = qj_arr(A_);
   if (!v || !v->on || (!strstr(text, "similar") && !strstr(text, "knn"))) return out;
@@ -609,6 +622,17 @@ qj *quadra_vectors_settings(quadra_ctx *x, const char *text) {
       qj_push(p, qj_str(A_, "hnsw.max_scan_tuples"));
       qj_push(p, qj_str(A_, quadra_i(x, v->max_scan)));
       qj_push(out, p);
+    }
+    if (person && (x->vis_asof || qj_len(x->vis_hide))) {
+      const char *gl = quadra_pg_int_array(A_, quadra_readable_gids(x, person));
+      qj *r = Q1(x, quadra_printf(A_, "select count(*) as n from (select 1 from quad_head q where q.g = any($1::bigint[]) "
+                                      "and exists (select 1 from node_vec v where v.term = q.s) limit %lld) z", v->exact_below), gl);
+      if (qj_gi(r, "n", 0) < v->exact_below) {
+        p = qj_arr(A_);
+        qj_push(p, qj_str(A_, "quadra.knn_vis"));
+        qj_push(p, qj_str(A_, gl));
+        qj_push(out, p);
+      }
     }
   }
   return out;
@@ -696,6 +720,7 @@ static void flush_rows(quadra_ctx *x, const char *model, vload *t) {
                                      "where node_vec.h <> excluded.h or node_vec.src <> excluded.src returning (xmax = 0) as ins) "
                                      "select count(*) filter (where ins) as ins, count(*) as n, (select count(distinct iri) from vec_load) as uniq from w",
                                  lit(x, model), t->imp));
+  X(x, "update node_vec v set th = " TH_SQL " where v.model = $1 and v.imp = $2 and v.src = 1", model, quadra_i(x, t->imp));
   quadra_commit(x);
   long long ins = qj_gi(got, "ins", 0), n = qj_gi(got, "n", 0);
   t->inserted += ins;
@@ -782,12 +807,13 @@ qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, const char *auth
 }
 
 qj *quadra_vectors_models(quadra_ctx *x) {
-  return Q0(x, "select m.model, m.dim, count(v.term) as vectors, count(v.term) filter (where v.src = 1) as loaded from vec_model m left join node_vec v on v.model = m.model "
+  return Q0(x, "select m.model, m.dim, count(v.term) as vectors, count(v.term) filter (where v.src = 1) as loaded, "
+               "count(v.term) filter (where v.th is not null and v.th is distinct from " TH_SQL ") as stale from vec_model m left join node_vec v on v.model = m.model "
                "group by m.model, m.dim order by m.model");
 }
 
 qj *quadra_vectors_hashes(quadra_ctx *x, const char *model, const char *after, long long size) {
-  return Q(x, "select t.lex as node, v.h as hash from node_vec v join term t on t.id = v.term where v.model = $1 and ($2::text is null or t.lex > $2) order by t.lex limit $3",
+  return Q(x, "select t.lex as node, v.h as hash, (v.th is not null and v.th is distinct from " TH_SQL ") as stale from node_vec v join term t on t.id = v.term where v.model = $1 and ($2::text is null or t.lex > $2) order by t.lex limit $3",
            model, after, quadra_i(x, size));
 }
 

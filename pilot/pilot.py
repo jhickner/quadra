@@ -5086,7 +5086,7 @@ async def g_hnsw(V):
     qx = 'SELECT ?t ?s WHERE { ?t quadra:knn ("power rail suspend" 10 "exact") . BIND(quadra:similar(?t, "power rail suspend") AS ?s) } ORDER BY DESC(?s)'
     ex = await V.explain(V.reader, qx)
     plan = "\n".join(ex.get("plan", []))
-    check("node_vec_hnsw_" not in plan and "Sort" in plan, f"hnsw: \"exact\" sorts by true distance without the index {plan[:500]}")
+    check("node_vec_hnsw_" not in plan and "Sort" in plan, f"hnsw: \"exact\" sorts by true distance without the index {[x for x in plan.splitlines() if 'hnsw' in x or 'Sort' in x or 'One-Time' in x]}")
     rx = await V.sel(V.reader, qx)
     xs = [float(r["s"]) for r in rx] if isinstance(rx, list) else []
     xid = [tail(r["t"]) for r in rx] if isinstance(rx, list) else rx
@@ -5201,8 +5201,135 @@ async def g_extvec(V):
     d = await j(r)
     check(d.get("deleted") == 404, f"extvec: delete a model's loaded vectors {d}")
 
+KBT = VEC + "kbt/"
+KBC = VEC + "kbchunk/"
+KBG = VEC + "kb/"
+RDFS_L = "http://www.w3.org/2000/01/rdf-schema#label"
+RDFS_C = "http://www.w3.org/2000/01/rdf-schema#comment"
 
-VEC_GROUPS = ["hnsw", "readonly", "extvec"]
+
+async def g_cuts(V):
+    L = V.lead
+    T = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+    rows = [f"<{KBT}OLD-1> {T} <{KBT}Ticket> <{KBG}OLD-1> .", f'<{KBT}OLD-1> <{KBT}opened> "2018-01-05" <{KBG}OLD-1> .',
+            f'<{KBT}NEW-1> <{KBT}opened> "2018-02-01" <{KBG}OLD-1> .', f"<{KBT}OLD-1> <{KBT}relates> <{KBT}NEW-1> <{KBG}OLD-1> .",
+            f'<{KBT}OLD-1> <{RDFS_L}> "Fan rattles at idle" <{KBG}OLD-1/s1> .', f'<{KBT}OLD-1> <{RDFS_C}> "first description of the rattle" <{KBG}OLD-1/s1> .',
+            f'<{KBT}OLD-1> <{RDFS_L}> "Fan rattles at idle zebra fix" <{KBG}OLD-1/s2> .', f'<{KBT}OLD-1> <{RDFS_C}> "second description zebra" <{KBG}OLD-1/s2> .',
+            f"<{KBT}NEW-1> {T} <{KBT}Ticket> <{KBG}NEW-1> .", f'<{KBT}NEW-1> <{RDFS_L}> "Voltage droop quokka" <{KBG}NEW-1> .',
+            f'<{KBT}NEW-1> <{RDFS_C}> "secret quokka text from 2026" <{KBG}NEW-1> .']
+    rows += [f'<{KBC}K-{i}> <{RDFS_L}> "Cut chunk {i}" <{KBG}{"OLD-1" if i % 20 == 0 else "NEW-1"}> .' for i in range(400)]
+    nq = os.path.join(V.dir, "cuts.nq")
+    with open(nq, "w") as f:
+        f.write("\n".join(rows) + "\n")
+    r = await V.cli("load", nq)
+    check(r.returncode == 0, f"cuts: load dated ticket graphs {r.stdout[-200:]} {r.stderr[-300:]}")
+    r = await L.post("/api/graphs/validity", json={"graphs": [
+        {"graph": KBG + "OLD-1", "valid_from": "2018-01-01", "keys": ["OLD-1"]},
+        {"graph": KBG + "OLD-1/s1", "valid_from": "2018-01-01", "valid_to": "2025-01-01", "keys": ["OLD-1"]},
+        {"graph": KBG + "OLD-1/s2", "valid_from": "2025-01-01", "keys": ["OLD-1"]},
+        {"graph": KBG + "NEW-1", "valid_from": "2026-03-01", "keys": ["NEW-1"]}]})
+    check(r.status_code == 200, f"cuts: validity for the ticket graphs {r.status_code} {r.text[:200]}")
+    R = V.reader
+    C19 = V.A.as_("dev-vec-reader", **{"X-Quadra-Asof": "2019-06-01"})
+    HN = V.A.as_("dev-vec-reader", **{"X-Quadra-Hide": "NEW-1"})
+
+    async def s(c, q, **kw):
+        r = await c.get("/api/search", params=dict(q=q, **kw))
+        return await j(r)
+
+    got = {}
+    for _ in range(200):
+        got = await s(R, "rattles")
+        if any(x.get("label") == "Fan rattles at idle zebra fix" for x in got.get("items", [])):
+            break
+        await asyncio.sleep(0.02)
+    it = {tail(x["iri"]): x for x in got.get("items", [])}
+    check(it.get("OLD-1", {}).get("label") == "Fan rattles at idle zebra fix" and it["OLD-1"].get("definition") == "second description zebra",
+          f"cuts: without as-of, search shows the current summary version {it.get('OLD-1')}")
+    q0 = await s(R, "quokka")
+    check(any(tail(x["iri"]) == "NEW-1" for x in q0.get("items", [])), f"cuts: without as-of, the 2026 ticket is searchable {str(q0)[:200]}")
+    q1, z1, r1 = await s(C19, "quokka"), await s(C19, "zebra"), await s(C19, "rattles")
+    it = {tail(x["iri"]): x for x in r1.get("items", [])}
+    check(q1.get("total") == 0 and z1.get("total") == 0, f"cuts: at 2019 the 2026 ticket and later summary text do not match {str(q1)[:200]} {str(z1)[:200]}")
+    check(it.get("OLD-1", {}).get("label") == "Fan rattles at idle" and it["OLD-1"].get("definition") == "first description of the rattle",
+          f"cuts: at 2019 search shows the summary version valid then {it.get('OLD-1')}")
+    fa = {x["value"]: x["n"] for x in (await s(R, "", type=KBT + "Ticket")).get("facets", {}).get("type", [])}
+    fb = {x["value"]: x["n"] for x in (await s(C19, "", type=KBT + "Ticket")).get("facets", {}).get("type", [])}
+    check(fa.get(KBT + "Ticket") == 2 and fb.get(KBT + "Ticket") == 1, f"cuts: type facet counts apply the cut {fa} {fb}")
+    hq = await s(HN, "quokka")
+    check(hq.get("total") == 0, f"cuts: a hidden ticket drops out of search {str(hq)[:200]}")
+    st = [(await C19.get(u, params={"iri": KBT + "NEW-1"})).status_code for u in ("/api/terms", "/api/terms/preview")]
+    fn = await j(await C19.get("/api/terms/facts", params={"iri": KBT + "NEW-1"}))
+    fh = await j(await HN.get("/api/terms/facts", params={"iri": KBT + "NEW-1"}))
+    f0 = await j(await R.get("/api/terms/facts", params={"iri": KBT + "NEW-1"}))
+    check(st == [404, 404] and fn.get("items") == [] and fh.get("items") == [] and len(f0.get("items", [])) >= 3,
+          f"cuts: a ticket created after the cut has no term page and no facts, even facts filed in an older graph {st} {str(fn)[:200]} {str(fh)[:200]} {len(f0.get('items', []))}")
+    fo = await j(await C19.get("/api/terms/facts", params={"iri": KBT + "OLD-1"}))
+    vals = [str((x.get("value") or {}).get("value", (x.get("value") or {}).get("iri", ""))) for x in fo.get("items", [])]
+    check("first description of the rattle" in vals and not any("zebra" in v for v in vals), f"cuts: facts at 2019 hold only quads from graphs valid then {vals}")
+    tp = await j(await C19.get("/api/terms", params={"iri": KBT + "OLD-1"}))
+    links = [x.get("value", {}).get("label") for x in tp.get("facts", {}).get("items", []) if x.get("value", {}).get("iri") == KBT + "NEW-1"]
+    check(tp.get("label") == "Fan rattles at idle" and links and all(lb is None for lb in links),
+          f"cuts: the term page at 2019 shows the old summary and no label for the later ticket it links to {tp.get('label')} {links}")
+    sm0 = await j(await R.get("/api/similar", params={"text": "Voltage droop quokka"}))
+    sm1 = await j(await C19.get("/api/similar", params={"text": "Voltage droop quokka"}))
+    check(any(tail(x["iri"]) == "NEW-1" for x in sm0) and not any(tail(x["iri"]) == "NEW-1" for x in sm1), f"cuts: /api/similar applies the cut {str(sm0)[:150]} {str(sm1)[:150]}")
+    bad = [(await C19.get(u, params={"iri": KBT + "OLD-1"})).status_code for u in ("/api/terms/history", "/api/changesets", "/api/diff")]
+    check(bad == [400, 400, 400], f"cuts: routes that cannot apply a cut refuse a request carrying one {bad}")
+    from onto.mcp_server import Client
+    mc = Client(V.base, "dev-vec-reader", asof="2019-06-01")
+    try:
+        ms = await asyncio.to_thread(mc.get, "/api/search", q="quokka")
+        mf = await asyncio.to_thread(mc.get, "/api/terms/facts", iri=KBT + "NEW-1")
+    finally:
+        mc.c.close()
+    check(ms.get("total") == 0 and mf.get("items") == [], f"cuts: MCP tools (onto_search, onto_facts) apply the client's as-of {str(ms)[:150]} {str(mf)[:150]}")
+    RP = V.A.as_("dev-vec-replay", **{"X-Quadra-Asof": "2019-06-01"})
+    RP0 = V.A.as_("dev-vec-replay")
+    hq = {"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"}
+    sq = f"SELECT ?l WHERE {{ ?s <{RDFS_L}> ?l FILTER(STRSTARTS(STR(?s), \"{KBT}\")) }}"
+    a = await RP.get("/api/search", params={"q": "quokka"})
+    b = await RP0.post("/sparql", content=sq, headers=hq)
+    c = await RP.post("/sparql", content=sq, headers=hq)
+    ls = sorted(x["l"]["value"] for x in c.json()["results"]["bindings"]) if c.status_code == 200 else c.text[:200]
+    check(a.status_code == 403 and b.status_code == 400 and ls == ["Fan rattles at idle"],
+          f"cuts: a replay token allowed only /sparql gets 403 elsewhere, 400 without as-of, and filtered rows with it {a.status_code} {b.status_code} {ls}")
+    LD = V.A.as_("dev-vec-loader")
+    body = "".join(json.dumps({"node": f"{KBC}K-{i}", "hash": f"k{i}", "vector": circle_vec(i)}) + "\n" for i in range(400))
+    r = await LD.post("/api/vectors?model=cut-16", content=body, headers={"Content-Type": "application/x-ndjson"})
+    check(r.status_code == 201, f"cuts: load chunk vectors {r.status_code} {r.text[:200]}")
+    kq = 'SELECT ?c WHERE {{ ?c quadra:knn (<{0}K-1> {1} "model=cut-16") }}'
+    a15 = await V.sel(C19, kq.format(KBC, 15))
+    a30 = await V.sel(C19, kq.format(KBC, 30))
+    n15 = await V.sel(R, kq.format(KBC, 15))
+    ia = [int(tail(x["c"])[2:]) for x in a15] if isinstance(a15, list) else a15
+    ib = [int(tail(x["c"])[2:]) for x in a30] if isinstance(a30, list) else a30
+    check(isinstance(ia, list) and len(ia) == 15 and all(i % 20 == 0 for i in ia) and isinstance(ib, list) and len(ib) == 20 and all(i % 20 == 0 for i in ib),
+          f"cuts: knn at a sparse cut returns the full k from the 20 visible chunks {ia} {ib}")
+    check(isinstance(n15, list) and len(n15) == 15 and any(int(tail(x["c"])[2:]) % 20 for x in n15), f"cuts: knn without as-of ranks all chunks {n15 if not isinstance(n15, list) else len(n15)}")
+    ex = await j(await C19.post("/api/query/explain", json={"query": QV + kq.format(KBC, 15), "analyze": True}))
+    pl = ex.get("plan", [])
+    hn = [i for i, x in enumerate(pl) if "node_vec_hnsw_" in x]
+    check(hn and all("never executed" in pl[i] for i in hn), f"cuts: at a sparse cut knn skips the HNSW scan and ranks the visible rows exactly {[pl[i] for i in hn]} {str(ex)[:200]}")
+    m0 = await j(await R.get("/api/vectors", params={"model": "cut-16", "size": 500}))
+    check(len(m0.get("items", [])) == 400 and not any(x.get("stale") for x in m0.get("items", [])), f"cuts: freshly loaded vectors are not stale {str(m0)[:200]}")
+    with open(nq, "w") as f:
+        f.write(f'<{KBC}K-0> <{RDFS_C}> "changed chunk text" <{KBG}OLD-1> .\n')
+    await V.cli("load", nq)
+    stl = []
+    for _ in range(200):
+        m1 = await j(await R.get("/api/vectors", params={"model": "cut-16", "size": 500}))
+        stl = [tail(x["node"]) for x in m1.get("items", []) if x.get("stale")]
+        if stl:
+            break
+        await asyncio.sleep(0.02)
+    mm = {x["model"]: x for x in (await j(await R.get("/api/vectors"))).get("models", [])}
+    check(stl == ["K-0"] and mm.get("cut-16", {}).get("stale") == 1, f"cuts: vectors whose node text changed since load are listed stale {stl} {mm.get('cut-16')}")
+    await LD.request("DELETE", "/api/vectors?model=cut-16", json={})
+
+
+
+VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts"]
 
 
 async def run_vec(groups, db, port):
@@ -5211,7 +5338,7 @@ async def run_vec(groups, db, port):
         t = time.monotonic()
         await V.start()
         print(f"vec setup {time.monotonic() - t:.1f}s, server {V.base}", flush=True)
-        for g, fn in (("hnsw", g_hnsw), ("readonly", g_readonly), ("extvec", g_extvec)):
+        for g, fn in (("hnsw", g_hnsw), ("readonly", g_readonly), ("extvec", g_extvec), ("cuts", g_cuts)):
             if g not in groups:
                 continue
             t = time.monotonic()

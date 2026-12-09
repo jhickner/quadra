@@ -94,6 +94,66 @@ static void set_vis(quadra_ctx *x, quadra_req *r) {
   x->vis_hide = h;
 }
 
+static const char *const ROUTE_GROUPS[][12] = {
+    {"session", "/api/session", "/api/me", "/api/auth", "/api/login", "/api/logout", "/api/setup", "/api/index/status", 0},
+    {"sparql", "/sparql", "/api/query", "/api/typed-query", 0},
+    {"graph", "/api/graph/", 0},
+    {"search", "/api/search", 0},
+    {"similar", "/api/similar", 0},
+    {"facts", "/api/terms/facts", 0},
+    {"terms", "/api/terms", "/api/resolve", "/api/impact", 0},
+    {"schema", "/api/schema", "/api/ontology", "/api/graphs", "/api/catalog", "/api/deprecations", "/api/config", 0},
+    {"vectors", "/api/vectors", "/api/embeddings", "/api/imports", 0},
+    {"changes", "/api/changesets", "/api/validate", "/api/comments", "/api/watch", "/api/events", "/api/workspaces", "/api/rules", "/api/queries", "/api/artifacts",
+     "/api/load", 0},
+    {"versions", "/api/versions", "/api/diff", "/api/releases", 0},
+    {"admin", "/api/admin", "/api/audit", "/api/users", "/api/tokens", "/api/roles", "/api/sessions", 0},
+    {0}};
+
+static const char *const CUT_ROUTES[] = {"/api/session", "/api/me", "/api/auth", "/api/index/status", "/sparql", "/api/query", "/api/query/explain",
+                                         "/api/query/cancel", "/api/typed-query", "/api/search", "/api/similar", "/api/terms", "/api/terms/facts",
+                                         "/api/terms/preview", "/api/terms/thread", "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach",
+                                         "/api/schema", "/api/ontology", "/api/embeddings", "/api/config", 0};
+
+static const char *route_group(const char *path) {
+  if (!strcmp(path, "/api/queries")) return "sparql";
+  for (int i = 0; ROUTE_GROUPS[i][0]; i++)
+    for (int j = 1; ROUTE_GROUPS[i][j]; j++) {
+      const char *x = ROUTE_GROUPS[i][j];
+      size_t n = strlen(x);
+      if (!strncmp(path, x, n) && (!path[n] || x[n - 1] == '/' || path[n] == '/')) return ROUTE_GROUPS[i][0];
+    }
+  return "other";
+}
+
+static void route_gate(quadra_ctx *x, quadra_req *r, const qj *p) {
+  const char *g = route_group(r->path);
+  if (!strcmp(g, "session")) return;
+  qj *rs = qj_arr(A_), *v;
+  if (qj_gb(p, "_user")) {
+    QJ_EACH(i, v, qj_get(p, "roles")) {
+      qj *rc = qj_s(v) ? qj_get(CFG->roles, qj_s(v)) : 0;
+      qj_push(rs, rc ? rc : qj_obj(A_));
+    }
+    if (!rs->n) qj_push(rs, qj_obj(A_));
+  } else qj_push(rs, (qj *)quadra_cfg_role_of(CFG, p));
+  int open = 0, need = 0, ok = 0;
+  QJ_EACH(i, v, rs) {
+    qj *rl = qj_get(v, "routes");
+    if (!qj_is(rl, QJ_ARR)) open = 1;
+    else if (qj_has_str(rl, g)) ok = 1;
+    if (qj_gs(v, "asof") && !strcmp(qj_gs(v, "asof"), "required")) need = 1;
+  }
+  if (!open && !ok) quadra_raise(x, 403, "this token may not call %s (route group %s)", r->path, g);
+  if (x->vis_bad) return;
+  if (need && !x->vis_asof) quadra_raise(x, 400, "this token must send X-Quadra-Asof");
+  if (x->vis_asof || qj_len(x->vis_hide)) {
+    int cut = !strcmp(r->path, "/api/queries") && !strcmp(r->method, "GET");
+    for (int i = 0; !cut && CUT_ROUTES[i]; i++) cut = !strcmp(CUT_ROUTES[i], r->path);
+    if (!cut) quadra_raise(x, 400, "%s does not apply X-Quadra-Asof or X-Quadra-Hide; call it without them", r->path);
+  }
+}
+
 static qj *who(quadra_ctx *x, quadra_req *r, int *st, const char **csrf) {
   const char *ck = 0;
   *st = 401;
@@ -107,6 +167,7 @@ static qj *who(quadra_ctx *x, quadra_req *r, int *st, const char **csrf) {
   if (ck) *csrf = quadra_auth_csrf_for(A_, ck);
   set_vis(x, r);
   qj *p = qj_copy(A_, pp);
+  route_gate(x, r, p);
   if (!strcmp(quadra_cfg_kind_of(CFG, p), "agent")) {
     qj_set(p, "_model", qj_sorn(A_, quadra_req_header(r, "x-onto-model")));
     qj_set(p, "_prompt_hash", qj_sorn(A_, quadra_req_header(r, "x-onto-prompt-hash")));
@@ -297,7 +358,7 @@ static qj *h_term(call *c) {
   qj *t = quadra_term(x, iri, c->p, v, clamp(qint(c, "size", 50), 1, 200));
   qj *bad = term_or_redirect(c, iri, t);
   if (bad) return bad;
-  qj *oc = Q1(x, "select id from cs where status in ('proposed', 'approved') and subjects @> array[$1]::text[] order by id desc limit 1", iri);
+  qj *oc = x->vis_asof || qj_len(x->vis_hide) ? 0 : Q1(x, "select id from cs where status in ('proposed', 'approved') and subjects @> array[$1]::text[] order by id desc limit 1", iri);
   qj_set(t, "open_changeset", oc ? quadra_cs_view(x, qj_gi(oc, "id", 0), c->p, 0) : qj_null(A_));
   qj_set(t, "watching", qj_bool(A_, watching(x, iri, c->p)));
   qj *one = qj_arr(A_);
@@ -604,6 +665,8 @@ static qj *h_term_count(call *c) {
   for (int i = 0; tabs[i]; i++)
     if (!strcmp(tabs[i], tab)) ok = 1;
   if (!ok) quadra_raise(x, 400, "unknown tab");
+  if ((x->vis_asof || qj_len(x->vis_hide)) && (!strcmp(tab, "changesets") || !strcmp(tab, "comments") || !strcmp(tab, "history") || !strcmp(tab, "consumers")))
+    quadra_raise(x, 400, "the %s tab does not apply X-Quadra-Asof or X-Quadra-Hide", tab);
   qj *nc;
   if (!strcmp(tab, "consumers")) nc = consumers_count(x, iri, c->p);
   else {
@@ -1855,6 +1918,9 @@ static qj *h_validity(call *c) {
                      "from jsonb_array_elements($1::jsonb) u on conflict (gid) do update set valid_from = excluded.valid_from, valid_to = excluded.valid_to, keys = excluded.keys",
                   qj_text(A_, items));
   quadra_qcache_clear(x->app);
+  qj *gi = qj_arr(A_), *g;
+  QJ_EACH(i, g, items) qj_push(gi, qj_get(g, "iri"));
+  quadra_ix_reindex_graphs(x, gi);
   qj *o = obj(x);
   qj_set(o, "updated", qj_int(A_, n));
   return o;

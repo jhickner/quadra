@@ -248,11 +248,18 @@ class App:
                 self.cfg.add_graph(r["k"])
         self.graphs_v = h
 
-    async def settings(self, text):
+    async def settings(self, text, person=None):
         try:
             pairs = await self.vectors.settings(text)
         except Exception as e:
             raise EngineError({"error": f"embeddings: {type(e).__name__}: {e}"[:500]})
+        if person is not None and pairs and any(k == "hnsw.iterative_scan" for k, _ in pairs) and any(storemod.vis_now()):
+            v = await self.store.vis_gids(person)
+            cap = int(self.vectors.exact_below)
+            n = (await self.store.q1(f"""select count(*) as n from (select 1 from quad_head q where q.g = any(%s)
+                                         and exists (select 1 from node_vec v where v.term = q.s) limit {cap}) z""", (v,)))["n"]
+            if n < cap:
+                pairs = pairs + [("quadra.knn_vis", "{" + ",".join(str(int(g)) for g in v) + "}")]
         return [x for kv in pairs for x in kv], len(pairs) or None
 
     async def sparql_rows(self, text, version=None):
@@ -288,7 +295,7 @@ class App:
         if version is not None and version_cache and key in self.cache:
             return self.cache[key]
         await self.store.sync_graph_meta()
-        sp, n = await self.settings(text)
+        sp, n = await self.settings(text, person)
         t0 = time.perf_counter()
         r = await self.reader.call("query", [text] + sp, run=run, schema=self.schema, union_default="1", as_of=version, settings=n, **vis,
                                    limit=limit or lim["page_rows"], timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"],
@@ -316,7 +323,7 @@ class App:
         await self.sync_graphs()
         vis = self.vis_args(person)
         await self.store.sync_graph_meta()
-        sp, n = await self.settings(text)
+        sp, n = await self.settings(text, person)
         plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, plan="1", settings=n, **vis,
                                       timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], max_cost=lim.get("max_cost") or None,
                                       base=self.cfg.instance.get("base_iri", ""))
@@ -356,7 +363,7 @@ class App:
         await self.sync_graphs()
         vis = self.vis_args(person)
         await self.store.sync_graph_meta()
-        sp, n = await self.settings(text)
+        sp, n = await self.settings(text, person)
         plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, plan="1", settings=n, **vis,
                                       timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], base=self.cfg.instance.get("base_iri", ""))
         async with self.rpool.connection() as c:
@@ -370,7 +377,7 @@ class App:
         return {"sql": plan["sql"], "plan": lines, "cost": plan.get("cost"), "user": who["user"], "read_only": who["read_only"]}
 
 
-VIS = contextvars.ContextVar("vis", default=(None, ()))
+VIS = storemod.VIS
 VIS_KEY = re.compile(r"[^\s,]+")
 
 
@@ -398,6 +405,49 @@ def request_vis(headers, params=None):
     return asof, hide
 
 
+ROUTE_GROUPS = [("session", ("/api/session", "/api/me", "/api/auth", "/api/login", "/api/logout", "/api/setup", "/api/index/status")),
+                ("sparql", ("/sparql", "/api/query", "/api/typed-query")), ("graph", ("/api/graph/",)), ("search", ("/api/search",)),
+                ("similar", ("/api/similar",)), ("facts", ("/api/terms/facts",)), ("terms", ("/api/terms", "/api/resolve", "/api/impact")),
+                ("schema", ("/api/schema", "/api/ontology", "/api/graphs", "/api/catalog", "/api/deprecations", "/api/config")),
+                ("vectors", ("/api/vectors", "/api/embeddings", "/api/imports")),
+                ("changes", ("/api/changesets", "/api/validate", "/api/comments", "/api/watch", "/api/events", "/api/workspaces", "/api/rules",
+                             "/api/queries", "/api/artifacts", "/api/load")),
+                ("versions", ("/api/versions", "/api/diff", "/api/releases")),
+                ("admin", ("/api/admin", "/api/audit", "/api/users", "/api/tokens", "/api/roles", "/api/sessions"))]
+CUT_ROUTES = {"/api/session", "/api/me", "/api/auth", "/api/index/status", "/sparql", "/api/query", "/api/query/explain", "/api/query/cancel",
+              "/api/typed-query", "/api/search", "/api/similar", "/api/terms", "/api/terms/facts", "/api/terms/preview", "/api/terms/thread",
+              "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach", "/api/schema", "/api/ontology", "/api/embeddings", "/api/config"}
+
+
+def route_group(path):
+    if path == "/api/queries":
+        return "sparql"
+    for g, ps in ROUTE_GROUPS:
+        for x in ps:
+            if path == x or path.startswith(x if x.endswith("/") else x + "/"):
+                return g
+    return "other"
+
+
+def route_gate(cfg, p, path, method, vis):
+    g = route_group(path)
+    if g == "session":
+        return None
+    role = cfg.role_of(p)
+    rs = ([cfg.roles.get(r) or {} for r in (p.get("roles") or [])] or [{}]) if p.get("_user") else [role]
+    allow = None if any(not isinstance(r.get("routes"), list) for r in rs) else {x for r in rs for x in r["routes"]}
+    if allow is not None and g not in allow:
+        return f"this token may not call {path} (route group {g})", 403
+    asof, hide = vis
+    if isinstance(asof, Exception):
+        return None
+    if not asof and any(r.get("asof") == "required" for r in rs):
+        return "this token must send X-Quadra-Asof", 400
+    if (asof or hide) and not (path in CUT_ROUTES or (path == "/api/queries" and method == "GET")):
+        return f"{path} does not apply X-Quadra-Asof or X-Quadra-Hide; call it without them", 400
+    return None
+
+
 def j(data, status=200, headers=None):
     return Response(json.dumps(data, default=str), status_code=status, media_type="application/json", headers=headers)
 
@@ -421,6 +471,11 @@ def make(app: App):
             VIS.set(request_vis(req.headers, req.query_params if req.url.path == "/sparql" else None))
         except Rejected as e:
             VIS.set((e, ()))
+        storemod.GIDS.set({})
+        g = route_gate(cfg, p, req.url.path, req.method, VIS.get())
+        if g:
+            req.state.auth_err = g
+            return None
         p = dict(p)
         if cfg.kind_of(p) == "agent":
             p["_model"] = req.headers.get("x-onto-model")
@@ -894,7 +949,8 @@ def make(app: App):
         bad = await term_or_redirect(iri, t)
         if bad:
             return bad
-        oc = await app.store.q1("select id from cs where status in ('proposed', 'approved') and subjects @> array[%s] order by id desc limit 1", (iri,))
+        cutq = any(storemod.vis_now())
+        oc = None if cutq else await app.store.q1("select id from cs where status in ('proposed', 'approved') and subjects @> array[%s] order by id desc limit 1", (iri,))
         t["open_changeset"] = await app.changes.view(oc["id"], p, full=False) if oc else None
         t["watching"] = await watching(iri, p)
         t["link"] = (await app.links.resolve([iri], p, v)).get(iri)
@@ -1059,6 +1115,8 @@ def make(app: App):
         tab = req.query_params.get("tab", "facts")
         if tab not in TAB_COUNTS:
             return err("unknown tab", 400)
+        if any(storemod.vis_now()) and tab in ("changesets", "comments", "history", "consumers"):
+            return err(f"the {tab} tab does not apply X-Quadra-Asof or X-Quadra-Hide", 400)
         if tab == "consumers":
             n, c = await consumers_count(iri, p)
         else:

@@ -9,7 +9,7 @@
 void quadra_vectors_start(quadra_ctx *x);
 void quadra_vectors_stop(quadra_app *app);
 int quadra_vectors_on(quadra_app *app);
-qj *quadra_vectors_settings(quadra_ctx *x, const char *text);
+qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person);
 qj *quadra_vectors_sync(quadra_ctx *x);
 qj *quadra_vectors_state(quadra_ctx *x);
 qj *quadra_vectors_models(quadra_ctx *x);

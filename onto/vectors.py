@@ -156,6 +156,7 @@ class Vectors:
         self.timeout = float(e.get("timeout_s") or 60)
         self.max_scan = e.get("max_scan_tuples")
         self.ef = int(e.get("ef_search") or 40)
+        self.exact_below = int(e.get("exact_below") or 20000)
         self.lock = asyncio.Lock()
         self.cache = OrderedDict()
         self.state = {"model": self.model, "dim": self.dim, "url": self.url, "terms": 0, "embedded": 0, "error": None}
@@ -168,8 +169,13 @@ class Vectors:
             return None
         m = f"coalesce(nullif({{model}}, ''), {lit(self.model)})"
         q = f"quadra_vec(row({{kind}}, {{arg}}, '', '')::rt, {m})"
-        return (f"select v.term as s from node_vec v where v.model = {m} and {{vis(v.term)}} "
-                f"order by case when {{exact}} then (v.vec operator(public.<=>) {q}) + 0 else v.vec operator(public.<=>) {q} end limit {{k}}")
+        kv = "coalesce(current_setting('quadra.knn_vis', true), '')"
+        return (f"with a as materialized (select v.term as s from node_vec v where v.model = {m} and not {{exact}} and {kv} = '' and {{vis(v.term)}} "
+                f"order by v.vec operator(public.<=>) {q} limit {{k}}) "
+                f"select a.s from a where (select count(*) from a) >= {{k}} "
+                f"union all (select z.s from (select v.term as s, (v.vec operator(public.<=>) (select {q})) + 0 as d from node_vec v "
+                f"where v.model = {m} and ({kv} = '' or v.term in (select q.s from quad_head q where q.g = any(nullif({kv}, '')::bigint[]))) "
+                f"order by d offset 0) z where (select count(*) from a) < {{k}} and {{vis(z.s)}} order by z.d limit {{k}})")
 
     async def install(self):
         if not self.on:
@@ -190,6 +196,7 @@ class Vectors:
             await st.x("drop table term_vec")
         await st.x("drop table if exists text_vec")
         await st.x("alter table node_vec add column if not exists imp bigint; create index if not exists node_vec_imp on node_vec (imp, term) where imp is not null")
+        await st.x("alter table node_vec add column if not exists th text")
         await st.x("insert into vec_state (id, model, dim) values (1, %s, %s) on conflict (id) do update set model = excluded.model, dim = excluded.dim",
                    (self.model, self.dim))
         await self.ensure_index(self.model)
@@ -331,6 +338,7 @@ $$;""")
                                      where node_vec.h <> excluded.h or node_vec.src <> excluded.src returning (xmax = 0) as ins)
                                      select count(*) filter (where ins) as ins, count(*) as n, (select count(distinct iri) from vec_load) as uniq from w""", (model, imp))
             got = await cur.fetchone()
+            await c.execute("""update node_vec v set th = (select encode(sha256(convert_to(ix.label || case when ix.definition <> '' then E'\\n' || ix.definition else '' end, 'UTF8')), 'hex') from ix where ix.term = v.term) where v.model = %s and v.imp = %s and v.src = 1""", (model, imp))
         tot["inserted"] += got["ins"]
         tot["updated"] += got["n"] - got["ins"]
         tot["unchanged"] += got["uniq"] - got["n"]
@@ -373,11 +381,13 @@ $$;""")
         return tot
 
     async def models(self):
-        return [dict(r) for r in await self.store.q("""select m.model, m.dim, count(v.term) as vectors, count(v.term) filter (where v.src = 1) as loaded
+        return [dict(r) for r in await self.store.q("""select m.model, m.dim, count(v.term) as vectors, count(v.term) filter (where v.src = 1) as loaded,
+                                                      count(v.term) filter (where v.th is not null and v.th is distinct from (select encode(sha256(convert_to(ix.label || case when ix.definition <> '' then E'\\n' || ix.definition else '' end, 'UTF8')), 'hex') from ix where ix.term = v.term)) as stale
                                                       from vec_model m left join node_vec v on v.model = m.model group by m.model, m.dim order by m.model""")]
 
     async def hashes(self, model, after=None, size=1000):
-        return [dict(r) for r in await self.store.q("""select t.lex as node, v.h as hash from node_vec v join term t on t.id = v.term
+        return [dict(r) for r in await self.store.q("""select t.lex as node, v.h as hash, (v.th is not null and v.th is distinct from (select encode(sha256(convert_to(ix.label || case when ix.definition <> '' then E'\\n' || ix.definition else '' end, 'UTF8')), 'hex') from ix where ix.term = v.term)) as stale
+                                                      from node_vec v join term t on t.id = v.term
                                                       where v.model = %s and (%s::text is null or t.lex > %s) order by t.lex limit %s""",
                                                    (model, after, after, size))]
 

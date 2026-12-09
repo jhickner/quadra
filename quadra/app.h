@@ -64,6 +64,8 @@ typedef struct quadra_ctx {
   qj *vis_hide;
   quadra_err vis_err;
   int vis_bad;
+  qj *gids;
+  const char *gids_who;
   quadra_auth_set au;
 } quadra_ctx;
 

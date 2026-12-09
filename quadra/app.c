@@ -390,6 +390,8 @@ void quadra_ctx_reset(quadra_ctx *x) {
   x->vis_asof = 0;
   x->vis_hide = 0;
   x->vis_bad = 0;
+  x->gids = 0;
+  x->gids_who = 0;
   x->jb = 0;
 }
 

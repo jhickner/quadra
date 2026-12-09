@@ -122,8 +122,8 @@ static const char *rewrite(quadra_ctx *x, const char *text, const qj *lim, qj **
   return t;
 }
 
-static void settings(quadra_ctx *x, const char *text, quadra_query_opts *o) {
-  qj *pairs = quadra_vectors_settings(x, text), *p;
+static void settings(quadra_ctx *x, const char *text, quadra_query_opts *o, const qj *person) {
+  qj *pairs = quadra_vectors_settings(x, text, person), *p;
   if (!qj_len(pairs)) return;
   const char **s = quadra_alloc(A_, sizeof *s * (size_t)(2 * pairs->n));
   QJ_EACH(i, p, pairs) {
@@ -250,7 +250,7 @@ qj *quadra_app_query(quadra_ctx *x, const char *text0, const qj *person, long lo
       return hit;
     }
   }
-  settings(x, text, &o);
+  settings(x, text, &o, person);
   double t0 = quadra_now_ms();
   quadra_err e = {0};
   qj *r = quadra_query_json(c, text, strlen(text), &o, A_, &e);
@@ -271,7 +271,7 @@ qj *quadra_sparql_rows(quadra_ctx *x, const char *text, long long version) {
   quadra_query_opts_init(&o);
   o.union_default = 1;
   o.as_of = version;
-  settings(x, text, &o);
+  settings(x, text, &o, 0);
   quadra_err e = {0};
   qj *r = quadra_query_json(quadra_ro(x), text, strlen(text), &o, A_, &e);
   if (!r) engine_fail(x, &e, 0);
@@ -293,7 +293,7 @@ qj *quadra_app_explain(quadra_ctx *x, const char *text, const qj *person, long l
   o.as_of = version;
   lim_opts(x, lim, &o, 0);
   acl_for(x, person, &o);
-  settings(x, text, &o);
+  settings(x, text, &o, person);
   quadra_conn *c = quadra_ro(x);
   quadra_plan p;
   quadra_err e = {0};
@@ -708,7 +708,7 @@ void quadra_sparql_stream(quadra_ctx *x, quadra_req *r, const char *text, const 
   o.as_of = version;
   lim_opts(x, lim, &o, 1);
   acl_for(x, person, &o);
-  settings(x, text, &o);
+  settings(x, text, &o, person);
   quadra_conn *c = quadra_ro(x);
   quadra_plan p;
   quadra_err e = {0};
