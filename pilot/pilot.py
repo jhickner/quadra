@@ -4116,7 +4116,7 @@ GV_F = GV_M + "feature-a"
 GV_STEP = GV_C + "clk_ramp_step"
 GV_HOOD = {"in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
            "out https://example.org/fw/implementedBy": len(GV_FNS), "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1}
-GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvpanel[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
+GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvpanel[data-pend], .gv-res[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
 GV_K = lambda d, p: f"{d} {p}"
 
 

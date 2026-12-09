@@ -137,8 +137,8 @@ function info(u) {
 function hopCount(u, h) {
   return memo0('hop ' + h + ' ' + u, async () => {
     if (h === 1) { const f = await info(u); return { n: f.hop1, capped: f.capped }; }
-    const r = await gq('reach', { iri: u, hops: h });
-    return { n: r.n, capped: !!r.capped };
+    const [r, f] = await Promise.all([gq('reach', { iri: u, hops: h }), info(u)]);
+    return { n: Math.max(r.n, f.hop1), capped: !!r.capped || f.capped };
   });
 }
 
@@ -593,11 +593,13 @@ function bindSearch(box) {
   const run = async (page, size, quiet) => {
     const s = inp.value.trim();
     V.sq = s;
-    if (!s) { res.classList.add('hidden'); res.innerHTML = ''; return; }
     if (ctl) ctl.abort();
-    ctl = new AbortController();
+    if (!s) { ctl = null; delete res.dataset.pend; res.classList.add('hidden'); res.innerHTML = ''; return; }
+    const mine = ctl = new AbortController();
+    res.dataset.pend = '';
     try {
-      const r = await C.api('/api/search?' + new URLSearchParams({ q: s, size: String(size), page: String(page) }), { signal: ctl.signal });
+      const r = await C.api('/api/search?' + new URLSearchParams({ q: s, size: String(size), page: String(page) }), { signal: mine.signal });
+      if (mine !== ctl) return;
       const items = r.items || [];
       const total = r.total || 0;
       const shown = (page - 1) * size + items.length;
@@ -607,10 +609,15 @@ function bindSearch(box) {
       res.classList.remove('hidden');
       res.dataset.size = size;
       res.dataset.page = page;
-    } catch (e) { if (e.name !== 'AbortError') { res.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; res.classList.remove('hidden'); } }
+    } catch (e) {
+      if (mine !== ctl) return;
+      res.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; res.classList.remove('hidden');
+    }
+    if (mine !== ctl || t) return;
+    delete res.dataset.pend;
     if (!quiet) done();
   };
-  inp.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => run(1, SPAGE), 120); });
+  inp.addEventListener('input', () => { clearTimeout(t); res.dataset.pend = ''; t = setTimeout(() => { t = null; run(1, SPAGE); }, 120); });
   inp.addEventListener('focus', () => { if (inp.value.trim() && !res.innerHTML) run(1, SPAGE); else if (inp.value.trim()) res.classList.remove('hidden'); });
   inp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { const f = res.querySelector('[data-pick]'); if (f) pick(f.dataset.pick); }

@@ -5,6 +5,8 @@ RAW = 200000
 LIST = 20000
 DEG = 10000
 FRONT = 20000
+RRAW = 50000
+RFRONT = 5000
 TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
 
@@ -205,18 +207,18 @@ class GraphView:
             return out
         src = qsrc(version)
         a = {"t": t, "g": g, "ty": ty if ty is not None else -1}
-        sql = f"with f1 as materialized (select distinct z.x from (select w.x from ({edges(src, '= %(t)s')}) w limit {RAW}) z where z.x <> %(t)s limit {FRONT})"
+        sql = f"with f1 as materialized (select distinct z.x from (select w.x from ({edges(src, '= %(t)s')}) w limit {RRAW}) z where z.x <> %(t)s limit {RFRONT})"
         if hops >= 2:
-            sql += f", r2 as materialized (select w.x from ({edges(src, 'in (select x from f1)')}) w limit {RAW})"
+            sql += f", r2 as materialized (select w.x from ({edges(src, 'in (select x from f1)')}) w limit {RRAW})"
         if hops >= 3:
-            sql += (f", f2 as materialized (select distinct x from r2 where x <> %(t)s limit {FRONT}), "
-                    f"r3 as materialized (select w.x from ({edges(src, 'in (select x from f2)')}) w limit {RAW})")
+            sql += (f", f2 as materialized (select distinct x from r2 where x <> %(t)s limit {RFRONT}), "
+                    f"r3 as materialized (select w.x from ({edges(src, 'in (select x from f2)')}) w limit {RRAW})")
         sql += (f" select (select count(*) from (select x from f1{' union select x from r2' if hops >= 2 else ''}{' union select x from r3' if hops >= 3 else ''}) b"
-                f" where b.x <> %(t)s) as n, ((select count(*) from f1) >= {FRONT}")
+                f" where b.x <> %(t)s) as n, ((select count(*) from f1) >= {RFRONT}")
         if hops >= 2:
-            sql += f" or (select count(*) from r2) >= {RAW}"
+            sql += f" or (select count(*) from r2) >= {RRAW}"
         if hops >= 3:
-            sql += f" or (select count(*) from f2) >= {FRONT} or (select count(*) from r3) >= {RAW}"
+            sql += f" or (select count(*) from f2) >= {RFRONT} or (select count(*) from r3) >= {RRAW}"
         sql += ") as capped"
         r = await self.st.q1(sql, a)
         out["n"], out["capped"] = r["n"], bool(r["capped"])
