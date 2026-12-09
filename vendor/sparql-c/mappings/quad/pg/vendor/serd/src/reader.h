@@ -59,6 +59,7 @@ struct SerdReaderImpl {
   size_t            bprefix_len;
   bool              strict; ///< True iff strict parsing
   bool              seen_genid;
+  unsigned          depth;
 #ifdef SERD_STACK_CHECK
   Ref*   allocs;   ///< Stack of push offsets
   size_t n_allocs; ///< Number of stack pushes

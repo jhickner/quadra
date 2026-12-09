@@ -33,8 +33,13 @@ fancy_syntax(const SerdReader* const reader)
   return reader->syntax == SERD_TURTLE || reader->syntax == SERD_TRIG;
 }
 
+#define SERD_MAX_DEPTH 256U
+
 static SerdStatus
 read_collection(SerdReader* reader, ReadContext ctx, Ref* dest);
+
+static SerdStatus
+read_anon(SerdReader* reader, ReadContext ctx, bool subject, Ref* dest);
 
 static SerdStatus
 read_predicateObjectList(SerdReader* reader, ReadContext ctx, bool* ate_dot);
@@ -893,10 +898,10 @@ read_blankName(SerdReader* const reader)
 }
 
 static SerdStatus
-read_anon(SerdReader* const reader,
-          ReadContext       ctx,
-          const bool        subject,
-          Ref* const        dest)
+read_anon_body(SerdReader* const reader,
+               ReadContext       ctx,
+               const bool        subject,
+               Ref* const        dest)
 {
   skip_byte(reader, '[');
 
@@ -1141,7 +1146,7 @@ end_collection(SerdReader* const reader,
 }
 
 static SerdStatus
-read_collection(SerdReader* const reader, ReadContext ctx, Ref* const dest)
+read_collection_body(SerdReader* const reader, ReadContext ctx, Ref* const dest)
 {
   SerdStatus st = SERD_SUCCESS;
   skip_byte(reader, '(');
@@ -1202,6 +1207,33 @@ read_collection(SerdReader* const reader, ReadContext ctx, Ref* const dest)
   }
 
   return end_collection(reader, ctx, n1, n2, st);
+}
+
+static SerdStatus
+read_collection(SerdReader* const reader, ReadContext ctx, Ref* const dest)
+{
+  if (reader->depth >= SERD_MAX_DEPTH) {
+    return r_err(reader, SERD_ERR_BAD_SYNTAX, "nesting deeper than %u\n", SERD_MAX_DEPTH);
+  }
+  ++reader->depth;
+  const SerdStatus st = read_collection_body(reader, ctx, dest);
+  --reader->depth;
+  return st;
+}
+
+static SerdStatus
+read_anon(SerdReader* const reader,
+          ReadContext       ctx,
+          const bool        subject,
+          Ref* const        dest)
+{
+  if (reader->depth >= SERD_MAX_DEPTH) {
+    return r_err(reader, SERD_ERR_BAD_SYNTAX, "nesting deeper than %u\n", SERD_MAX_DEPTH);
+  }
+  ++reader->depth;
+  const SerdStatus st = read_anon_body(reader, ctx, subject, dest);
+  --reader->depth;
+  return st;
 }
 
 static SerdStatus

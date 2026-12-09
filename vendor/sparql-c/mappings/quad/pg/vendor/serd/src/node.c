@@ -22,22 +22,11 @@ struct SerdNodeImpl {
 };
 
 static size_t
-serd_uri_string_length(const SerdURI* const uri)
+count_sink(const void* const buf, const size_t len, void* const stream)
 {
-  size_t len = uri->path_base.len;
-
-#define ADD_LEN(field, n_delims)     \
-  if ((field).len) {                 \
-    len += (field).len + (n_delims); \
-  }
-
-  ADD_LEN(uri->path, 1)      // + possible leading '/'
-  ADD_LEN(uri->scheme, 1)    // + trailing ':'
-  ADD_LEN(uri->authority, 2) // + leading '//'
-  ADD_LEN(uri->query, 1)     // + leading '?'
-  ADD_LEN(uri->fragment, 1)  // + leading '#'
-
-  return len + 2; // + 2 for authority '//'
+  (void)buf;
+  (void)stream;
+  return len;
 }
 
 static size_t
@@ -217,7 +206,7 @@ serd_node_new_uri(const SerdURI* const uri,
     serd_uri_resolve(uri, base, &abs_uri);
   }
 
-  const size_t len        = serd_uri_string_length(&abs_uri);
+  const size_t len        = serd_uri_serialise(&abs_uri, count_sink, NULL);
   uint8_t*     buf        = (uint8_t*)malloc(len + 1);
   SerdNode     node       = {buf, 0, 0, 0, SERD_URI};
   uint8_t*     ptr        = buf;
@@ -242,9 +231,9 @@ serd_node_new_relative_uri(const SerdURI* const uri,
 {
   assert(uri);
 
-  const size_t uri_len  = serd_uri_string_length(uri);
-  const size_t base_len = serd_uri_string_length(base);
-  uint8_t*     buf      = (uint8_t*)malloc(uri_len + base_len + 1);
+  const size_t len =
+    serd_uri_serialise_relative(uri, base, root, count_sink, NULL);
+  uint8_t*     buf      = (uint8_t*)malloc(len + 1);
   SerdNode     node     = {buf, 0, 0, 0, SERD_URI};
   uint8_t*     ptr      = buf;
   const size_t actual_len =
