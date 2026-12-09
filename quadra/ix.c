@@ -23,7 +23,8 @@
   "cross join lateral (select " \
   "  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any({LP}) " \
   "                   order by array_position({LP}, q.p), o.lang <> 'en', o.lex limit 1), ''), " \
-  "           substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label, " \
+  "           (select nullif(concat_ws(' · ', f.c, coalesce(f.k || ': ' || f.v, f.k, f.v, case when f.c is not null then substring(t.lex from '[#/:]([^#/:]+)$') end)), '') from (select (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any({LP}) order by array_position({LP}, lq.p), l.lang <> 'en', l.lex limit 1), substring(ct.lex from '[#/:]([^#/:]+)$'), ct.lex) from quad_head q join term ct on ct.id = q.o where q.s = t.id and q.p = {TY} and ct.kind = 1 and not starts_with(ct.lex, 'http://www.w3.org/') order by ct.lex limit 1) as c, (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any({LP}) order by array_position({LP}, lq.p), l.lang <> 'en', l.lex limit 1), substring(o.lex from '[#/:]([^#/:]+)$'), o.lex) from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 1 and q.p <> {TY} and pt.lex ~* '(kind|type|category|status|severity|role|state)$' order by pt.lex, o.lex limit 1) as k, (select o.lex from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 3 and q.p <> all({LP}) and q.p <> all({DP}) and length(o.lex) between 1 and 80 and strpos(o.lex, chr(10)) = 0 order by pt.lex !~* '(name|title|value|code|key|id|number|summary)$', pt.lex, o.lex limit 1) as v) f), " \
+"           substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label, " \
   "  coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any({DP}) " \
   "            order by array_position({DP}, q.p), o.lex limit 1), '') as def, " \
   "  array(select z.lex from (select distinct o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {TY}) z " \
@@ -100,6 +101,7 @@ static const char *ix_hash(quadra_ctx *x) {
   qj_push(all, pf);
   qj_push(all, x->app->cfg->label_preds);
   qj_push(all, x->app->cfg->def_preds);
+  qj_push(all, qj_str(A_, "label2"));
   char *t = qj_text(A_, all);
   char h[65];
   quadra_sha256_hex(t, strlen(t), h);
@@ -113,6 +115,9 @@ static void todo(quadra_ctx *x, const char *sql) {
 }
 
 static void reindex_todo(quadra_ctx *x) {
+  X0(x, quadra_replace(A_, "insert into ix_todo select distinct q.s from ix_todo d join quad_head q on q.o = d.term "
+                           "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any({LP})) on conflict do nothing",
+                       "{LP}", ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds))));
   X0(x, "delete from ix using ix_todo d where ix.term = d.term");
   X0(x, build_sql(x));
 }

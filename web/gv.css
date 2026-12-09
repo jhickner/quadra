@@ -30,7 +30,6 @@
 .gv-ri:hover, .gv-ri.first { background: var(--tint); }
 .gv-ri .nm { flex: 1 1 0%; min-width: 0; color: var(--text); font-size: 13px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gv-ri .nm.mono { font-size: 12px; }
-.gv-ri .ty { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .gv-rmore { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 0; color: var(--muted); font-size: 12px; }
 .gv-rmore button:not(.wb-pg) { color: var(--muted); font-size: 12px; }
 .gv-rmore button:not(.wb-pg):hover { color: var(--text); }
@@ -321,3 +320,15 @@ body.gv-busy, .gv-body.loading .gv-stage, .gv-body.loading .gv-cols { cursor: pr
   .gv .wb-ds { padding: 5px 9px; }
   .gv .wb-ds .at { display: none; }
 }
+.gv-ty { flex-shrink: 0; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--muted); font-family: var(--sans); font-size: 10.5px; line-height: 16px; font-weight: 500; white-space: nowrap; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.gv-ln { flex-shrink: 1; min-width: 0; color: var(--muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
+.gv-ct .gv-ty, .gv-pn .gv-ty { margin-left: -2px; }
+.gv-pn .nm { overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.gv-ring .gv-n .nl .ty { fill: var(--muted); font-family: var(--sans); font-size: calc(10px * var(--inv, 1)); font-weight: 400; }
+.gv-ring .gv-n.focus .fty { fill: var(--muted); font-size: calc(11px * var(--inv, 1)); }
+.gv { position: relative; }
+.gv-busy { position: absolute; top: 76px; left: 50%; z-index: 40; display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--raised); box-shadow: var(--shadow); color: var(--text); font-size: 12px; line-height: 16px; font-weight: 500; pointer-events: none; opacity: 0; visibility: hidden; transform: translateX(-50%); }
+.gv-busy.on { opacity: 1; visibility: visible; }
+.gv-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: gv-spin .7s linear infinite; flex-shrink: 0; }
+@keyframes gv-spin { to { transform: rotate(360deg); } }
+@media (max-width: 819px) { .gv-busy { top: auto; bottom: 16px; } }
