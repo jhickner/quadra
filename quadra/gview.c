@@ -14,6 +14,8 @@
 #define GV_LIST 20000
 #define GV_DEG 10000
 #define GV_FRONT 20000
+#define GV_RRAW 50000
+#define GV_RFRONT 5000
 #define GV_TYPE "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 #define GV_LABEL "http://www.w3.org/2000/01/rdf-schema#label"
 
@@ -340,16 +342,16 @@ qj *quadra_gv_reach(quadra_ctx *x, const char *iri, int hops, const qj *person, 
   const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = quadra_param(&p, g), *pty = quadra_param(&p, quadra_i(x, ty));
   quadra_buf b = {0};
   quadra_buf_printf(&b, "with f1 as materialized (select distinct z.x from (select w.x from (%s) w limit %d) z where z.x <> %s limit %d)",
-                    edges(x, src, quadra_printf(A_, "= %s", pt), pg, pty, 0, 0), GV_RAW, pt, GV_FRONT);
+                    edges(x, src, quadra_printf(A_, "= %s", pt), pg, pty, 0, 0), GV_RRAW, pt, GV_RFRONT);
   if (hops >= 2)
-    quadra_buf_printf(&b, ", r2 as materialized (select w.x from (%s) w limit %d)", edges(x, src, "in (select x from f1)", pg, pty, 0, 0), GV_RAW);
+    quadra_buf_printf(&b, ", r2 as materialized (select w.x from (%s) w limit %d)", edges(x, src, "in (select x from f1)", pg, pty, 0, 0), GV_RRAW);
   if (hops >= 3)
-    quadra_buf_printf(&b, ", f2 as materialized (select distinct x from r2 where x <> %s limit %d), r3 as materialized (select w.x from (%s) w limit %d)", pt, GV_FRONT,
-                      edges(x, src, "in (select x from f2)", pg, pty, 0, 0), GV_RAW);
+    quadra_buf_printf(&b, ", f2 as materialized (select distinct x from r2 where x <> %s limit %d), r3 as materialized (select w.x from (%s) w limit %d)", pt, GV_RFRONT,
+                      edges(x, src, "in (select x from f2)", pg, pty, 0, 0), GV_RRAW);
   quadra_buf_printf(&b, " select (select count(*) from (select x from f1%s%s) b where b.x <> %s) as n, ((select count(*) from f1) >= %d", hops >= 2 ? " union select x from r2" : "",
-                    hops >= 3 ? " union select x from r3" : "", pt, GV_FRONT);
-  if (hops >= 2) quadra_buf_printf(&b, " or (select count(*) from r2) >= %d", GV_RAW);
-  if (hops >= 3) quadra_buf_printf(&b, " or (select count(*) from f2) >= %d or (select count(*) from r3) >= %d", GV_FRONT, GV_RAW);
+                    hops >= 3 ? " union select x from r3" : "", pt, GV_RFRONT);
+  if (hops >= 2) quadra_buf_printf(&b, " or (select count(*) from r2) >= %d", GV_RRAW);
+  if (hops >= 3) quadra_buf_printf(&b, " or (select count(*) from f2) >= %d or (select count(*) from r3) >= %d", GV_RFRONT, GV_RRAW);
   quadra_buf_put(&b, ") as capped");
   qj *r = qj_at(quadra_qp(x, quadra_buf_take(&b, A_), &p), 0);
   qj_set(out, "n", qj_int(A_, qj_gi(r, "n", 0)));

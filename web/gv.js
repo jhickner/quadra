@@ -48,6 +48,9 @@ function qname(u) {
   return best ? bk + ':' + u.slice(best.length) : u;
 }
 function nameOf(c) { return c ? (c.label || local(c.qname || qname(c.iri || ''))) : ''; }
+function disp(x) { const nm = x.name || '', c = x.clsName || '', d = !!c && nm.startsWith(c + ' · '); return { t: d ? nm.slice(c.length + 3) : nm, ty: c, ln: d ? local(x.qname || qname(x.iri || '')) : '' }; }
+function nmHtml(x, cl) { const d = disp(x); return `<span class="${cl}">${esc(d.t)}</span>${d.ln ? `<span class="gv-ln mono">${esc(d.ln)}</span>` : ''}${d.ty ? `<span class="gv-ty">${esc(d.ty)}</span>` : ''}`; }
+function ringText(x, right) { const d = disp(x), t = d.t.length > 22 ? d.t.slice(0, 21) + '…' : d.t, ty = d.ty ? `<tspan class="ty">${esc(d.ty.length > 16 ? d.ty.slice(0, 15) + '…' : d.ty)}</tspan>` : ''; return right ? `${esc(t)}${ty ? ' ' + ty : ''}` : `${ty ? ty + ' ' : ''}${esc(t)}`; }
 
 function clsMap() { return V.cmap || (V.cmap = readJ(CKEY) || {}); }
 function clsIdx(u) {
@@ -70,21 +73,38 @@ const DEF = { mode: 'a', focus: null, sel: null, hops: 1, dir: 'both', pred: {},
 function loadS() { return Object.assign({}, DEF, readJ(KEY) || {}); }
 function save() { writeJ(KEY, V.S); }
 
-function memo(key, fn) {
-  const k = key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.gr]);
+function put(k, fn) {
   if (!V.cache.has(k)) {
-    const p = fn().catch((e) => { V.cache.delete(k); throw e; });
+    const ac = V.ac;
+    V.pend.set(k, ac);
+    const p = fn().catch((e) => { if (V.cache.get(k) === p) V.cache.delete(k); throw e; });
+    p.then(() => {}, () => {}).then(() => { if (V.pend.get(k) === ac) V.pend.delete(k); });
     V.cache.set(k, p);
   }
   return V.cache.get(k);
 }
-function memo0(key, fn) {
-  const k = key + '|' + (ver() || '');
-  if (!V.cache.has(k)) {
-    const p = fn().catch((e) => { V.cache.delete(k); throw e; });
-    V.cache.set(k, p);
-  }
-  return V.cache.get(k);
+function memo(key, fn) { return put(key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.gr]), fn); }
+function memo0(key, fn) { return put(key + '|' + (ver() || ''), fn); }
+function newGen() {
+  const old = V.ac;
+  for (const [k, ac] of V.pend) if (ac === old) { V.pend.delete(k); V.cache.delete(k); }
+  V.ac = new AbortController();
+  if (old) old.abort();
+  return V.ac;
+}
+function track(p) {
+  V.busy++;
+  busyUi();
+  const end = () => { V.busy--; busyUi(); };
+  p.then(end, end);
+  return p;
+}
+function busyUi() {
+  const el = V.el && V.el.querySelector('#gvbusy');
+  if (!el) return;
+  const on = V.busy > 0;
+  el.classList.toggle('on', on);
+  V.el.querySelector('.gv').setAttribute('aria-busy', String(on));
 }
 
 const offCls = () => Object.keys(V.S.cls).filter((k) => V.S.cls[k] === false);
@@ -99,7 +119,7 @@ function gq(path, params, signal) {
   }
   const v = ver();
   if (v) u.set('version', v);
-  return C.api('/api/graph/' + path + '?' + u, { signal });
+  return track(C.api('/api/graph/' + path + '?' + u, { signal: signal || (V.ac ? V.ac.signal : undefined) }));
 }
 
 function shapeNode(r) {
@@ -120,7 +140,7 @@ function shapeNode(r) {
   cls.forEach((c) => clsIdx(c.iri));
   classes.forEach((c) => clsIdx(c.iri));
   return {
-    iri: u, name: r.label || local(qname(u)), label: r.label, qname: qname(u), sub, cls, props, groups, graphs, classes,
+    iri: u, name: r.label || local(qname(u)), label: r.label, qname: qname(u), clsName: cls[0] ? cls[0].name : '', sub, cls, props, groups, graphs, classes,
     home: r.home ? gkey(r.home, r.home_key) : '', total: groups.reduce((a, g) => a + g.n, 0), hop1: r.hop1 || 0, capped: !!r.capped,
   };
 }
@@ -137,8 +157,8 @@ function info(u) {
 function hopCount(u, h) {
   return memo0('hop ' + h + ' ' + u, async () => {
     if (h === 1) { const f = await info(u); return { n: f.hop1, capped: f.capped }; }
-    const r = await gq('reach', { iri: u, hops: h });
-    return { n: r.n, capped: !!r.capped };
+    const [r, f] = await Promise.all([gq('reach', { iri: u, hops: h }), info(u)]);
+    return { n: Math.max(r.n, f.hop1), capped: !!r.capped || f.capped };
   });
 }
 
@@ -256,13 +276,14 @@ function shellHtml() {
     </div>
   </header>
   <div class="gv-body" id="gvbody"></div>
+  <div class="gv-busy" id="gvbusy" role="status" aria-label="Loading"><i class="gv-spin"></i><span>Loading</span></div>
 </div>`;
 }
 
 function mount(el, ctx) {
   C = ctx;
   const p = new URLSearchParams(location.search);
-  V = { el, S: loadS(), cache: new Map(), graphs: [], seq: 0, gq: null, hops: {}, menu: null };
+  V = { el, S: loadS(), cache: new Map(), pend: new Map(), ac: new AbortController(), busy: 0, graphs: [], seq: 0, gq: null, hops: {}, menu: null };
   const want = p.get('iri');
   if (p.get('mode') && MODES.some((m) => m[0] === p.get('mode'))) V.S.mode = p.get('mode');
   if (want && want !== V.S.focus) setFocus(want, true);
@@ -333,7 +354,7 @@ async function versionMenu(anchor) {
   m.style.top = r.bottom + 6 + 'px';
   V.menu = m;
   let items = [];
-  try { items = (await C.api('/api/versions?size=50')).items || []; } catch (_) {}
+  try { items = (await track(C.api('/api/versions?size=50'))).items || []; } catch (_) {}
   const cur = ver();
   m.querySelector('[data-vl]').innerHTML = [`<button data-ver="" class="${!cur ? 'on' : ''}"><span class="mono">Latest</span><span class="wb-ms mono">v${C.head}</span></button>`]
     .concat(items.map((v) => `<button data-ver="${v.version}" class="${+cur === v.version ? 'on' : ''}"><span class="mono">v${v.version}</span><span class="t">${esc(v.title || '')}</span></button>`)).join('');
@@ -467,6 +488,7 @@ async function render() {
   const body = $('#gvbody');
   if (!body) return;
   const my = (V.rseq = (V.rseq || 0) + 1);
+  newGen();
   if (!S.focus) {
     const E = { iri: null, name: '', qname: '', sub: '', cls: [], props: [], groups: [], graphs: [], classes: [], total: 0, home: '' };
     V.model = { f: E, groups: [], vis: [], nodes: new Map(), edges: [], extra: [] };
@@ -593,24 +615,31 @@ function bindSearch(box) {
   const run = async (page, size, quiet) => {
     const s = inp.value.trim();
     V.sq = s;
-    if (!s) { res.classList.add('hidden'); res.innerHTML = ''; return; }
     if (ctl) ctl.abort();
-    ctl = new AbortController();
+    if (!s) { ctl = null; delete res.dataset.pend; res.classList.add('hidden'); res.innerHTML = ''; return; }
+    const mine = ctl = new AbortController();
+    res.dataset.pend = '';
     try {
-      const r = await C.api('/api/search?' + new URLSearchParams({ q: s, size: String(size), page: String(page) }), { signal: ctl.signal });
+      const r = await track(C.api('/api/search?' + new URLSearchParams({ q: s, size: String(size), page: String(page) }), { signal: mine.signal }));
+      if (mine !== ctl) return;
       const items = r.items || [];
       const total = r.total || 0;
       const shown = (page - 1) * size + items.length;
-      res.innerHTML = items.map((it, i) => { const ty = (it.types || [])[0]; return `<button class="gv-ri${i === 0 && page === 1 ? ' first' : ''}" data-pick="${esc(it.iri)}" role="option">${swatch(ty ? ty.iri : null)}<span class="nm${it.label ? '' : ' mono'}">${esc(it.label || local(it.qname || it.iri))}</span><span class="ty mono">${esc(ty ? (ty.label || local(ty.iri)) : '')}</span></button>`; }).join('')
+      res.innerHTML = items.map((it, i) => { const ty = (it.types || [])[0]; return `<button class="gv-ri${i === 0 && page === 1 ? ' first' : ''}" data-pick="${esc(it.iri)}" role="option">${swatch(ty ? ty.iri : null)}${nmHtml({ name: it.label || local(it.qname || it.iri), clsName: ty ? (ty.label || local(ty.iri)) : '', qname: it.qname, iri: it.iri }, 'nm' + (it.label ? '' : ' mono'))}</button>`; }).join('')
         + (total > shown || page > 1 ? `<div class="gv-rmore">${size === SPAGE ? `<button data-more>${n(total - shown)} more matches</button>` : `<span class="mono">${n((page - 1) * size + 1)}–${n(shown)} of ${n(total)}${r.total_capped ? '+' : ''}</span><span class="gv-pgs"><button class="wb-pg step" data-spg="${page - 1}" ${page <= 1 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-spg="${page + 1}" ${shown >= total ? 'disabled' : ''} aria-label="Next page">›</button></span>`}</div>` : '')
         + (!items.length ? '<div class="wb-none">0 matches</div>' : '');
       res.classList.remove('hidden');
       res.dataset.size = size;
       res.dataset.page = page;
-    } catch (e) { if (e.name !== 'AbortError') { res.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; res.classList.remove('hidden'); } }
+    } catch (e) {
+      if (mine !== ctl) return;
+      res.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; res.classList.remove('hidden');
+    }
+    if (mine !== ctl || t) return;
+    delete res.dataset.pend;
     if (!quiet) done();
   };
-  inp.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => run(1, SPAGE), 120); });
+  inp.addEventListener('input', () => { clearTimeout(t); res.dataset.pend = ''; t = setTimeout(() => { t = null; run(1, SPAGE); }, 120); });
   inp.addEventListener('focus', () => { if (inp.value.trim() && !res.innerHTML) run(1, SPAGE); else if (inp.value.trim()) res.classList.remove('hidden'); });
   inp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { const f = res.querySelector('[data-pick]'); if (f) pick(f.dataset.pick); }
@@ -741,7 +770,7 @@ function layoutA(m) {
   const nodes = [], edges = [];
   const f = m.nodes.get(S.focus);
   const fl = look(f.cls);
-  nodes.push({ id: S.focus, label: f.name, sub: m.f.sub, x: 0, y: 0, r: nw ? 22 : 28, big: true, color: fl.color, shape: 'circle' });
+  nodes.push({ id: S.focus, label: disp(f).t, tag: f.clsName, sub: m.f.sub, x: 0, y: 0, r: nw ? 22 : 28, big: true, color: fl.color, shape: 'circle' });
   pos.set(S.focus, [0, 0, -Math.PI / 2]);
   let a0 = -Math.PI / 2 - (Math.PI * 2 / T) * 0.5 * (items[0] ? Math.min(items[0].slots.length, 1) : 0);
   for (const it of items) {
@@ -753,7 +782,7 @@ function layoutA(m) {
       const x = Math.cos(th) * r, y = Math.sin(th) * r;
       if (s.node) {
         const l = look(s.node.cls);
-        nodes.push({ id: s.node.iri, label: s.node.name, x, y, r: 9, color: l.color, shape: l.shape });
+        nodes.push({ id: s.node.iri, label: disp(s.node).t, tag: s.node.clsName, x, y, r: 9, color: l.color, shape: l.shape });
         pos.set(s.node.iri, [x, y, th]);
       } else {
         const g = s.chip;
@@ -780,7 +809,7 @@ function layoutA(m) {
       const a = th + (kids.length === 1 ? 0 : -spread / 2 + spread * (i / (kids.length - 1)));
       const x = px + Math.cos(a) * r, y = py + Math.sin(a) * r;
       const l = look(k.cls);
-      nodes.push({ id: k.iri, label: k.name, x, y, r: 7, color: l.color, shape: l.shape });
+      nodes.push({ id: k.iri, label: disp(k).t, tag: k.clsName, x, y, r: 7, color: l.color, shape: l.shape });
       pos.set(k.iri, [x, y, a]);
     });
     kids.forEach((k) => place(k.iri));
@@ -828,13 +857,17 @@ async function hopChips() {
   const u = S.focus;
   if (!u) return;
   const need = S.hops === 1 ? [1] : [1, S.hops];
+  const gen = V.ac;
   await Promise.all(need.map(async (h) => {
-    try { V.hops[u + ' ' + h] = await hopCount(u, h); } catch (_) { V.hops[u + ' ' + h] = null; }
+    let r = null;
+    try { r = await hopCount(u, h); } catch (_) {}
+    if (gen !== V.ac) return;
+    V.hops[u + ' ' + h] = r;
     if (u !== V.S.focus) return;
     const el = V.el.querySelector(`[data-hn="${h}"]`);
     if (el) el.textContent = hopText(h);
   }));
-  if (u === V.S.focus) { countText(); done(); }
+  if (gen === V.ac && u === V.S.focus) { countText(); done(); }
 }
 
 function svgShape(shape, r, cls) {
@@ -927,7 +960,7 @@ function drawB(m) {
   }
   const f = m.nodes.get(S.focus);
   const fl = look(f.cls);
-  nodesSvg.push(`<g class="gv-n focus${S.sel === S.focus ? ' sel' : ''}" data-id="${esc(S.focus)}" style="--c:var(${fl.color})"><circle class="halo" r="40"/><circle class="fill" r="32"/><text class="fl" text-anchor="middle" y="58">${esc(f.name)}</text>${m.f.sub ? `<text class="fs" text-anchor="middle" y="76">${esc(m.f.sub)}</text>` : ''}</g>`);
+  nodesSvg.push(`<g class="gv-n focus${S.sel === S.focus ? ' sel' : ''}" data-id="${esc(S.focus)}" style="--c:var(${fl.color})"><circle class="halo" r="40"/><circle class="fill" r="32"/><text class="fl" text-anchor="middle" y="58">${esc(disp(f).t)}</text>${m.f.sub ? `<text class="fs" text-anchor="middle" y="76">${esc(m.f.sub)}</text>` : ''}${f.clsName ? `<text class="fty" text-anchor="middle" y="${m.f.sub ? 93 : 76}">${esc(f.clsName)}</text>` : ''}</g>`);
   const host = $('#gvstage');
   host.querySelectorAll('svg').forEach((x) => x.remove());
   host.insertAdjacentHTML('afterbegin', `<svg class="gv-ring" role="img" aria-label="${esc(f.name)}"><g class="vp">${parts.join('')}${nodesSvg.join('')}</g></svg>`);
@@ -949,7 +982,7 @@ function drawB(m) {
 function nodeSvg(x, px, py, th, lk, r) {
   const right = Math.cos(th) >= 0;
   const deg = (th * 180 / Math.PI) + (right ? 0 : 180);
-  return `<g class="gv-n" data-id="${esc(x.iri)}" transform="translate(${f1(px)} ${f1(py)})" style="--c:var(${lk.color})"><rect class="selbox" x="${-r - 5}" y="${-r - 5}" width="${2 * r + 10}" height="${2 * r + 10}" rx="5"/>${svgShape(lk.shape, r, 'fill')}<text class="nl mono" transform="rotate(${f1(deg)})" x="${right ? r + 8 : -r - 8}" dy="4" text-anchor="${right ? 'start' : 'end'}">${esc(x.name.length > 22 ? x.name.slice(0, 21) + '…' : x.name)}</text></g>`;
+  return `<g class="gv-n" data-id="${esc(x.iri)}" transform="translate(${f1(px)} ${f1(py)})" style="--c:var(${lk.color})"><rect class="selbox" x="${-r - 5}" y="${-r - 5}" width="${2 * r + 10}" height="${2 * r + 10}" rx="5"/>${svgShape(lk.shape, r, 'fill')}<text class="nl mono" transform="rotate(${f1(deg)})" x="${right ? r + 8 : -r - 8}" dy="4" text-anchor="${right ? 'start' : 'end'}">${ringText(x, right)}</text></g>`;
 }
 
 function ringPan(svg, extent) {
@@ -1058,13 +1091,13 @@ function drawCols(cols) {
         return `<div class="gv-cgl">${lab}</div>${gs.map((g) => { const l = look(g.cls); const on = next && next.c.key === g.key; return `<button class="gv-cg${on ? ' on' : ''}" data-col="${i}" data-key="${esc(g.key)}"><span class="r"><span class="nm mono">${esc(g.pq)}</span><span class="n mono">${n(g.n)}</span></span><i class="gv-meter"><b style="--c:var(${l.color});width:${Math.max(3, Math.round(100 * g.n / max))}%"></b></i></button>`; }).join('')}`;
       };
       const ty = f.cls[0];
-      return `<div class="gv-col gv-nd" data-ci="${i}"><div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(f.total)}</span></div><div class="gv-ct">${swatch(ty ? ty.iri : null)}<span class="${f.label ? '' : 'mono '}t">${esc(f.name)}</span></div>${f.sub ? `<div class="gv-cs">${esc(f.sub)}</div>` : f.props.find((p) => /file|path/i.test(p[0])) ? `<div class="gv-cs mono">${esc(f.props.find((p) => /file|path/i.test(p[0]))[1])}</div>` : ''}</div><div class="gv-colb">${sec('out', 'Out')}${sec('in', 'In')}${f.groups.length ? '' : '<div class="wb-none">0 edges</div>'}</div></div>`;
+      return `<div class="gv-col gv-nd" data-ci="${i}"><div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(f.total)}</span></div><div class="gv-ct">${swatch(ty ? ty.iri : null)}${nmHtml(f, (f.label ? '' : 'mono ') + 't')}</div>${f.sub ? `<div class="gv-cs">${esc(f.sub)}</div>` : f.props.find((p) => /file|path/i.test(p[0])) ? `<div class="gv-cs mono">${esc(f.props.find((p) => /file|path/i.test(p[0]))[1])}</div>` : ''}</div><div class="gv-colb">${sec('out', 'Out')}${sec('in', 'In')}${f.groups.length ? '' : '<div class="wb-none">0 edges</div>'}</div></div>`;
     }
     const { g, r, size } = x;
     const page = x.c.page || 0;
     const a = r.total ? page * size + 1 : 0, b = Math.min(r.total, page * size + r.rows.length);
     const next = cols[i + 1];
-    return `<div class="gv-col gv-lst" data-ci="${i}"><div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(r.total)}</span></div><div class="gv-ct"><span class="t mono">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(g.pq)}</span></div><label class="gv-cf">${IC.search(12)}<input placeholder="Filter" data-cfilter="${i}" value="${esc(x.c.text || '')}" autocomplete="off"></label><div class="gv-sortr"><span>Sort</span>${r.sort === 'deg' || g.n <= BIG ? `<button data-csort="${i}">${r.sort === 'deg' ? 'Degree ↓' : 'Name ↑'}</button>` : '<span>Name ↑</span>'}</div></div><div class="gv-colb">${r.rows.map((row) => `<button class="gv-ci${next && next.c.iri === row.iri && !next.c.key ? ' on' : S.sel === row.iri ? ' on' : ''}" data-col="${i}" data-pick="${esc(row.iri)}">${swatch(row.cls)}<span class="nm mono">${esc(row.name)}</span>${row.deg != null ? `<span class="n mono">${n(row.deg)}</span>` : ''}</button>`).join('') || '<div class="wb-none">0</div>'}</div><div class="gv-colf"><span class="mono">${a ? n(a) + '–' + n(b) : 0} of ${n(r.total)}</span><span class="gv-pgs"><button class="wb-pg step" data-cpg="${i}" data-to="${page - 1}" ${page <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-cpg="${i}" data-to="${page + 1}" ${b >= r.total ? 'disabled' : ''} aria-label="Next page">›</button></span></div></div>`;
+    return `<div class="gv-col gv-lst" data-ci="${i}"><div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(r.total)}</span></div><div class="gv-ct"><span class="t mono">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(g.pq)}</span></div><label class="gv-cf">${IC.search(12)}<input placeholder="Filter" data-cfilter="${i}" value="${esc(x.c.text || '')}" autocomplete="off"></label><div class="gv-sortr"><span>Sort</span>${r.sort === 'deg' || g.n <= BIG ? `<button data-csort="${i}">${r.sort === 'deg' ? 'Degree ↓' : 'Name ↑'}</button>` : '<span>Name ↑</span>'}</div></div><div class="gv-colb">${r.rows.map((row) => `<button class="gv-ci${next && next.c.iri === row.iri && !next.c.key ? ' on' : S.sel === row.iri ? ' on' : ''}" data-col="${i}" data-pick="${esc(row.iri)}">${swatch(row.cls)}${nmHtml(row, 'nm mono')}${row.deg != null ? `<span class="n mono">${n(row.deg)}</span>` : ''}</button>`).join('') || '<div class="wb-none">0</div>'}</div><div class="gv-colf"><span class="mono">${a ? n(a) + '–' + n(b) : 0} of ${n(r.total)}</span><span class="gv-pgs"><button class="wb-pg step" data-cpg="${i}" data-to="${page - 1}" ${page <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-cpg="${i}" data-to="${page + 1}" ${b >= r.total ? 'disabled' : ''} aria-label="Next page">›</button></span></div></div>`;
   };
   const show = nw ? [cols.length - 1] : cols.map((_, i) => i);
   host.innerHTML = (nw ? miniTop(cols) : '') + show.map((i) => colHtml(cols[i], i)).join('');
@@ -1094,7 +1127,7 @@ function miniTop(cols) {
   const f = last.f;
   if (last.c.key) return '';
   const ty = f.cls[0];
-  return `<div class="gv-nhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span>${esc(ty ? ty.name : '')}${f.home ? ' · ' + esc(f.home) : ''}</span><span class="gv-hopr mono">HOP ${Math.floor((cols.length - 1) / 2)} · ${n(f.total)}</span></div><div class="gv-dt${f.label ? '' : ' mono'}">${esc(f.name)}</div>${f.props.find((p) => /file|path/i.test(p[0])) ? `<div class="gv-di mono">${esc(f.props.find((p) => /file|path/i.test(p[0]))[1])}</div>` : `<div class="gv-di mono">${esc(f.qname)}</div>`}</div><div class="gv-mini">${miniSvg(f, 360, 150)}</div>`;
+  return `<div class="gv-nhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span>${esc(ty ? ty.name : '')}${f.home ? ' · ' + esc(f.home) : ''}</span><span class="gv-hopr mono">HOP ${Math.floor((cols.length - 1) / 2)} · ${n(f.total)}</span></div><div class="gv-dt${f.label ? '' : ' mono'}">${esc(disp(f).t)}</div>${f.props.find((p) => /file|path/i.test(p[0])) ? `<div class="gv-di mono">${esc(f.props.find((p) => /file|path/i.test(p[0]))[1])}</div>` : `<div class="gv-di mono">${esc(f.qname)}</div>`}</div><div class="gv-mini">${miniSvg(f, 360, 150)}</div>`;
 }
 
 function drawPath(cols) {
@@ -1106,7 +1139,7 @@ function drawPath(cols) {
   cols.forEach((x, i) => {
     if (x.c.key) { parts.push(`<span class="gv-pe mono">${esc(nw ? local(x.g.pq) : x.g.pq)}${x.g.dir === 'in' ? ' ←' : ''}${IC.arrow}</span>`); return; }
     const ty = x.f.cls[0];
-    parts.push(`<button class="gv-pn${i === cols.length - 1 ? ' last' : ''}${i === 0 ? ' root' : ''}" data-pn="${i}">${swatch(ty ? ty.iri : null)}<span class="${x.f.label ? '' : 'mono'}">${esc(x.f.name)}</span></button>`);
+    parts.push(`<button class="gv-pn${i === cols.length - 1 ? ' last' : ''}${i === 0 ? ' root' : ''}" data-pn="${i}">${swatch(ty ? ty.iri : null)}${nmHtml(x.f, x.f.label ? 'nm' : 'nm mono')}</button>`);
   });
   const show = nw ? parts.slice(-3) : parts;
   host.innerHTML = (nw && cols.length > 1 ? '<button class="gv-back" data-back aria-label="Back">‹</button>' : '') + show.join('');
@@ -1137,7 +1170,7 @@ function pathQuery() {
 async function savePath() {
   const b = $('#gvsave');
   try {
-    await C.api('/api/queries', { body: { name: 'Path from ' + local(qname(V.S.focus)), body: pathQuery() } });
+    await track(C.api('/api/queries', { body: { name: 'Path from ' + local(qname(V.S.focus)), body: pathQuery() } }));
     b.textContent = 'Saved';
   } catch (e) { b.textContent = e.message; }
   done();
@@ -1175,7 +1208,7 @@ async function drawPanel() {
   const ty = f.cls[0];
   const isF = u === S.focus;
   const expd = isExp(u, null);
-  const head = `<div class="gv-dhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span>${esc(ty ? ty.name : '')}</span>${f.home ? `<span class="gv-dot">·</span><span class="mono">${esc(f.home)}</span>` : ''}${nw ? `<span class="gv-dn mono">${n(f.total)} edges</span>` : ''}${S.mode === 'b' && !nw ? '<button class="gv-x" data-close aria-label="Close">×</button>' : ''}</div><div class="gv-dt${f.label && !/^[\w.]+$/.test(f.name) ? '' : ' mono'}">${esc(f.name)}</div><div class="gv-di mono">${esc(f.props.find((p) => /file|path/i.test(p[0])) ? f.props.find((p) => /file|path/i.test(p[0]))[1] : f.qname)}</div></div>`;
+  const head = `<div class="gv-dhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span>${esc(ty ? ty.name : '')}</span>${f.home ? `<span class="gv-dot">·</span><span class="mono">${esc(f.home)}</span>` : ''}${nw ? `<span class="gv-dn mono">${n(f.total)} edges</span>` : ''}${S.mode === 'b' && !nw ? '<button class="gv-x" data-close aria-label="Close">×</button>' : ''}</div><div class="gv-dt${f.label && !/^[\w.]+$/.test(disp(f).t) ? '' : ' mono'}">${esc(disp(f).t)}</div><div class="gv-di mono">${esc(f.props.find((p) => /file|path/i.test(p[0])) ? f.props.find((p) => /file|path/i.test(p[0]))[1] : f.qname)}</div></div>`;
   const acts = `<div class="gv-acts"><button class="gv-btn pri" data-act="focus" ${isF ? 'disabled' : ''}>Focus</button><button class="gv-btn${expd ? ' on' : ''}" data-act="expand" aria-pressed="${expd}">Expand</button><button class="gv-btn" data-act="query">Query</button></div>`;
   const edgeRow = (g) => {
     const on = S.mode === 'c' ? S.cols.some((c) => c.iri === u && c.key === g.key) : isF ? g.state === 'show' || (g.state === undefined && gstate(g) === 'show') : isExp(u, g.key);
