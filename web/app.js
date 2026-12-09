@@ -103,30 +103,33 @@ function when(iso) {
 function initials(name) { return (name || '?').split(/[\s.\-_]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join(''); }
 
 const IC = {
-  logo: '<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="4" cy="4" r="2" fill="#fff"/><circle cx="12" cy="4" r="2" fill="#fff"/><circle cx="8" cy="12" r="2" fill="#fff"/><path d="M4 4L12 4M4 4L8 12M12 4L8 12" fill="none" stroke="#fff" stroke-width="1.2"/></svg>',
-  search: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M10.5 10.5L14 14" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round"/></svg>`,
-  approvals: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M5.5 8L7.2 9.7L10.5 6.3" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  changesets: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 3V13M12 3V9" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="11.5" r="1.8" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M4 8H9" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round"/></svg>`,
-  workspaces: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="11" height="9" rx="1.5" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M2.5 6.5H13.5" fill="none" stroke="${c}" stroke-width="1.5"/></svg>`,
-  promotions: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 13V3M4 7L8 3L12 7" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  query: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M5.5 4.5L2 8L5.5 11.5M10.5 4.5L14 8L10.5 11.5" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  versions: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M8 5V8L10 9.5" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round"/></svg>`,
-  deprecations: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="${c}" stroke-width="1.5"/><path d="M4.2 11.8L11.8 4.2" fill="none" stroke="${c}" stroke-width="1.5"/></svg>`,
-  audit: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3.5 3.5H12.5M3.5 6.5H12.5M3.5 9.5H9.5M3.5 12.5H7.5" fill="none" stroke="${c}" stroke-width="1.5" stroke-linecap="round"/></svg>`,
-  rules: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2L13 4V8C13 11 10.8 13.2 8 14C5.2 13.2 3 11 3 8V4L8 2Z" fill="none" stroke="${c}" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
-  more: (c = '#5B6475') => `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.3" fill="${c}"/><circle cx="8" cy="8" r="1.3" fill="${c}"/><circle cx="12.5" cy="8" r="1.3" fill="${c}"/></svg>`,
-  chev: '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 4.5L6 7.5L9 4.5" fill="none" stroke="#5B6475" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  chevr: '<svg class="chev" width="12" height="12" viewBox="0 0 12 12"><path d="M4.5 3L7.5 6L4.5 9" fill="none" stroke="#3A4354" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  logo: '<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="4" cy="4" r="2" style="fill:var(--on-accent)"/><circle cx="12" cy="4" r="2" style="fill:var(--on-accent)"/><circle cx="8" cy="12" r="2" style="fill:var(--on-accent)"/><path d="M4 4L12 4M4 4L8 12M12 4L8 12" fill="none" style="stroke:var(--on-accent)" stroke-width="1.2"/></svg>',
+  search: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" fill="none" style="stroke:${c}" stroke-width="1.5"/><path d="M10.5 10.5L14 14" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  approvals: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2" fill="none" style="stroke:${c}" stroke-width="1.5"/><path d="M5.5 8L7.2 9.7L10.5 6.3" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  changesets: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M4 3V13M12 3V9" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="11.5" r="1.8" fill="none" style="stroke:${c}" stroke-width="1.5"/><path d="M4 8H9" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  workspaces: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="11" height="9" rx="1.5" fill="none" style="stroke:${c}" stroke-width="1.5"/><path d="M2.5 6.5H13.5" fill="none" style="stroke:${c}" stroke-width="1.5"/></svg>`,
+  promotions: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 13V3M4 7L8 3L12 7" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  query: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M5.5 4.5L2 8L5.5 11.5M10.5 4.5L14 8L10.5 11.5" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  versions: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" style="stroke:${c}" stroke-width="1.5"/><path d="M8 5V8L10 9.5" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  deprecations: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" style="stroke:${c}" stroke-width="1.5"/><path d="M4.2 11.8L11.8 4.2" fill="none" style="stroke:${c}" stroke-width="1.5"/></svg>`,
+  audit: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M3.5 3.5H12.5M3.5 6.5H12.5M3.5 9.5H9.5M3.5 12.5H7.5" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  rules: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2L13 4V8C13 11 10.8 13.2 8 14C5.2 13.2 3 11 3 8V4L8 2Z" fill="none" style="stroke:${c}" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
+  workbench: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" style="fill:${c}"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" fill="none" style="stroke:${c}" stroke-width="1.4"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" fill="none" style="stroke:${c}" stroke-width="1.4"/><rect x="9" y="9" width="4.5" height="4.5" rx="1" style="fill:${c}"/></svg>`,
+  sun: '<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.5 4.5M11.5 11.5L12.6 12.6M3.4 12.6L4.5 11.5M11.5 4.5L12.6 3.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+  moon: '<svg width="16" height="16" viewBox="0 0 16 16"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5A5.6 5.6 0 1 0 13.5 9.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+  more: (c = 'var(--muted)') => `<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.3" style="fill:${c}"/><circle cx="8" cy="8" r="1.3" style="fill:${c}"/><circle cx="12.5" cy="8" r="1.3" style="fill:${c}"/></svg>`,
+  chev: '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 4.5L6 7.5L9 4.5" fill="none" style="stroke:var(--muted)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chevr: '<svg class="chev" width="12" height="12" viewBox="0 0 12 12"><path d="M4.5 3L7.5 6L4.5 9" fill="none" style="stroke:var(--sub)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   plus: '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M7 2.5V11.5M2.5 7H11.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
   x: '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3.5 3.5L8.5 8.5M8.5 3.5L3.5 8.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
-  eye: '<svg width="14" height="14" viewBox="0 0 16 16"><path d="M1.5 8C3 5 5.3 3.5 8 3.5S13 5 14.5 8C13 11 10.7 12.5 8 12.5S3 11 1.5 8Z" fill="none" stroke="#3A4354" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="none" stroke="#3A4354" stroke-width="1.4"/></svg>',
-  arrow: '<svg width="20" height="12" viewBox="0 0 20 12"><path d="M1 6H18M13 1.5L18 6L13 10.5" fill="none" stroke="#3A4354" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  play: '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 1.5L8.5 5L2 8.5Z" fill="#fff"/></svg>',
-  check: (c = '#fff') => `<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 6.2L5.1 8.2L9 4" fill="none" stroke="${c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  eye: '<svg width="14" height="14" viewBox="0 0 16 16"><path d="M1.5 8C3 5 5.3 3.5 8 3.5S13 5 14.5 8C13 11 10.7 12.5 8 12.5S3 11 1.5 8Z" fill="none" style="stroke:var(--sub)" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="none" style="stroke:var(--sub)" stroke-width="1.4"/></svg>',
+  arrow: '<svg width="20" height="12" viewBox="0 0 20 12"><path d="M1 6H18M13 1.5L18 6L13 10.5" fill="none" style="stroke:var(--sub)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  play: '<svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 1.5L8.5 5L2 8.5Z" style="fill:var(--on-accent)"/></svg>',
+  check: (c = 'var(--on-accent)') => `<svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 6.2L5.1 8.2L9 4" fill="none" style="stroke:${c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 };
 
 const NAV = [
-  ['search', 'Search', '/search'], ['approvals', 'Approvals', '/approvals'], ['changesets', 'Change sets', '/changesets'],
+  ['workbench', 'Workbench', '/'], ['search', 'Search', '/search'], ['approvals', 'Approvals', '/approvals'], ['changesets', 'Change sets', '/changesets'],
   ['workspaces', 'Workspaces', '/workspaces'], ['promotions', 'Promotions', '/promotions'], ['query', 'Query', '/query'],
   ['versions', 'Versions', '/versions'], ['deprecations', 'Deprecations', '/deprecations'], ['audit', 'Audit', '/audit'], ['rules', 'Approval rules', '/rules'],
 ];
@@ -167,8 +170,9 @@ function shell() {
   <div class="main">
     <header class="top">
       <div class="top-brand"><div class="logo">${IC.logo}</div><div class="brand-name">${esc(S.inst.name)}</div><span class="vchip" id="vchip"></span></div>
-      <label class="sbox">${IC.search('#1F4FFF')}<input id="q" placeholder="Search terms, IRIs, labels" autocomplete="off"><button class="sclear hidden" id="qclear" type="button" aria-label="Clear search">${IC.x}</button><span class="kbd">/</span></label>
+      <label class="sbox">${IC.search('var(--accent)')}<input id="q" placeholder="Search terms, IRIs, labels" autocomplete="off"><button class="sclear hidden" id="qclear" type="button" aria-label="Clear search">${IC.x}</button><span class="kbd">/</span></label>
       <div class="vpick" id="vpick" tabindex="0"><span class="l">Version</span><span class="v" id="vlabel"></span>${IC.chev}</div>
+      <button class="btn lg themebtn" id="theme" type="button" aria-label="Theme">${themeIcon()}</button>
       <button class="btn lg primary propose" id="propose">${IC.plus}Propose</button>
     </header>
     <div class="navbusy hidden" id="navbusy"></div>
@@ -194,11 +198,23 @@ function shell() {
   });
   $('#vpick').addEventListener('click', versionMenu);
   $('#propose').addEventListener('click', () => proposeSheet({}));
+  $('#theme').addEventListener('click', () => { toggleTheme(); $('#theme').innerHTML = themeIcon(); });
   $('#me').addEventListener('click', meMenu);
-  document.addEventListener('keydown', (e) => {
-    if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('#q').focus(); }
-  });
+  if (!S.slashBound) {
+    S.slashBound = true;
+    document.addEventListener('keydown', (e) => {
+      if (e.key === '/' && $('#q') && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('#q').focus(); }
+    });
+  }
   drawChrome();
+}
+
+function theme() { return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'; }
+function themeIcon() { return theme() === 'dark' ? IC.sun : IC.moon; }
+function toggleTheme() {
+  const t = theme() === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('quadra.theme', t); } catch (_) {}
 }
 
 function syncClear() { const q = $('#q'); if (q) $('#qclear').classList.toggle('hidden', !q.value); }
@@ -213,7 +229,7 @@ function drawChrome() {
     const on = active === k;
     const v = cnt[k];
     const badge = k === 'approvals' ? (v ? `<span class="pill">${n(v)}</span>` : '') : (v ? `<span class="n">${nc(v, capd[k])}</span>` : '');
-    return `<a href="${href}" data-nav class="${on ? 'on' : ''}" data-k="${k}">${IC[k](on ? '#1F4FFF' : '#5B6475')}<span class="t">${label}</span>${badge}</a>`;
+    return `<a href="${href}" data-nav class="${on ? 'on' : ''}" data-k="${k}">${IC[k](on ? 'var(--accent)' : 'var(--muted)')}<span class="t">${label}</span>${badge}</a>`;
   }).join('');
   const me = S.me;
   $('#me').innerHTML = `<div class="avatar ${me.kind === 'agent' ? 'agent' : ''}">${esc(initials(me.name))}</div><div class="grow"><div class="me-name">${esc(me.name)}</div>${me.title && me.title !== me.name ? `<div class="me-sub">${esc(me.title)}</div>` : ''}</div>`;
@@ -221,7 +237,7 @@ function drawChrome() {
   $('#vlabel').textContent = v ? (/^\d+$/.test(v) ? 'v' + v : v) : `Latest · v${S.head}`;
   $('#vchip').textContent = v ? (/^\d+$/.test(v) ? 'v' + v : v) : 'v' + S.head;
   const tabs = [['search', 'Search', '/search'], ['approvals', 'Approvals', '/approvals'], ['query', 'Query', '/query'], ['versions', 'Versions', '/versions'], ['more', 'More', '#more']];
-  $('#tabbar').innerHTML = tabs.map(([k, l, h]) => `<a href="${h}" ${h.startsWith('/') ? 'data-nav' : 'data-more'} class="${active === k ? 'on' : ''}">${IC[k](active === k ? '#1F4FFF' : '#5B6475')}${k === 'approvals' && c.needs_me ? `<span class="pill">${n(c.needs_me)}</span>` : ''}${l}</a>`).join('');
+  $('#tabbar').innerHTML = tabs.map(([k, l, h]) => `<a href="${h}" ${h.startsWith('/') ? 'data-nav' : 'data-more'} class="${active === k ? 'on' : ''}">${IC[k](active === k ? 'var(--accent)' : 'var(--muted)')}${k === 'approvals' && c.needs_me ? `<span class="pill">${n(c.needs_me)}</span>` : ''}${l}</a>`).join('');
   const more = $('[data-more]', $('#tabbar'));
   if (more) more.addEventListener('click', (e) => { e.preventDefault(); moreMenu(more); });
   const q = $('#q');
@@ -282,11 +298,12 @@ function moreMenu(anchor) {
   const m = document.createElement('div');
   m.className = 'menu';
   m.style.position = 'fixed'; m.style.right = '8px'; m.style.bottom = '72px';
-  m.innerHTML = NAV.filter(([k]) => !['search', 'approvals', 'query', 'versions'].includes(k)).map(([k, l, h]) => `<a href="${h}" data-nav>${IC[k]()}${l}</a>`).join('') + (S.inst.dev.logins > 1 ? '<button data-me>Switch person</button>' : '<button data-out>Sign out</button>');
+  m.innerHTML = NAV.filter(([k]) => !['search', 'approvals', 'query', 'versions'].includes(k)).map(([k, l, h]) => `<a href="${h}" data-nav>${IC[k]()}${l}</a>`).join('') + `<button data-theme>${themeIcon()}${theme() === 'dark' ? 'Light mode' : 'Dark mode'}</button>` + (S.inst.dev.logins > 1 ? '<button data-me>Switch person</button>' : '<button data-out>Sign out</button>');
   document.body.appendChild(m);
   S.menu = m;
   m.addEventListener('click', async (ev) => {
     if (ev.target.closest('[data-out]')) { closeMenu(); await api('/api/logout', { body: {} }); location.reload(); return; }
+    if (ev.target.closest('[data-theme]')) { closeMenu(); toggleTheme(); const tb = $('#theme'); if (tb) tb.innerHTML = themeIcon(); return; }
     if (ev.target.closest('[data-me]')) { closeMenu(); meMenu(ev); } else closeMenu();
   });
 }
@@ -324,6 +341,12 @@ async function refreshCounts() {
 async function route() {
   const path = location.pathname;
   const p = new URLSearchParams(location.search);
+  if (path === '/') {
+    if (S.nav) S.nav.abort();
+    S.nav = null;
+    return window.QuadraWorkbench.mount($('#app'), WB);
+  }
+  if (!$('#view')) shell();
   const view = $('#view');
   if (!view) return;
   drawChrome();
@@ -799,7 +822,7 @@ async function review(el, ref, kind, base, p) {
         <div><div class="sec-h">Approvals</div>
           ${c.required.map((r) => `<div class="arow">${(r.by.length ? r.by : [null]).slice(0, Math.max(1, r.by.length)).map((b) => `<span class="avatar sm ${b && (r.by_agent || []).includes(b) ? 'agent' : ''}">${esc(initials(b ? (b.startsWith('rule:') ? 'R' : b) : r.label))}</span>`).join('')}<span class="grow">${esc(r.label)}${r.quorum > 1 ? ` · quorum ${r.quorum}` : ''}${(r.by_agent || []).map((b) => ` <span class="chip agent" data-agent-approver="${esc(b)}">Agent</span> <span class="mono faint" style="font-size:11px">${esc(b)}</span>`).join('')}</span><span class="${r.ok ? 'ok' : 'warn'}" style="font-size:11px">${Math.min(r.have, r.quorum)}/${r.quorum}</span></div>`).join('')}
           ${!c.required.length && c.standing_rule ? `<div class="arow"><span class="chip policy">No review</span></div>` : ''}
-          ${(c.rule_views || []).map((r) => `<div><a class="qchip" style="height:26px" href="/rules?sel=${r.ref}" data-nav>${IC.rules('#5B6475')}Approval rule <b style="color:var(--blue)">${esc(r.name)}</b><span class="n">${r.review_required ? 'quorum ' + r.quorum : 'no review'}</span></a></div>`).join('')}
+          ${(c.rule_views || []).map((r) => `<div><a class="qchip" style="height:26px" href="/rules?sel=${r.ref}" data-nav>${IC.rules('var(--muted)')}Approval rule <b style="color:var(--blue)">${esc(r.name)}</b><span class="n">${r.review_required ? 'quorum ' + r.quorum : 'no review'}</span></a></div>`).join('')}
         </div></div>
       <div class="sec"><div class="sec-h">Comments<span class="n">${c.comments.length}</span></div><div class="stack">${c.comments.map(commentHtml).join('')}</div></div>
       ${c.action !== 'setRule' ? `<details class="upd"><summary class="muted" style="cursor:pointer;font-size:12px">SPARQL Update</summary>${codeBlock(c.update)}</details>` : ''}
@@ -843,9 +866,9 @@ async function vChangeset(view, ref) {
   const rule = rules[0];
   const steps = [['Proposed', 'done'], ['Checks', c.checks_ok ? 'done' : 'fail'], c.standing_rule ? ['No review', 'skip'] : ['Approvals', c.approved ? 'done' : 'wait'], ['Applied', c.status === 'applied' ? 'done' : 'wait']];
   if (c.status === 'applied') steps.push(['Release' + (c.release ? ' ' + c.release : ''), c.release ? 'done' : 'wait']);
-  const step = ([l, s]) => `<span style="display:flex;align-items:center;gap:8px;font-weight:500;color:${s === 'skip' ? 'var(--amber)' : s === 'wait' ? 'var(--faint)' : s === 'fail' ? 'var(--red)' : 'var(--ink)'}"><span style="width:22px;height:22px;border-radius:11px;display:grid;place-content:center;${s === 'done' ? 'background:var(--green)' : s === 'fail' ? 'background:var(--red)' : s === 'skip' ? 'border:1.5px solid #E0960B' : 'border:1.5px solid #C5CBD5'}">${s === 'done' ? IC.check() : s === 'skip' ? '<span style="color:#E0960B;font-size:12px;line-height:1">–</span>' : ''}</span>${l}</span>`;
+  const step = ([l, s]) => `<span style="display:flex;align-items:center;gap:8px;font-weight:500;color:${s === 'skip' ? 'var(--amber)' : s === 'wait' ? 'var(--faint)' : s === 'fail' ? 'var(--red)' : 'var(--ink)'}"><span style="width:22px;height:22px;border-radius:11px;display:grid;place-content:center;${s === 'done' ? 'background:var(--green)' : s === 'fail' ? 'background:var(--red)' : s === 'skip' ? 'border:1.5px solid var(--amber)' : 'border:1.5px solid var(--line-strong)'}">${s === 'done' ? IC.check() : s === 'skip' ? '<span style="color:var(--amber);font-size:12px;line-height:1">–</span>' : ''}</span>${l}</span>`;
   view.innerHTML = `<div class="page" style="padding:28px 32px">
-    <div class="det-h" style="padding:0;border:0"><div class="l1"><span class="mono">${c.ref}</span><span class="chip ${c.status}">${esc(c.status === 'applied' && c.standing_rule ? 'Auto-applied' : c.status[0].toUpperCase() + c.status.slice(1))}</span>${c.prefixes.map((x) => `<span class="chip">${esc(x)}:</span>`).join('')}${c.standing_rule ? `<span class="chip proposed">${IC.rules('#9A5A00')} Rule ${esc(rule ? rule.name : c.standing_rule)}</span>` : ''}${badges(c, true)}<span class="grow"></span><button class="btn md" id="cwatch">${c.watching ? 'Watching' : 'Watch'}</button></div>
+    <div class="det-h" style="padding:0;border:0"><div class="l1"><span class="mono">${c.ref}</span><span class="chip ${c.status}">${esc(c.status === 'applied' && c.standing_rule ? 'Auto-applied' : c.status[0].toUpperCase() + c.status.slice(1))}</span>${c.prefixes.map((x) => `<span class="chip">${esc(x)}:</span>`).join('')}${c.standing_rule ? `<span class="chip proposed">${IC.rules('var(--amber)')} Rule ${esc(rule ? rule.name : c.standing_rule)}</span>` : ''}${badges(c, true)}<span class="grow"></span><button class="btn md" id="cwatch">${c.watching ? 'Watching' : 'Watch'}</button></div>
       <h1 style="margin:8px 0 0;font-size:26px;line-height:32px;font-weight:600;letter-spacing:-.025em">${esc(c.title)}</h1>
       <div class="l1" style="font-size:13px"><span>${esc(c.author_name)}</span><span>Base <b>v${c.base}</b></span>${c.applied_version ? `<span>Applied ${esc(when(c.updated))} as <b>v${c.applied_version}</b></span>` : ''}</div></div>
     <div style="display:flex;align-items:center;gap:16px;margin:24px 0;flex-wrap:wrap">${steps.map(step).join('<span style="width:34px;height:1.5px;background:var(--text)"></span>')}</div>
@@ -856,7 +879,7 @@ async function vChangeset(view, ref) {
     </div>
     <div class="rail" style="width:340px">
       <div class="stack"><div class="sec-h">Approval rule ${rule && !rule.review_required ? '<span class="warn" style="font-size:12px">No review</span>' : ''}</div>
-        ${rules.map((r) => `<a class="cs-card" href="/rules?sel=${r.ref}" data-nav style="text-decoration:none;flex-direction:row;align-items:center;gap:12px"><span class="avatar sm" style="background:#FFEFD1">${IC.rules('#9A5A00')}</span><span class="stack" style="gap:2px"><b style="color:var(--ink)">${esc(r.name)}</b><span class="mono muted" style="font-size:11px">${r.ref} · ${esc(r.pattern)}</span></span></a>`).join('') || '<div class="muted">—</div>'}
+        ${rules.map((r) => `<a class="cs-card" href="/rules?sel=${r.ref}" data-nav style="text-decoration:none;flex-direction:row;align-items:center;gap:12px"><span class="avatar sm" style="background:var(--amber-bg)">${IC.rules('var(--amber)')}</span><span class="stack" style="gap:2px"><b style="color:var(--ink)">${esc(r.name)}</b><span class="mono muted" style="font-size:11px">${r.ref} · ${esc(r.pattern)}</span></span></a>`).join('') || '<div class="muted">—</div>'}
         ${rule ? `<div class="kv" style="border:0"><div class="r"><span class="k">Writers</span><span class="v" style="text-align:right">${esc(rule.writers.join(', ') || rule.writer_kinds.join(', ') || 'Anyone')}</span></div><div class="r"><span class="k">Change class</span><span class="v" style="text-align:right">${esc(rule.change_class === 'all' ? 'All changes' : rule.change_class)}</span></div><div class="r"><span class="k">Rule change approvers</span><span class="v" style="text-align:right">${esc(S.inst.groups[c.rule_approver] || 'Ontology board')}</span></div></div>` : ''}</div>
       <div class="stack bt" style="padding-top:16px"><div class="sec-h">Checks</div>${c.checks.map((x) => `<div class="irow"><span>${esc(x.name === 'SHACL' ? 'SHACL shapes' : x.name === 'Rules' ? 'Ontology rules' : x.name)}</span><span class="${x.state === 'success' ? 'ok' : 'bad'}">${x.state === 'success' ? 'Pass' : esc(x.summary)}</span></div>`).join('')}${c.external_checks.map((x) => `<div class="irow"><span>${esc(x.name)}</span><span class="${x.state === 'success' ? 'ok' : x.state === 'failure' ? 'bad' : 'warn'}">${esc(x.state === 'success' ? 'Pass' : x.state)}</span></div>`).join('')}<div class="irow"><span>Rechecked on latest</span><span class="${c.same_on_latest === false ? 'warn' : 'ok'}">${c.same_on_latest === false ? 'Not yet' : 'Same edits'}</span></div></div>
       <div class="stack bt" style="padding-top:16px"><div class="sec-h">Activity</div>${ev.events.filter((e) => e.kind !== 'head.moved').slice(-12).reverse().map((e) => `<div class="stack" style="gap:2px"><span class="faint" style="font-size:12px">${esc(when(e.at))}</span><span>${esc(activity(e, c))}</span></div>`).join('')}</div>
@@ -1128,11 +1151,11 @@ async function vRules(view, p) {
   const sel1 = (name, label, opts, cur) => `<label>${label}<select data-flt="${name}"><option value="">Any</option>${opts.map(([v, l]) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
   view.innerHTML = `<div class="body split ${sel ? 'detail' : ''}" style="flex:1 1 0%;min-width:0">
     <div class="col grow csl br" style="min-width:0">
-      <div class="rhead" style="padding:20px 24px 12px"><span class="big" style="font-size:22px">Approval rules</span><span class="stabs" style="background:var(--side);padding:3px;border-radius:8px"><button data-tab="rules" class="${tab === 'rules' ? 'on' : ''}" style="${tab === 'rules' ? 'background:#fff' : ''}">Rules <span class="faint mono">${n(r.counts.all)}</span></button><button data-tab="graphs" class="${tab === 'graphs' ? 'on' : ''}" style="${tab === 'graphs' ? 'background:#fff' : ''}">Graphs <span class="faint mono">${n(r.graphs.length)}</span></button></span><span class="grow"></span>${S.me.can.includes('propose') ? `<button class="btn md" id="newrule">${IC.plus} New rule</button>` : ''}</div>
+      <div class="rhead" style="padding:20px 24px 12px"><span class="big" style="font-size:22px">Approval rules</span><span class="stabs" style="background:var(--side);padding:3px;border-radius:8px"><button data-tab="rules" class="${tab === 'rules' ? 'on' : ''}" style="${tab === 'rules' ? 'background:var(--panel)' : ''}">Rules <span class="faint mono">${n(r.counts.all)}</span></button><button data-tab="graphs" class="${tab === 'graphs' ? 'on' : ''}" style="${tab === 'graphs' ? 'background:var(--panel)' : ''}">Graphs <span class="faint mono">${n(r.graphs.length)}</span></button></span><span class="grow"></span>${S.me.can.includes('propose') ? `<button class="btn md" id="newrule">${IC.plus} New rule</button>` : ''}</div>
       <div style="padding:0 24px 12px"><label class="finput" style="height:36px">${IC.search()}<input id="rq" placeholder="Graph IRI, pattern, group" value="${esc(p.get('q') || '')}"></label></div>
       ${tab === 'rules' ? `<div class="qchips" style="padding:0 24px 10px">${[['all', 'All', r.counts.all], ['review', 'Review required', r.counts.review], ['no_review', 'No review', r.counts.no_review], ['pending', 'Change pending', r.counts.pending]].map(([k, l, c]) => `<button class="qchip ${st === k ? 'on' : ''}" data-st="${k}">${l}<span class="n">${n(c)}</span></button>`).join('')}</div>
       <div class="qfilters" style="padding:0 24px 12px">${sel1('namespace', 'Namespace', Object.keys(S.inst.modules).map((m) => [m, m]), p.get('namespace'))}${sel1('writer', 'Writer', [['human', 'Human'], ['agent', 'Agent'], ['service', 'Service']], p.get('writer'))}${sel1('approver', 'Approvers', r.groups.map((g) => [g.id, g.label]), p.get('approver'))}${sel1('class', 'Change class', [['all', 'All changes'], ['additive', 'Additive'], ['breaking', 'Breaking'], ['clear_or_drop', 'Clear or drop']], p.get('class'))}<label>Sort<select data-flt="sort"><option value="graph">Graph</option><option value="name" ${p.get('sort') === 'name' ? 'selected' : ''}>Name</option><option value="graphs" ${p.get('sort') === 'graphs' ? 'selected' : ''}>Graphs</option></select></label></div>
-      <div class="list scroll"><table class="plain"><thead><tr><th>Rule · graph pattern</th><th>Writers</th><th>Review</th><th>Approvers</th><th style="text-align:right;padding-right:24px">Graphs</th></tr></thead><tbody>${r.items.map((x) => `<tr class="rrow ${x.ref === sel ? 'sel' : ''}" data-r="${x.ref}" style="cursor:pointer;${x.ref === sel ? 'background:var(--blue-row);box-shadow:inset 3px 0 0 var(--blue)' : ''}"><td><div style="display:flex;gap:8px;align-items:center"><b style="font-weight:600;color:var(--ink)">${esc(x.name)}</b>${x.pending ? `<span class="chip proposed">Pending ${esc(x.pending)}</span>` : ''}</div><div style="margin-top:2px"><span class="mono" style="color:var(--blue);font-size:12px">${esc(x.pattern)}</span> <span class="muted" style="font-size:12px">${esc(x.change_class === 'all' ? 'All changes' : x.change_class.replace(/_/g, ' '))}</span></div></td><td>${writersHtml(x)}</td><td>${x.review_required ? '<span class="chip" style="background:#fff;border:1px solid var(--line)">Required</span>' : '<span class="chip proposed">No review</span>'}</td><td>${x.review_required ? `${esc(x.approver_label)}<div class="mono faint" style="font-size:11px">quorum ${x.quorum}</div>` : '—'}</td><td class="mono" style="text-align:right;padding-right:24px">${n(x.graphs.length)}</td></tr>`).join('')}</tbody></table>${!r.items.length ? '<div class="empty">None</div>' : ''}</div>
+      <div class="list scroll"><table class="plain"><thead><tr><th>Rule · graph pattern</th><th>Writers</th><th>Review</th><th>Approvers</th><th style="text-align:right;padding-right:24px">Graphs</th></tr></thead><tbody>${r.items.map((x) => `<tr class="rrow ${x.ref === sel ? 'sel' : ''}" data-r="${x.ref}" style="cursor:pointer;${x.ref === sel ? 'background:var(--blue-row);box-shadow:inset 3px 0 0 var(--blue)' : ''}"><td><div style="display:flex;gap:8px;align-items:center"><b style="font-weight:600;color:var(--ink)">${esc(x.name)}</b>${x.pending ? `<span class="chip proposed">Pending ${esc(x.pending)}</span>` : ''}</div><div style="margin-top:2px"><span class="mono" style="color:var(--blue);font-size:12px">${esc(x.pattern)}</span> <span class="muted" style="font-size:12px">${esc(x.change_class === 'all' ? 'All changes' : x.change_class.replace(/_/g, ' '))}</span></div></td><td>${writersHtml(x)}</td><td>${x.review_required ? '<span class="chip" style="background:var(--panel);border:1px solid var(--line)">Required</span>' : '<span class="chip proposed">No review</span>'}</td><td>${x.review_required ? `${esc(x.approver_label)}<div class="mono faint" style="font-size:11px">quorum ${x.quorum}</div>` : '—'}</td><td class="mono" style="text-align:right;padding-right:24px">${n(x.graphs.length)}</td></tr>`).join('')}</tbody></table>${!r.items.length ? '<div class="empty">None</div>' : ''}</div>
       ${pager(r.total, r.page, r.size)}` : `<div class="list scroll"><table class="plain"><thead><tr><th>Graph</th><th>Steward</th><th>Marking</th><th>Rules</th></tr></thead><tbody>${r.graphs.filter((g) => !p.get('q') || (g.key + g.iri).includes(p.get('q'))).map((g) => `<tr><td><span class="mono">${esc(g.key)}</span><div class="mono faint" style="font-size:11px">${esc(g.iri)}</div></td><td>${esc(g.steward_label)}</td><td>${esc(g.marking || '—')}${g.read_only ? ' · read-only' : ''}${g.derived ? ' · derived' : ''}</td><td>${g.rules.map((x) => `<a href="/rules?sel=${x}" data-nav class="mono">${x}</a>`).join(' ')}</td></tr>`).join('')}</tbody></table></div>`}
     </div>
     <div class="det" id="rdet" style="flex:0 0 440px"></div></div>`;
@@ -1153,7 +1176,7 @@ async function ruleDrawer(el, ref, list, p) {
   const x = isNew ? { ref: 'New', name: '', pattern: '', change_class: 'all', writer_kinds: [], writers: [], agent_approvers: [], review_required: true, approver_group: '', quorum: 1, checks: ['shacl', 'rules'], graphs: [], applied: 0, applied_items: [] } : await api('/api/rules/' + ref);
   const editing = isNew || p.get('edit') === '1';
   const dis = editing ? '' : 'disabled';
-  const seg = (name, opts, cur) => `<div class="stabs" data-seg="${name}" style="background:var(--side);padding:3px;border-radius:8px">${opts.map(([v, l]) => `<button ${dis} data-v="${v}" class="${String(cur) === String(v) ? 'on' : ''}" style="flex:1;padding:7px 8px;${String(cur) === String(v) ? (name === 'review' && v === 'false' ? 'background:var(--amber-bg);color:var(--amber);border:1px solid #F3D9A4' : 'background:#fff') : ''}">${l}</button>`).join('')}</div>`;
+  const seg = (name, opts, cur) => `<div class="stabs" data-seg="${name}" style="background:var(--side);padding:3px;border-radius:8px">${opts.map(([v, l]) => `<button ${dis} data-v="${v}" class="${String(cur) === String(v) ? 'on' : ''}" style="flex:1;padding:7px 8px;${String(cur) === String(v) ? (name === 'review' && v === 'false' ? 'background:var(--amber-bg);color:var(--amber);border:1px solid var(--amber-line)' : 'background:var(--panel)') : ''}">${l}</button>`).join('')}</div>`;
   const extChecks = x.checks.filter((c) => !['shacl', 'rules'].includes(c));
   el.innerHTML = `
     <div class="det-h"><div class="l1"><button class="btn link back" data-back>←</button><span class="mono">${esc(x.ref)}</span>${editing ? '<span class="chip latest">Editing</span>' : ''}${x.pending ? `<a class="chip proposed" href="/approvals/${x.pending}" data-nav>Pending ${esc(x.pending)}</a>` : ''}<span class="grow"></span><button class="btn link" data-close>${IC.x}</button></div>
@@ -1221,12 +1244,14 @@ async function vAudit(view, p) {
   ready('audit');
 }
 
+const WB = { api, esc, n, ready, go, theme, toggleTheme, themeIcon, termHref, get inst() { return S.inst; }, get me() { return S.me; }, get head() { return S.head; } };
+
 async function boot() {
   try {
     const s = await api('/api/session');
     S.me = s.person; S.inst = s.instance; S.head = s.head; S.counts = s.counts; S.now = new Date(s.now);
     document.title = S.inst.name;
-    shell();
+    if (location.pathname !== '/') shell();
     await route();
   } catch (e) { if (e.status !== 401) { $('#app').innerHTML = errHtml(e); bindRetry($('#app'), () => boot()); ready(e.status === 0 ? 'unreachable' : 'error'); } }
 }

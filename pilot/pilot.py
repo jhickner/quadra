@@ -83,7 +83,7 @@ async def j(r):
 FIXTURE_CONFIG = "pilot/fixture/config.yaml"
 SEEDS = {"pilot": (FIXTURE_CONFIG, "pilot/fixture"), "dgs_fw": ("examples/two-teams/firmware.yaml", "examples/two-teams/firmware"),
          "dgs_ce": ("examples/two-teams/ce.yaml", "examples/two-teams/ce")}
-TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "teammcp", "pin", "deploy", "vector"]
+TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "wb", "teammcp", "pin", "deploy", "vector"]
 BULK_GROUPS = ["bulk", "stream"]
 QUERY_GROUPS = ["qvalid", "qacl", "qfilter"]
 
@@ -2469,6 +2469,359 @@ async def g_teamui(T):
         check(not errs, f"teamui: no page errors {errs[:3]}")
 
 
+WB_CONTRAST_JS = r"""
+() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+  const cx = cv.getContext('2d', { willReadFrequently: true });
+  const cache = new Map();
+  const rgba = (c) => {
+    if (cache.has(c)) return cache.get(c);
+    cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c; cx.fillRect(0, 0, 1, 1);
+    const d = cx.getImageData(0, 0, 1, 1).data;
+    const v = [d[0], d[1], d[2], d[3] / 255];
+    cache.set(c, v);
+    return v;
+  };
+  const over = (top, bot) => { const a = top[3] + bot[3] * (1 - top[3]); if (!a) return [0, 0, 0, 0]; return [0, 1, 2].map((i) => (top[i] * top[3] + bot[i] * bot[3] * (1 - top[3])) / a).concat([a]); };
+  const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+  const bgOf = (el) => {
+    const layers = [];
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+      const c = rgba(getComputedStyle(e).backgroundColor);
+      if (c[3] > 0) layers.push(c);
+      if (c[3] >= 1) break;
+    }
+    let acc = rgba(getComputedStyle(document.body).backgroundColor);
+    if (acc[3] < 1) acc = over(acc, [255, 255, 255, 1]);
+    for (let i = layers.length - 1; i >= 0; i--) acc = over(layers[i], acc);
+    return acc;
+  };
+  const fails = [];
+  let n = 0;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const seen = new Set();
+  while (walker.nextNode()) {
+    const t = walker.currentNode;
+    if (!t.nodeValue.trim()) continue;
+    const el = t.parentElement;
+    if (!el || seen.has(el) || el.closest('svg, [disabled], [aria-hidden="true"], option, .hidden')) continue;
+    seen.add(el);
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+    const cs = getComputedStyle(el);
+    if (cs.color === 'rgba(0, 0, 0, 0)' || parseFloat(cs.opacity) < 1) continue;
+    const bg = bgOf(el);
+    const fg = over(rgba(cs.color), bg);
+    const a = lum(fg), b = lum(bg);
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const size = parseFloat(cs.fontSize), bold = +cs.fontWeight >= 700;
+    const need = size >= 24 || (size >= 18.66 && bold) ? 3 : 4.5;
+    n++;
+    if (ratio < need - 0.005) fails.push({ text: t.nodeValue.trim().slice(0, 40), ratio: +ratio.toFixed(2), need, cls: (el.className && el.className.baseVal === undefined ? el.className : '') || el.tagName, color: cs.color });
+  }
+  return { n, fails };
+}
+"""
+
+WB_VIEWS = [("workbench", "/", "wb"), ("search", "/search?q=rail", "search"), ("term", "/term?iri=" + urllib.parse.quote("https://example.org/data/ce/ticket/T-1001"), "term"),
+            ("approvals", "/approvals", "approvals"), ("changesets", "/changesets", "changesets"), ("query", "/query", "query"), ("versions", "/versions", "versions"),
+            ("rules", "/rules", "rules"), ("workspaces", "/workspaces", "workspaces"), ("deprecations", "/deprecations", "deprecations"), ("audit", "/audit", "audit")]
+WB_SIZES = [(1440, 900), (1024, 768), (390, 844)]
+
+
+async def pseq(pg, p):
+    return int(await pg.evaluate(f"+(document.querySelector('[data-p={p}]') || {{dataset: {{}}}}).dataset.seq || 0"))
+
+
+async def wait_p(pg, p, after, timeout=8000):
+    await pg.wait_for_function(f"([a]) => +(document.querySelector('[data-p={p}]') || {{dataset: {{}}}}).dataset.seq > a", arg=[after], timeout=timeout)
+
+
+async def wb_ctx(browser, base, w, h, theme):
+    ctx = await browser.new_context(viewport={"width": w, "height": h}, accept_downloads=True)
+    ctx.set_default_timeout(8000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-ce-lead", "url": base}])
+    await ctx.add_init_script(f"if (!sessionStorage.getItem('pilot-init')) {{ sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.theme', '{theme}'); }}")
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    return ctx, pg, errs
+
+
+async def wb_open(pg, base, path="/"):
+    s = await seq(pg)
+    await pg.goto(base + path)
+    await wait_ready(pg, "wb", 0 if s == 0 else -1)
+
+
+async def wb_cells(pg, col=0):
+    return await pg.eval_on_selector_all(f"#wbout tbody tr td:nth-child({col + 1})", "els => els.map(e => e.textContent.trim())")
+
+
+async def g_wb_flow(browser, base, ce):
+    ctx, pg, errs = await wb_ctx(browser, base, 1440, 900, "dark")
+    try:
+        await wb_open(pg, base)
+        check(await pg.get_attribute("html", "data-theme") == "dark", "wb: dark theme is the default")
+        stats = await pg.inner_text("#wbstats")
+        g = await j(await ce.get("/api/graphs"))
+        want = sum(x.get("triples", 0) for x in g.get("items", []))
+        check(stats == f"{want:,} triples · {len(g['items'])} graphs", f"wb: header counts triples and graphs from /api/graphs {stats!r}")
+        check((await pg.inner_text("#wbdsid")) == "ce" and (await pg.inner_text("#wbdsat")).startswith("@ v"), "wb: dataset pill shows the server and version")
+
+        async def api_count(qs):
+            r = await j(await ce.post("/api/query", json={"query": qs}))
+            return int(r["rows"][0][0]["value"])
+        n_cls = await api_count('SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { { ?x a <http://www.w3.org/2002/07/owl#Class> } UNION { ?x a <http://www.w3.org/2000/01/rdf-schema#Class> } UNION { ?i a ?x FILTER(!STRSTARTS(STR(?x), "http://www.w3.org/")) } }')
+        n_ind = await api_count('SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ?x a ?c FILTER(!STRSTARTS(STR(?c), "http://www.w3.org/") && isIRI(?x)) }')
+        sec = await pg.eval_on_selector_all("#wbcat .wb-sec", "els => Object.fromEntries(els.map(e => [e.dataset.sec, +e.querySelector('[data-count]').textContent.replace(/,/g, '')]))")
+        check(sec.get("classes") == n_cls and sec.get("individuals") == n_ind and int((await pg.inner_text("#wbcattotal")).replace(",", "")) == sum(sec.values()),
+              f"wb: catalog section counts match SPARQL counts and add up to the header {sec} {n_cls} {n_ind}")
+        tk = pg.locator(f"#wbcat [data-kind=classes][data-item='{CEO}Ticket'] .n")
+        check(await tk.count() == 1 and (await tk.inner_text()) == "3", "wb: ce:Ticket lists its 3 instances")
+        peek = await pg.locator("#wbcat [data-sec=individuals] .wb-item").count()
+        check(peek == min(5, n_ind) and (n_ind <= 5 or await pg.locator("#wbcat [data-all=individuals]").count() == 1), f"wb: sections show the first rows and an All link {peek}")
+        s = await pseq(pg, "catalog")
+        await pg.click("#wbcat [data-all=individuals]")
+        await wait_p(pg, "catalog", s)
+        check(await pg.locator("#wbcat .wb-item").count() == min(n_ind, 50) and await pg.locator("#wbcat [data-back]").count() == 1, "wb: All opens the full section list")
+        s = await pseq(pg, "catalog")
+        await pg.click("#wbcat [data-back]")
+        await wait_p(pg, "catalog", s)
+        s = await pseq(pg, "catalog")
+        await pg.fill("#wbcatq", "ticket")
+        await wait_p(pg, "catalog", s)
+        names = await pg.eval_on_selector_all("#wbcat .wb-item", "els => els.map(e => e.title.toLowerCase())")
+        check(names and all("ticket" in x for x in names), f"wb: catalog search filters every section {names[:4]}")
+        s = await pseq(pg, "catalog")
+        await pg.fill("#wbcatq", "")
+        await wait_p(pg, "catalog", s)
+        s = await pseq(pg, "catalog")
+        await pg.click("#wbchips [data-chip='log']")
+        await wait_p(pg, "catalog", s)
+        names = await pg.eval_on_selector_all("#wbcat .wb-item .nm", "els => els.map(e => e.textContent)")
+        check(names and all(x.startswith("log:") for x in names), f"wb: prefix chip keeps that namespace {names[:4]}")
+        s = await pseq(pg, "catalog")
+        await pg.click("#wbchips [data-chip='!unused']")
+        await wait_p(pg, "catalog", s)
+        check(await pg.locator("#wbcat [data-sec=individuals]").count() == 0 and await pg.locator("#wbcat [data-sec=classes]").count() == 1, "wb: Unused lists declared terms only")
+        s = await pseq(pg, "catalog")
+        await pg.click("#wbchips [data-chip='']")
+        await wait_p(pg, "catalog", s)
+
+        s = await pseq(pg, "query")
+        await pg.click(f"#wbcat [data-kind=classes][data-item='{CEO}Ticket']")
+        await wait_p(pg, "query", s)
+        active = await pg.inner_text("#wbtabs .wb-tab.on .nm")
+        rows = await wb_cells(pg)
+        check(active == "Instances of ce:Ticket" and sorted(rows) == ["t:T-1001", "t:T-1002", "t:T-1003"] and (await pg.inner_text("#wbcnt")) == "3 rows",
+              f"wb: a catalog class opens and runs its instance query {active!r} {rows}")
+
+        s = await pseq(pg, "query")
+        await pg.click("#wbnew")
+        await wait_p(pg, "query", s)
+        tabs = await pg.locator("#wbtabs .wb-tab").count()
+        await pg.fill("#wbsrc", "SELECT ?s ?p ?o WHERE { ?s ?p ?o }")
+        check(await pg.locator("#wbhl .hl-k").count() >= 2 and (await pg.inner_text("#wbgut")).strip() == "1", "wb: editor highlights SPARQL with line numbers")
+        s = await pseq(pg, "query")
+        await pg.press("#wbsrc", "Control+Enter")
+        await wait_p(pg, "query", s)
+        total = int((await pg.inner_text("#wbcnt")).split()[0].replace(",", ""))
+        r = await j(await ce.post("/api/query", json={"query": "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }"}))
+        check(total == int(r["rows"][0][0]["value"]) and await pg.locator("#wbout tbody tr").count() == 50 and tabs >= 2,
+              f"wb: Ctrl+Enter runs the query; total from the server, 50 rows a page {total}")
+        check((await pg.inner_text("#wbpager [data-range]")) == f"1–50 of {total:,}" and await pg.locator("#wbpager [data-pg]").count() >= 4, "wb: results pager shows the range and pages")
+        s = await pseq(pg, "query")
+        await pg.click("#wbpager [data-pg='2']")
+        await wait_p(pg, "query", s)
+        check((await pg.inner_text("#wbpager [data-range]")).startswith("51–"), "wb: page 2 shows rows 51 onward")
+        s = await pseq(pg, "query")
+        await pg.click("#wbout th [data-sort=s]")
+        await wait_p(pg, "query", s)
+        col = await pg.eval_on_selector_all("#wbout tbody tr td:first-child a", "els => els.map(e => e.title)")
+        check(col == sorted(col) and (await pg.inner_text("#wbpager [data-range]")).startswith("1–"), f"wb: a column header sorts on the server from page 1 {col[:3]}")
+        s = await pseq(pg, "query")
+        await pg.fill("#wbfilter", "t-100")
+        await wait_p(pg, "query", s)
+        fr = await pg.eval_on_selector_all("#wbout tbody tr", "els => els.map(e => e.textContent.toLowerCase())")
+        n_f = int((await pg.inner_text("#wbcnt")).split()[0].replace(",", ""))
+        check(fr and n_f < total and all("t-100" in x for x in fr), f"wb: Filter rows filters the whole result on the server {n_f}")
+        await pg.click("#wbview [data-v=json]")
+        js = json.loads(await pg.inner_text("#wbout .wb-json"))
+        check(js["head"]["vars"] == ["s", "p", "o"] and len(js["results"]["bindings"]) == min(n_f, 50), "wb: JSON view shows SPARQL JSON bindings")
+        await pg.click("#wbview [data-v=graph]")
+        check(await pg.locator("#wbout svg .v").count() >= 2 and await pg.locator("#wbout svg .e").count() >= 1, "wb: Graph view draws nodes and edges")
+        await pg.click("#wbview [data-v=table]")
+        async with pg.expect_download() as dl:
+            await pg.click("#wbcsv")
+        d = await dl.value
+        csv = open(await d.path()).read().splitlines()
+        check(csv[0].strip() == "s,p,o" and len(csv) - 1 == n_f, f"wb: CSV downloads the filtered result {csv[:2]} {len(csv)}")
+        s = await pseq(pg, "query")
+        await pg.fill("#wbsrc", "SELECT ?x WHERE { ?x ?y }")
+        await pg.click("#wbrun")
+        await wait_p(pg, "query", s)
+        check(await pg.locator("#wbout .wb-err").count() == 1, "wb: a parse error shows in the results")
+        await pg.dblclick("#wbtabs .wb-tab.on")
+        await pg.fill("#wbtabs .wb-rename", "Scratch")
+        await pg.press("#wbtabs .wb-rename", "Enter")
+        check((await pg.inner_text("#wbtabs .wb-tab.on .nm")) == "Scratch", "wb: double-click renames a tab")
+
+        started = None if MODE["server"] == "c" else await ensure_ollama()
+        try:
+            await ce.post("/api/admin/embed")
+            emb = await j(await ce.get("/api/embeddings"))
+            check((await pg.inner_text("#wbmodel")) == f"{emb['model']} · {emb['dim']}d", "wb: vector panel names the embedding model")
+            s = await pseq(pg, "vector")
+            await pg.fill("#wbvq", "the power rail does not switch off when the device sleeps")
+            await pg.press("#wbvq", "Enter")
+            await wait_p(pg, "vector", s)
+            ids = await pg.eval_on_selector_all("#wbmatches .wb-match", "els => els.map(e => e.dataset.m)")
+            sc = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
+            vt = int((await pg.inner_text("#wbvcount")).replace(",", ""))
+            check(ids[:2] and {i.rsplit("/", 1)[1] for i in ids[:2]} == {"T-1001", "T-1002"} and sc == sorted(sc, reverse=True) and vt >= len(ids),
+                  f"wb: vector search ranks the rail tickets first by quadra:similar() {ids[:3]} {sc[:3]}")
+            check(await pg.locator("#wbmatches .wb-match.first").count() == 1, "wb: the best match is marked")
+            s = await pseq(pg, "vector")
+            await pg.click("#wbvsort")
+            await wait_p(pg, "vector", s)
+            sc2 = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
+            check(sc2 == sorted(sc2) and (await pg.inner_text("#wbvsort")) == "Score ↑", "wb: Score toggles ascending")
+            s = await pseq(pg, "vector")
+            await pg.click("#wbvsort")
+            await wait_p(pg, "vector", s)
+            await pg.click("#wbvchips [data-addf]")
+            await pg.wait_for_selector(f".wb-menu [data-pick='{CEO}Ticket']")
+            s = await pseq(pg, "vector")
+            await pg.click(f".wb-menu [data-pick='{CEO}Ticket']")
+            await wait_p(pg, "vector", s)
+            ids = await pg.eval_on_selector_all("#wbmatches .wb-match", "els => els.map(e => e.dataset.m)")
+            check(len(ids) == 3 and all(i.startswith(TK) for i in ids) and "Class = ce:Ticket" in await pg.inner_text("#wbvchips"), f"wb: Class filter keeps tickets {ids}")
+            await pg.click("#wbvchips [data-addf]")
+            await pg.click(".wb-menu [data-ft=min]")
+            await pg.fill(".wb-menu [data-min]", "0.6")
+            s = await pseq(pg, "vector")
+            await pg.press(".wb-menu [data-min]", "Enter")
+            await wait_p(pg, "vector", s)
+            sc = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
+            check(sc and all(x >= 0.595 for x in sc) and len(sc) < 3, f"wb: Score filter drops weak matches {sc}")
+            s = await pseq(pg, "query")
+            await pg.click("#wbvpager [data-openq]")
+            await wait_p(pg, "query", s)
+            src = await pg.input_value("#wbsrc")
+            check("quadra:similar(?node" in src and "FILTER(?class = <" in src and len(await wb_cells(pg)) == len(sc), "wb: Open as query opens the vector SPARQL in a tab and runs it")
+            s = await pseq(pg, "vector")
+            await pg.click(".wb-vtabs [data-vt=indexes]")
+            await wait_p(pg, "vector", s)
+            check(emb["model"] in await pg.inner_text("#wbvindexes"), "wb: Indexes lists the embedding models")
+            await pg.click(".wb-vtabs [data-vt=search]")
+            await pg.screenshot(path=os.path.join(SHOTS, "wb", "flow-1440.png"))
+        finally:
+            if started:
+                started.terminate()
+
+        await pg.click("#wbds")
+        await pg.wait_for_selector(".wb-menu [data-ver='2']")
+        s = await pseq(pg, "catalog")
+        await pg.click(".wb-menu [data-ver='2']")
+        await wait_p(pg, "catalog", s)
+        tk = pg.locator(f"#wbcat [data-kind=classes][data-item='{CEO}Ticket'] .n")
+        check((await pg.inner_text("#wbdsat")) == "@ v2" and (await tk.count() == 0 or (await tk.inner_text()) == "0"), "wb: picking a version re-reads the catalog at that version")
+        await pg.click("#wbds")
+        s = await pseq(pg, "catalog")
+        await pg.click(".wb-menu [data-ver='']")
+        await wait_p(pg, "catalog", s)
+
+        await pg.click("#wbtheme")
+        check(await pg.get_attribute("html", "data-theme") == "light", "wb: theme toggle switches to light")
+        await wb_open(pg, base)
+        check(await pg.get_attribute("html", "data-theme") == "light" and (await pg.inner_text("#wbtabs .wb-tab.on .nm")).startswith("Similar to"), "wb: theme and tabs survive a reload")
+        await pg.click("#wbtheme")
+        s = await seq(pg)
+        await pg.click(".wb-top a[href='/search']")
+        await wait_ready(pg, "search", s)
+        check(await pg.locator(".side .nav a[data-k=workbench]").count() == 1, "wb: Browse opens the term views, which link back to the workbench")
+        s = await seq(pg)
+        await pg.click(".side .nav a[data-k=workbench]")
+        await wait_ready(pg, "wb", s)
+        check(await pg.locator(".wb").count() == 1, "wb: the Workbench nav item returns to the workbench")
+        check(not errs, f"wb: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
+async def g_wb_sizes(browser, base, theme, w, h):
+    ctx, pg, errs = await wb_ctx(browser, base, w, h, theme)
+    out = {}
+    try:
+        for name, path, view in WB_VIEWS:
+            s = await seq(pg)
+            await pg.goto(base + path)
+            await wait_ready(pg, view, -1)
+            if name == "workbench":
+                over = await pg.evaluate("document.scrollingElement.scrollWidth - innerWidth")
+                vis = await pg.eval_on_selector_all(".wb-panel", "els => els.filter(e => e.checkVisibility()).map(e => e.dataset.p)")
+                want = ["query", "catalog", "vector"] if w >= 1240 else ["query", "catalog"] if w >= 820 else ["query"]
+                check(over <= 0 and vis == want, f"wb {theme} {w}: panels {vis} fit without horizontal scroll ({over})")
+                if w < 820:
+                    await pg.click("#wbswitch [data-to=vector]")
+                    vis = await pg.eval_on_selector_all(".wb-panel", "els => els.filter(e => e.checkVisibility()).map(e => e.dataset.p)")
+                    check(vis == ["vector"], f"wb {theme} {w}: the switch shows one panel at a time {vis}")
+                    await pg.click("#wbswitch [data-to=query]")
+                elif w < 1240:
+                    await pg.click("#wbswitch [data-to=vector]")
+                    vis = await pg.eval_on_selector_all(".wb-panel", "els => els.filter(e => e.checkVisibility()).map(e => e.dataset.p)")
+                    check(vis == ["query", "vector"], f"wb {theme} {w}: the switch swaps the side panel {vis}")
+                    await pg.click("#wbswitch [data-to=catalog]")
+            f = os.path.join(SHOTS, "wb", f"{name}-{w}-{theme}.png")
+            await pg.screenshot(path=f)
+            if w == 1440:
+                c = await pg.evaluate(WB_CONTRAST_JS)
+                out[name] = c
+        check(not errs, f"wb {theme} {w}: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+    return out
+
+
+async def g_wb(T):
+    from playwright.async_api import async_playwright
+    import base64
+    d = os.path.join(SHOTS, "wb")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    ce = T.B.as_("dev-ce-lead")
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES]
+        res = await asyncio.gather(*jobs, return_exceptions=True)
+        for r in res:
+            if isinstance(r, Exception):
+                import traceback
+                check(False, f"wb raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+        contrast = {}
+        for (th, (w, h)), r in zip([(th, s) for th in ("dark", "light") for s in WB_SIZES], res[1:]):
+            if isinstance(r, dict):
+                for v, c in r.items():
+                    contrast[(v, th)] = c
+        for (v, th), c in sorted(contrast.items()):
+            check(c["n"] > 0 and not c["fails"], f"wb contrast {v} {th}: {c['n']} text runs meet WCAG AA {c['fails'][:4]}")
+        ctx = await browser.new_context(viewport={"width": 1600, "height": 600})
+        pg = await ctx.new_page()
+        for name, _, _ in WB_VIEWS:
+            for w, h in WB_SIZES:
+                a, b = (os.path.join(d, f"{name}-{w}-{th}.png") for th in ("dark", "light"))
+                if not (os.path.exists(a) and os.path.exists(b)):
+                    continue
+                src = [base64.b64encode(open(x, "rb").read()).decode() for x in (a, b)]
+                await pg.set_viewport_size({"width": w * 2 + 24, "height": h})
+                await pg.set_content(f"<body style='margin:0;display:flex;gap:24px;background:#777'>{''.join(f'<img src=\"data:image/png;base64,{s}\" width={w} height={h}>' for s in src)}</body>")
+                await pg.screenshot(path=os.path.join(d, f"pair-{name}-{w}.png"))
+        await ctx.close()
+        await browser.close()
+
+
 async def g_teammcp(T):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -2631,8 +2984,8 @@ async def run_teams(groups, db, port):
         t = time.monotonic()
         seeded = await T.start()
         print(f"teams setup {time.monotonic() - t:.1f}s{' (seeded)' if seeded else ''}, firmware {T.fw}, ce {T.ce}", flush=True)
-        first = [g for g in ("ontology", "catalog", "federate", "teamui", "teammcp", "deploy", "vector") if g in groups]
-        fns = {"vector": g_vector, "ontology": g_ontology, "catalog": g_catalog, "federate": g_federate, "teamui": g_teamui, "teammcp": g_teammcp, "deploy": g_deploy,
+        first = [g for g in ("ontology", "catalog", "federate", "teamui", "wb", "teammcp", "deploy", "vector") if g in groups]
+        fns = {"vector": g_vector, "ontology": g_ontology, "catalog": g_catalog, "federate": g_federate, "teamui": g_teamui, "wb": g_wb, "teammcp": g_teammcp, "deploy": g_deploy,
                "graphs": g_graphs, "pin": g_pin}
         for g in first:
             t = time.monotonic()
