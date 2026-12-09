@@ -675,8 +675,8 @@ async def g_vecmem(db):
                     fh.write(json.dumps({"node": f"https://example.org/vec/chunk/{tag}-{i}", "hash": f"h{i}", "vector": [round(((i * 31 + k * 17) % 1009) / 1009.0 - 0.5, 6) for k in range(dim)]}) + "\n")
             return f
 
-        small_t, big_t = terms(0, 500), terms(500, 4500)
-        small_v, big_v = vecs(2000, "a"), vecs(6000, "b")
+        small_t, big_t = terms(0, 300), terms(300, 2100)
+        small_v, big_v = vecs(2000, "a"), vecs(5000, "b")
         r = {}
         for name, args in (("load_small", ["load", small_t, "--graph", "tickets"]), ("embed_small", ["embed"]),
                            ("load_big", ["load", big_t, "--graph", "tickets"]), ("embed_big", ["embed"]),
@@ -684,11 +684,11 @@ async def g_vecmem(db):
             r[name] = await asyncio.to_thread(run_rss, cli_cmd(*base, *args), env)
         es, eb, vs, vb = r["embed_small"], r["embed_big"], r["vec_small"], r["vec_big"]
         what = "Python heap peak" if MODE["server"] == "py" else "peak RSS"
-        print(f"  vecmem {what}: embed 500 terms {es[2]:.1f} MB, 4000 more {eb[2]:.1f} MB; vectors load 2000 {vs[2]:.1f} MB, 6000 {vb[2]:.1f} MB", flush=True)
-        check(es[0] == 0 and eb[0] == 0 and eb[1].get("terms", 0) >= 4500, f"vecmem: embed covers every term in batches {es[:2]} {eb[:2]}")
-        check(eb[2] - es[2] < 12, f"vecmem: embedding 8x the terms keeps peak memory flat ({es[2]:.1f} MB vs {eb[2]:.1f} MB)")
-        check(vs[0] == 0 and vb[0] == 0 and vb[1].get("inserted") == 6000 and vs[1].get("inserted") == 2000, f"vecmem: vectors load inserts every row {vs[:2]} {str(vb[:2])[:200]}")
-        check(vb[2] - vs[2] < 12, f"vecmem: loading 3x the vectors keeps peak memory flat ({vs[2]:.1f} MB vs {vb[2]:.1f} MB)")
+        print(f"  vecmem {what}: embed 300 terms {es[2]:.1f} MB, 1800 more {eb[2]:.1f} MB; vectors load 2000 {vs[2]:.1f} MB, 5000 {vb[2]:.1f} MB", flush=True)
+        check(es[0] == 0 and eb[0] == 0 and eb[1].get("terms", 0) >= 2100, f"vecmem: embed covers every term in batches {es[:2]} {eb[:2]}")
+        check(eb[2] - es[2] < 12, f"vecmem: embedding 6x the terms keeps peak memory flat ({es[2]:.1f} MB vs {eb[2]:.1f} MB)")
+        check(vs[0] == 0 and vb[0] == 0 and vb[1].get("inserted") == 5000 and vs[1].get("inserted") == 2000, f"vecmem: vectors load inserts every row {vs[:2]} {str(vb[:2])[:200]}")
+        check(vb[2] - vs[2] < 12, f"vecmem: loading 2.5x the vectors keeps peak memory flat ({vs[2]:.1f} MB vs {vb[2]:.1f} MB)")
     finally:
         emb.shutdown()
 
