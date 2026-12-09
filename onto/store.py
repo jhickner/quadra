@@ -47,6 +47,7 @@ left join lateral (select n.name || ':' || substr(t.lex, length(n.base) + 1) as 
 cross join lateral (select
   coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%(lp)s)
                    order by array_position(%(lp)s, q.p), o.lang <> 'en', o.lex limit 1), ''),
+           (select nullif(concat_ws(' · ', f.c, coalesce(f.k || ': ' || f.v, f.k, f.v, case when f.c is not null then substring(t.lex from '[#/:]([^#/:]+)$') end)), '') from (select (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any(%(lp)s) order by array_position(%(lp)s, lq.p), l.lang <> 'en', l.lex limit 1), substring(ct.lex from '[#/:]([^#/:]+)$'), ct.lex) from quad_head q join term ct on ct.id = q.o where q.s = t.id and q.p = %(ty)s and ct.kind = 1 and not starts_with(ct.lex, 'http://www.w3.org/') order by ct.lex limit 1) as c, (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any(%(lp)s) order by array_position(%(lp)s, lq.p), l.lang <> 'en', l.lex limit 1), substring(o.lex from '[#/:]([^#/:]+)$'), o.lex) from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 1 and q.p <> %(ty)s and pt.lex ~* '(kind|type|category|status|severity|role|state)$' order by pt.lex, o.lex limit 1) as k, (select o.lex from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 3 and q.p <> all(%(lp)s) and q.p <> all(%(dp)s) and length(o.lex) between 1 and 80 and strpos(o.lex, chr(10)) = 0 order by pt.lex !~* '(name|title|value|code|key|id|number|summary)$', pt.lex, o.lex limit 1) as v) f), 
            substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label,
   coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%(dp)s)
             order by array_position(%(dp)s, q.p), o.lex limit 1), '') as def,
@@ -220,7 +221,7 @@ class Store:
 
     def ix_hash(self):
         ns, pf = self.ix_rows()
-        return hashlib.sha256(json.dumps([ns, pf, self.cfg.label_preds, self.cfg.def_preds]).encode()).hexdigest()
+        return hashlib.sha256(json.dumps([ns, pf, self.cfg.label_preds, self.cfg.def_preds, "label2"]).encode()).hexdigest()
 
     async def _ix_args(self):
         return {"lp": await self.tids(self.cfg.label_preds), "dp": await self.tids(self.cfg.def_preds),

@@ -4025,6 +4025,8 @@ RDFS_SEE = "http://www.w3.org/2000/01/rdf-schema#seeAlso"
 GV_FNS = ["clk_ramp_init", "clk_ramp_step", "clk_set_target", "clk_limit_check", "clk_ramp_core", "clk_ramp_abort", "clk_ramp_done", "rail_ramp_hook",
           "clk_ramp_tick", "clk_ramp_wait", "clk_ramp_cfg", "clk_ramp_dbg"]
 GV_TICKETS = 1206
+GV_OBS = "SWDEV-0001"
+GV_OB = "https://example.org/fw/moda/observation/SWDEV-0001/"
 
 
 def gv_data(d):
@@ -4101,6 +4103,18 @@ def gv_data(d):
         t("feature/moda", tk, fw("affects"), m(f"feature-{k % 30:02d}"))
         if k < 38:
             t("feature/moda", tk, fw("affects"), step)
+    ot = m("ticket/" + GV_OBS)
+    t("feature/moda", ot, T, fw("Ticket"))
+    t("feature/moda", ot, GV_LBL, lit(GV_OBS))
+    for k, (kd, kl) in enumerate((("hang", "Hang"), ("timeout", "Timeout"))):
+        t("feature/moda", fw("kind/" + kd), T, fw("ObservationKind"))
+        t("feature/moda", fw("kind/" + kd), GV_LBL, lit(kl))
+    for k in range(4):
+        ob = f"<{GV_OB}{21231 + k}>"
+        t("feature/moda", ob, T, fw("Observation"))
+        t("feature/moda", ob, fw("observedTicket"), ot)
+        t("feature/moda", ob, fw("observationKind"), fw("kind/" + ("hang", "timeout")[k % 2]))
+        t("feature/moda", ob, fw("observedValue"), lit(f"{3.2 + k / 10:.1f} ms"))
     files = {}
     for g, lines in out.items():
         fp = os.path.join(d, g.replace("/", "-") + ".nt")
@@ -4287,6 +4301,47 @@ async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
         await ctx.close()
 
 
+async def g_gv_labels(browser, G, theme, w, h):
+    ctx, pg, errs = await gv_ctx(browser, G.base, w, h, theme)
+    ot, ob = GV_M + "ticket/" + GV_OBS, GV_OB + "21231"
+    want = ("Hang: 3.2 ms", "Observation", "21231")
+    tag = f"gview labels {theme} {w}"
+    row_js = "(e) => [e.querySelector('.nm').textContent, (e.querySelector('.gv-ty') || {}).textContent, (e.querySelector('.gv-ln') || {}).textContent]"
+    try:
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": ot, "mode": "c"}))
+        e = await pg.evaluate("(q) => fetch('/api/graph/nb?' + q).then((r) => r.json())", urllib.parse.urlencode({"iri": ot, "p": GV_FW + "observedTicket", "dir": "in", "size": 10}))
+        labs = sorted(r["x"]["label"] for r in e["rows"])
+        check(labs == ["Observation · Hang: 3.2 ms", "Observation · Hang: 3.4 ms", "Observation · Timeout: 3.3 ms", "Observation · Timeout: 3.5 ms"],
+              f"{tag}: unlabeled nodes get class plus kind and value labels from the server {labs}")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-nd .gv-cg[data-key='in {GV_FW}observedTicket']"))
+        rows = await pg.eval_on_selector_all(".gv-col.gv-lst .gv-ci", f"els => els.map({row_js})")
+        check(len(rows) == 4 and all(r[1] == "Observation" and r[2] and r[2].isdigit() and ":" in r[0] for r in rows), f"{tag}: Columns rows show kind and value, a type tag and the local name {rows}")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-lst .gv-ci[data-pick='{ob}']"))
+        hd = await pg.eval_on_selector_all(".gv-col.gv-nd .gv-ct", f"els => els.map((e) => [e.querySelector('.t').textContent, (e.querySelector('.gv-ty') || {{}}).textContent])")
+        check(["Hang: 3.2 ms", "Observation"] in hd, f"{tag}: the node column header shows the label and type tag {hd}")
+        sel = "#gvpanel .gv-dt" if w >= 820 else ".gv-nhead .gv-dt"
+        if await pg.locator(sel).count():
+            dt = await pg.inner_text(sel)
+            check(dt == "Hang: 3.2 ms", f"{tag}: the detail header names the node by kind and value {dt!r}")
+        chips = await pg.eval_on_selector_all(".gv-path .gv-pn", f"els => els.map({row_js})")
+        await pg.screenshot(path=os.path.join(SHOTS, "gv", f"labels-{w}-{theme}.png"))
+        check(list(want) in [list(c) for c in chips], f"{tag}: the path chip shows label, local name and type tag {chips}")
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": ot, "mode": "b"}))
+        ring = await pg.eval_on_selector_all(".gv-ring .gv-n:not(.focus) .nl", "els => els.map((e) => [e.textContent, (e.querySelector('.ty') || {}).textContent])")
+        check(sum(1 for r in ring if r[1] == "Observation" and ("Hang: " in r[0] or "Timeout: " in r[0])) == 4, f"{tag}: Rings labels show kind and value with a type tag {ring}")
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": ob, "mode": "a"}))
+        txt = await pg.evaluate("() => QuadraGraphView.state.qg.state().text")
+        check(txt.get(ob) == ["Hang: 3.2 ms", "Observation"] and txt.get(ot, [""])[1] == "Ticket", f"{tag}: Canvas labels carry the label and type tag {txt.get(ob)} {txt.get(ot)}")
+        await gv_do(pg, lambda: pg.fill(".gv-search input", "timeout 3.5"))
+        res = await pg.eval_on_selector_all(".gv-res [data-pick]", f"els => els.map({row_js})")
+        check(res[:1] == [["Timeout: 3.5 ms", "Observation", "21234"]], f"{tag}: search results show the derived label with type tag and local name {res[:2]}")
+        fit = await pg.evaluate(GV_FIT_JS)
+        check(fit["sw"] <= fit["w"] + 1 and not fit["over"], f"{tag}: labels and tags fit the width {fit}")
+        check(not errs, f"{tag}: no page errors {errs[:2]}")
+    finally:
+        await ctx.close()
+
+
 async def g_gv_flow(browser, G):
     ctx, pg, errs = await gv_ctx(browser, G.base, 1440, 900, "dark")
     T = lambda x: GV_K("out", GV_FW + x)
@@ -4346,7 +4401,7 @@ async def g_gv_flow(browser, G):
         check(rng3.endswith("of 100"), f"gview flow: the column filter counts matches {rng3!r}")
         await gv_do(pg, lambda: pg.click(".gv-col.gv-lst .gv-ci >> nth=0"))
         st = await gv_st(pg)
-        path = await pg.eval_on_selector_all(".gv-path .gv-pn", "els => els.map((e) => e.textContent)")
+        path = await pg.eval_on_selector_all(".gv-path .gv-pn .nm", "els => els.map((e) => e.textContent)")
         check(len(st["cols"]) == 3 and len(path) == 2 and path[0] == "Feature A" and path[1].startswith("T-11"), f"gview flow: picking a neighbor extends the path {path}")
         await gv_do(pg, lambda: pg.click("#gvsparql"), "wb")
         tab = await pg.inner_text("#wbtabs .wb-tab.on .nm")
@@ -4415,7 +4470,7 @@ async def g_gv_cycle(browser, G, theme, w, h):
     async def path_ok(want_len):
         st = await gv_st(pg)
         nodes = [c["iri"] for c in st["cols"] if not c.get("key")]
-        names = await pg.eval_on_selector_all(".gv-path .gv-pn", "els => els.map((e) => e.textContent)")
+        names = await pg.eval_on_selector_all(".gv-path .gv-pn .nm", "els => els.map((e) => e.textContent)")
         check(len(nodes) == want_len and len(set(nodes)) == len(nodes) and len(set(names)) == len(names), f"{tag}: the path holds each node once {nodes} {names}")
         return st
     try:
@@ -4506,6 +4561,7 @@ async def g_gview(G):
         browser = await pw.chromium.launch(headless=True)
         jobs = [g_gv_mode(browser, G, m, th, w, h, stepc if m == "c" else step) for m in ("a", "b", "c") for th in ("dark", "light") for (w, h) in GV_SIZES]
         jobs += [g_gv_cycle(browser, G, th, w, h) for th in ("dark", "light") for (w, h) in ((1440, 900), (390, 844))]
+        jobs += [g_gv_labels(browser, G, th, w, h) for th, (w, h) in (("dark", (1440, 900)), ("light", (390, 844)))]
         jobs += [g_gv_flow(browser, G), g_gv_narrow(browser, G)] + [g_gv_empty(browser, G, w, h) for (w, h) in ((1440, 900), (390, 844))]
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
