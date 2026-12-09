@@ -160,6 +160,8 @@ option, optgroup { background-color: var(--panel); color: var(--text); }
 .vpick .menu { top: 44px; right: 0; max-height: 360px; overflow: auto; }
 .btn { height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); font-weight: 500; font-size: 13px; color: var(--ink); white-space: nowrap; }
 .btn:hover { background: var(--side); text-decoration: none; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn.sm { height: 28px; padding: 0 10px; gap: 6px; font-size: 12px; }
 .btn.lg { height: 40px; padding: 0 16px; }
 .btn.md { height: 38px; }
 .btn.primary { background: var(--blue); border-color: var(--blue); color: var(--on-accent); font-weight: 600; }
@@ -541,8 +543,9 @@ a.btn.disabled { pointer-events: none; opacity: .7; }
 .sclear { flex-shrink: 0; width: 22px; height: 22px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 11px; background: var(--line); color: var(--text-2); cursor: pointer; padding: 0; }
 .sclear:hover { background: var(--blue-soft); color: var(--blue); }
 .sclear:not(.hidden) + .kbd { display: none; }
-.row .inst { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 11px; border: 1px solid var(--line); color: var(--blue); font-size: 12px; text-decoration: none; white-space: nowrap; }
-.row .inst:hover { background: var(--blue-soft); }
+.row .inst { flex-shrink: 0; cursor: pointer; border-color: var(--control-line); transition: background-color .12s, border-color .12s; }
+.row .inst:hover { background: var(--side); border-color: var(--accent); }
+.row .inst:active { background: var(--blue-soft); border-color: var(--accent); transform: translateY(1px); }
 .row .inst .n, .pv-foot .btn .faint { font-variant-numeric: tabular-nums; color: var(--text-2); }
 .pv-foot .btn { gap: 6px; }
 select { appearance: none; -webkit-appearance: none; cursor: pointer; background-image: var(--chev); background-repeat: no-repeat; background-size: 10px 6px; background-position: right 12px center; text-overflow: ellipsis; }

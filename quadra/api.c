@@ -167,6 +167,12 @@ static qj *lst(call *c, const char *k) {
   return o;
 }
 
+static qj *lst_blank(call *c, const char *k) {
+  qj *v = quadra_req_params(c->r, k), *o = qj_arr(&c->x->a), *i;
+  QJ_EACH(n, i, v) if (qj_s(i)) qj_push(o, i);
+  return o;
+}
+
 static qj *obj(quadra_ctx *x) { return qj_obj(A_); }
 
 static qj *person_view(quadra_ctx *x, const qj *p) {
@@ -244,7 +250,7 @@ static qj *h_search(call *c) {
   qj *f = obj(x);
   qj_set(f, "q", qj_str(A_, qp(c, "q") ? qp(c, "q") : ""));
   static const char *ks[] = {"prefix", "type", "status", "owner", "graph", 0};
-  for (int i = 0; ks[i]; i++) qj_set(f, ks[i], lst(c, ks[i]));
+  for (int i = 0; ks[i]; i++) qj_set(f, ks[i], strcmp(ks[i], "type") ? lst_blank(c, ks[i]) : lst(c, ks[i]));
   long long page = qint(c, "page", 1);
   if (page < 1) page = 1;
   long long size = qint(c, "size", qj_gi(CFG->limits, "search_page", 50));

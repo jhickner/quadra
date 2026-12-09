@@ -1819,6 +1819,9 @@ async def g_termload(browser, base, A):
     check(not errs, f"termload: no page errors {errs[:2]}")
     await ctx.close()
 
+TERMS_NONE = "".join(f'<urn:pilot:none:{k}> <http://www.w3.org/2000/01/rdf-schema#label> "Unprefixed {k}" .\n' for k in ("alpha", "beta", "gamma"))
+
+
 def fsorted(lst):
     keys = [((o.get("label") or "").encode().lower(), (o.get("value") or "").encode()) for o in lst]
     return keys == sorted(keys)
@@ -1837,12 +1840,31 @@ async def g_terms(browser, base, A):
             check(fsorted(fs.get(d) or []), f"terms: {d} facet sorted by label for q={q!r} {[o.get('label') for o in (fs.get(d) or [])][:8]}")
     r = await j(await c.get("/api/search"))
     check(all(len(r["facets"][d]) >= 2 for d in ("prefix", "type", "owner")), f"terms: facets list several values {[len(r['facets'][d]) for d in r['facets']]}")
+    none = next((o for o in r["facets"]["prefix"] if o["value"] == ""), None)
+    check(none and none["label"] == "(none)" and none["n"] > 0, f"terms: namespace facet lists (none) {none}")
+    nr = await j(await c.get("/api/search", params={"prefix": ""}))
+    check(none and nr["total"] == none["n"] and all(i["prefix"] == "" for i in nr["items"]), f"terms: (none) namespace filters to terms without a prefix ({nr.get('total')} vs {none})")
+    mix = next((o for o in r["facets"]["prefix"] if o["value"]), None)
+    mr = await j(await c.get("/api/search", params=[("prefix", ""), ("prefix", mix["value"])]))
+    check(none and mr["total"] == min(none["n"] + mix["n"], mr["cap"]), f"terms: (none) combines with a namespace ({mr.get('total')} vs {none['n'] if none else 0}+{mix['n']})")
     ctx = await browser.new_context(viewport={"width": 1440, "height": 520})
     ctx.set_default_timeout(8000)
     await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
     pg = await ctx.new_page()
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
+    await nav(pg, base, "/search", "search")
+    if none:
+        s = await seq(pg)
+        await pg.click('.fgroup[data-fg=prefix] .fopt[data-v=""] input')
+        await wait_ready(pg, "search", s)
+        tot = int((await pg.inner_text("#total")).replace(",", "").rstrip("+"))
+        chips = [x.strip() for x in await pg.locator(".rhead .tag").all_inner_texts()]
+        check(tot == none["n"] and chips == ["(none)"], f"terms: UI (none) namespace shows {tot} terms (facet {none['n']}), chip {chips}")
+        s = await seq(pg)
+        await pg.click(".rhead .tag [data-rm]")
+        await wait_ready(pg, "search", s)
+        check(await pg.locator(".rhead .tag").count() == 0 and "prefix=" not in pg.url, "terms: (none) chip x clears the filter")
     await nav(pg, base, "/search?more=1", "search")
     ui = await pg.evaluate("() => Object.fromEntries([...document.querySelectorAll('.fgroup')].map((g) => [g.dataset.fg, [...g.querySelectorAll('.fopt .k')].map((k) => k.textContent)]))")
     keyed = lambda xs: [x.encode().lower() for x in xs]
@@ -1906,6 +1928,59 @@ async def g_terms(browser, base, A):
         check(await pg.locator(f"table.facts[data-list={tab}], #tmain .empty").count() >= 1, f"terms: tab {tab} content shown")
     await pg.screenshot(path=os.path.join(SHOTS, "terms-tabs.png"))
     check(not errs, f"terms: no page errors {errs[:2]}")
+    await ctx.close()
+    from urllib.parse import quote
+    cls = max(r["facets"]["type"], key=lambda o: o["n"])["value"]
+    label = (await j(await c.get("/api/terms", params={"iri": cls})))["label"]
+    for w, h in ((1440, 900), (390, 844)):
+        for theme in ("dark", "light"):
+            await terms_inst(browser, base, cls, label, w, h, theme)
+
+
+INST_STYLE = """(el) => { const b = document.createElement('button'); b.className = 'btn'; document.body.append(b); const ref = getComputedStyle(b).borderTopLeftRadius; b.remove();
+  el.getAnimations().forEach((a) => a.finish()); const s = getComputedStyle(el); const chip = el.closest('.row').querySelector('.chip'); const c = chip ? getComputedStyle(chip) : {};
+  return {radius: s.borderTopLeftRadius, ref, h: el.getBoundingClientRect().height, border: s.borderTopStyle, bw: parseFloat(s.borderTopWidth), cursor: s.cursor, bg: s.backgroundColor, bc: s.borderTopColor,
+          chipBorder: c.borderTopStyle, chipRadius: c.borderTopLeftRadius, chipBg: c.backgroundColor, tab: el.tabIndex, fv: el.matches(':focus-visible'), outline: s.outlineStyle, visible: el.getBoundingClientRect().width > 0}; }"""
+
+
+async def terms_inst(browser, base, cls, label, w, h, theme):
+    from urllib.parse import quote
+    tag = f"{w} {theme}"
+    ctx = await browser.new_context(viewport={"width": w, "height": h})
+    ctx.set_default_timeout(8000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    await ctx.add_init_script(f"try {{ localStorage.setItem('quadra.theme', '{theme}') }} catch (_) {{}}")
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await nav(pg, base, f"/search?q={quote(label)}", "search")
+    check(await pg.evaluate("document.documentElement.dataset.theme || 'dark'") == theme, f"terms inst {tag}: theme applied")
+    link = pg.locator(f'.row[data-iri="{cls}"] a.inst')
+    check(await link.count() == 1, f"terms inst {tag}: class row has an Instances button")
+    st = await link.evaluate(INST_STYLE)
+    check(st["visible"] and st["radius"] == st["ref"] and float(st["radius"][:-2]) < st["h"] / 2 and st["h"] >= 26, f"terms inst {tag}: button radius matches .btn, not a pill {st}")
+    check(st["border"] == "solid" and st["bw"] >= 1 and st["cursor"] == "pointer" and st["tab"] >= 0, f"terms inst {tag}: bordered, pointer, focusable {st}")
+    check((st["chipBorder"], st["chipRadius"]) != (st["border"], st["radius"]) and st["chipBg"] != st["bg"], f"terms inst {tag}: button differs from the badges {st}")
+    await pg.screenshot(path=os.path.join(SHOTS, f"terms-inst-{w}-{theme}.png"))
+    await link.hover()
+    hv = await link.evaluate(INST_STYLE)
+    check(hv["bg"] != st["bg"] and hv["bc"] != st["bc"], f"terms inst {tag}: hover changes background and border ({st['bg']} {st['bc']} -> {hv['bg']} {hv['bc']})")
+    await pg.mouse.move(0, h - 1)
+    await link.focus()
+    await pg.keyboard.press("Shift+Tab")
+    await pg.keyboard.press("Tab")
+    fv = await link.evaluate(INST_STYLE)
+    check(await link.evaluate("(el) => document.activeElement === el") and fv["fv"] and fv["outline"] == "solid", f"terms inst {tag}: keyboard focus shows an outline {fv}")
+    s = await seq(pg)
+    await pg.keyboard.press("Enter")
+    await wait_ready(pg, "query-result", s)
+    check("/query" in pg.url and await pg.input_value("#qname") == "Instances of " + label, f"terms inst {tag}: Enter opens instances")
+    await nav(pg, base, f"/search?q={quote(label)}", "search")
+    s = await seq(pg)
+    await pg.locator(f'.row[data-iri="{cls}"] a.inst').click()
+    await wait_ready(pg, "query-result", s)
+    check("/query" in pg.url and await pg.input_value("#qname") == "Instances of " + label, f"terms inst {tag}: click opens instances")
+    check(not errs, f"terms inst {tag}: no page errors {errs[:2]}")
     await ctx.close()
 
 
@@ -6292,6 +6367,9 @@ async def main():
                 await tb.post("/api/admin/reset", json={"mark": "seed"})
                 await tb.post("/api/admin/clock", json={"set": T0})
             par = [g for g in groups if g in ("ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "terms")]
+            if "terms" in par:
+                ld = await tb.post("/api/load?graph=hw/power", content=TERMS_NONE.encode(), headers={"Content-Type": "application/n-triples"})
+                check(ld.status_code < 300, f"terms: load unprefixed terms {ld.status_code} {ld.text[:200]}")
             if par:
                 from playwright.async_api import async_playwright
                 t = time.monotonic()
