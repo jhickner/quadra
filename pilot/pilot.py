@@ -2857,6 +2857,72 @@ async def g_wb_sizes(browser, base, theme, w, h, refs):
     return out
 
 
+async def g_wb_cols(browser, base, theme, w, h):
+    ctx, pg, errs = await wb_ctx(browser, base, w, h, theme)
+    widths = "() => Object.fromEntries(['q', 'cat', 'vec'].map((k) => { const e = document.querySelector('.wb-' + k); return [k, e.checkVisibility() ? Math.round(e.getBoundingClientRect().width) : 0]; }))"
+    rzs = "() => [...document.querySelectorAll('.wb-rz')].filter((e) => e.checkVisibility()).length"
+    try:
+        await wb_open(pg, base)
+        if w < 820:
+            check(await pg.evaluate(rzs) == 0, f"wb cols {theme} {w}: stacked layout hides the resize handles")
+            await pg.screenshot(path=os.path.join(SHOTS, "wb", f"cols-{w}-{theme}.png"))
+            return
+        right = await pg.evaluate("Math.max(...[...document.querySelectorAll('.wb-panel')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect().right))")
+        check(right <= w - 8, f"wb cols {theme} {w}: the rightmost column fits in the window ({right})")
+        want = 2 if w >= 1240 else 1
+        check(await pg.evaluate(rzs) == want, f"wb cols {theme} {w}: {want} resize handles")
+        h0 = pg.locator(".wb-rz").nth(want - 1)
+        a = await pg.evaluate(widths)
+        b = await h0.bounding_box()
+        x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+        await pg.mouse.move(x, y)
+        await pg.mouse.down()
+        await pg.mouse.move(x - 60, y, steps=4)
+        await pg.mouse.up()
+        c = await pg.evaluate(widths)
+        if w >= 1240:
+            check(abs((c["cat"] - a["cat"]) + 60) <= 2 and abs((c["vec"] - a["vec"]) - 60) <= 2 and abs(c["q"] - a["q"]) <= 2, f"wb cols {theme} {w}: dragging the Catalog/Vector handle moves width between them {a} {c}")
+        else:
+            check(abs((c["cat"] - a["cat"]) - 60) <= 2 and abs((c["q"] - a["q"]) + 60) <= 2, f"wb cols {theme} {w}: dragging the handle widens the side column {a} {c}")
+        await wb_open(pg, base)
+        d = await pg.evaluate(widths)
+        check(all(abs(d[k] - c[k]) <= 2 for k in d), f"wb cols {theme} {w}: widths persist after reload {c} {d}")
+        await h0.focus()
+        await pg.keyboard.press("ArrowRight")
+        await pg.keyboard.press("ArrowRight")
+        e = await pg.evaluate(widths)
+        moved = (e["cat"] - d["cat"]) if w >= 1240 else (d["cat"] - e["cat"])
+        check(moved == 32, f"wb cols {theme} {w}: arrow keys resize by 16px steps {d} {e}")
+        h1 = pg.locator(".wb-rz").nth(0)
+        b = await h1.bounding_box()
+        x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+        await pg.mouse.move(x, y)
+        await pg.mouse.down()
+        await pg.mouse.move(x - 3000, y, steps=3)
+        await pg.mouse.up()
+        f = await pg.evaluate(widths)
+        check(f["q"] >= 359, f"wb cols {theme} {w}: the query column keeps its minimum width {f}")
+        b = await h1.bounding_box()
+        x = b["x"] + b["width"] / 2
+        await pg.mouse.move(x, y)
+        await pg.mouse.down()
+        await pg.mouse.move(x + 3000, y, steps=3)
+        await pg.mouse.up()
+        g = await pg.evaluate(widths)
+        check(g["cat"] >= 239 and (w < 1240 or g["cat"] <= 241) and (w >= 1240 or g["cat"] <= 261), f"wb cols {theme} {w}: the side column stops at its minimum width {g}")
+        await h1.hover()
+        await pg.screenshot(path=os.path.join(SHOTS, "wb", f"cols-{w}-{theme}.png"))
+        await h1.dblclick()
+        r = await pg.evaluate(widths)
+        await pg.evaluate("localStorage.removeItem('quadra.cols')")
+        await wb_open(pg, base)
+        dflt = await pg.evaluate(widths)
+        check(all(abs(r[k] - dflt[k]) <= 2 for k in r), f"wb cols {theme} {w}: double-click resets the default widths {r} {dflt}")
+        check(not errs, f"wb cols {theme} {w}: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
 async def g_wb(T):
     from playwright.async_api import async_playwright
     import base64
@@ -2870,7 +2936,7 @@ async def g_wb(T):
         rl = await j(await ce.get("/api/rules"))
         check(cs["items"] and rl["items"], f"wb forms: CE has an open change set and a rule {len(cs['items'])} {len(rl['items'])}")
         refs = {"cs": cs["items"][0]["ref"], "rule": rl["items"][0]["ref"]}
-        jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h, refs) for th in ("dark", "light") for (w, h) in WB_SIZES]
+        jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h, refs) for th in ("dark", "light") for (w, h) in WB_SIZES] + [g_wb_cols(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES + [(1280, 800), (1366, 768)]]
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
             if isinstance(r, Exception):

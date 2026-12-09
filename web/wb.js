@@ -145,6 +145,7 @@ function shellHtml() {
     </div>
   </header>
   <div class="wb-body">
+    <div class="wb-rz" data-rz="1" role="separator" aria-orientation="vertical" tabindex="0"></div><div class="wb-rz" data-rz="2" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize Vector Search"></div>
     <nav class="wb-switch" id="wbswitch"><button data-to="query">Query</button><button data-to="catalog">Catalog</button><button data-to="vector">Vector Search</button></nav>
     <section class="wb-panel wb-q" data-p="query" data-seq="0">
       <div class="wb-tabs">
@@ -268,6 +269,7 @@ function bind() {
     download(`CONSTRUCT { ?s ?p ?o } WHERE { VALUES ?g { ${gs} } GRAPH ?g { ?s ?p ?o } }`, 'text/turtle', (C.inst.server || 'ontology') + '-ontology.ttl', e.currentTarget);
   });
   $('#wbds').addEventListener('click', (e) => { e.stopPropagation(); versionMenu(e.currentTarget); });
+  bindCols();
   $('#wbswitch').addEventListener('click', (e) => {
     const b = e.target.closest('[data-to]');
     if (!b) return;
@@ -412,6 +414,112 @@ function bind() {
 function layoutPane() {
   const wb = $('.wb');
   $$('#wbswitch button').forEach((b) => { b.classList.toggle('on', b.dataset.to === wb.dataset.pane); b.classList.toggle('alt', b.dataset.to === wb.dataset.side); });
+  colsFit();
+}
+
+const COLS = 'quadra.cols';
+const CMIN = { q: 360, cat: 240, vec: 280, side: 260 };
+const colMode = () => (innerWidth >= 1240 ? 3 : innerWidth >= 820 ? 2 : 1);
+const clampN = (lo, v, hi) => Math.max(lo, Math.min(hi, v));
+function colDefaults() { const vw = innerWidth / 100; return { cat: clampN(300, 26 * vw, 420), vec: clampN(320, 29 * vw, 480), side: clampN(300, 38 * vw, 400) }; }
+function colsLoad() { try { return JSON.parse(localStorage.getItem(COLS) || 'null') || {}; } catch (_) { return {}; } }
+function colsSave(v) { try { localStorage.setItem(COLS, JSON.stringify(Object.assign(colsLoad(), v))); } catch (_) {} }
+function colsRoom() {
+  const body = $('.wb-body');
+  const gap = parseFloat(getComputedStyle(body).columnGap) || 16;
+  return body.clientWidth - CMIN.q - gap * (colMode() === 3 ? 2 : 1);
+}
+function colsSet(v) {
+  const body = $('.wb-body');
+  const mode = colMode();
+  const room = colsRoom();
+  if (mode === 3) {
+    let cat = Math.max(CMIN.cat, Math.round(v.cat));
+    let vec = Math.max(CMIN.vec, Math.round(v.vec));
+    let over = cat + vec - room;
+    if (over > 0) {
+      const a = Math.min(Math.round(over * cat / (cat + vec)), cat - CMIN.cat);
+      cat -= a; over -= a;
+      const b = Math.min(over, vec - CMIN.vec);
+      vec -= b; over -= b;
+      if (over > 0) cat -= Math.min(over, cat - CMIN.cat);
+    }
+    W.cols = { mode, cat, vec };
+    body.style.setProperty('--wb-cat', cat + 'px');
+    body.style.setProperty('--wb-vec', vec + 'px');
+  } else if (mode === 2) {
+    const side = clampN(CMIN.side, Math.round(v.side), Math.max(CMIN.side, room));
+    W.cols = { mode, side };
+    body.style.setProperty('--wb-side', side + 'px');
+  } else W.cols = { mode };
+  colsHandles();
+}
+function colsFit() {
+  if (!W || !$('.wb-body')) return;
+  const d = colDefaults();
+  const st = colsLoad();
+  colsSet({ cat: st.cat != null ? st.cat : d.cat, vec: st.vec != null ? st.vec : d.vec, side: st.side != null ? st.side : d.side });
+}
+function colsHandles() {
+  const body = $('.wb-body');
+  const mode = W.cols.mode;
+  const vis = (el) => el && el.checkVisibility();
+  const side = [$('.wb-cat'), $('.wb-vec')].find(vis);
+  const pairs = mode === 3 ? [[$('.wb-q'), $('.wb-cat'), 'Catalog', 'cat'], [$('.wb-cat'), $('.wb-vec'), 'Vector Search', 'vec']] : mode === 2 && side ? [[$('.wb-q'), side, side.classList.contains('wb-cat') ? 'Catalog' : 'Vector Search', 'side']] : [];
+  const br = body.getBoundingClientRect();
+  $$('.wb-rz').forEach((h, i) => {
+    const pr = pairs[i];
+    h.hidden = !pr;
+    if (!pr) return;
+    const a = pr[0].getBoundingClientRect(), b = pr[1].getBoundingClientRect();
+    h.style.left = ((a.right + b.left) / 2 - br.left) + 'px';
+    h.style.top = (Math.max(a.top, b.top) - br.top) + 'px';
+    h.style.height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) + 'px';
+    h.setAttribute('aria-label', 'Resize ' + pr[2]);
+    h.setAttribute('aria-valuenow', W.cols[pr[3]]);
+    h.setAttribute('aria-valuemin', CMIN[pr[3]]);
+  });
+}
+function colsMove(h, start, dx) {
+  const k = h.dataset.rz;
+  if (start.mode === 3 && k === '1') colsSet({ cat: clampN(CMIN.cat, start.cat - dx, colsRoom() - start.vec), vec: start.vec });
+  else if (start.mode === 3) { const t = start.cat + start.vec; const cat = clampN(CMIN.cat, start.cat + dx, t - CMIN.vec); colsSet({ cat, vec: t - cat }); }
+  else if (start.mode === 2) colsSet({ side: start.side - dx });
+}
+function colsStore() { const c = W.cols; if (c.mode === 3) colsSave({ cat: c.cat, vec: c.vec }); else if (c.mode === 2) colsSave({ side: c.side }); }
+function bindCols() {
+  $$('.wb-rz').forEach((h) => {
+    h.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      h.setPointerCapture(e.pointerId);
+      h.classList.add('on');
+      document.documentElement.classList.add('wb-resizing');
+      const start = Object.assign({}, W.cols), x0 = e.clientX;
+      const mv = (ev) => colsMove(h, start, ev.clientX - x0);
+      const up = () => { h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); h.classList.remove('on'); document.documentElement.classList.remove('wb-resizing'); colsStore(); };
+      h.addEventListener('pointermove', mv);
+      h.addEventListener('pointerup', up);
+      h.addEventListener('pointercancel', up);
+    });
+    h.addEventListener('keydown', (e) => {
+      const step = e.shiftKey ? 64 : 16;
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+      if (!dx) return;
+      e.preventDefault();
+      colsMove(h, Object.assign({}, W.cols), dx);
+      colsStore();
+    });
+    h.addEventListener('dblclick', () => {
+      const st = colsLoad();
+      if (W.cols.mode === 3) { delete st.cat; delete st.vec; } else delete st.side;
+      try { localStorage.setItem(COLS, JSON.stringify(st)); } catch (_) {}
+      colsFit();
+    });
+  });
+  const ro = new ResizeObserver(() => { if (!document.body.contains(ro.el)) { ro.disconnect(); return; } colsFit(); });
+  ro.el = $('.wb-body');
+  ro.observe(ro.el);
 }
 
 function versionMenu(anchor) {
