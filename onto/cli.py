@@ -30,7 +30,8 @@ def db_cmd(a):
         if not port_free(a.pg_port):
             print(f"port {a.pg_port} is in use", file=sys.stderr)
             return 1
-        subprocess.run(["pg_ctl", "-D", data, "-o", f"-p {a.pg_port} -k /tmp -c listen_addresses=127.0.0.1", "-l",
+        sock = "" if os.name == "nt" else " -k /tmp"
+        subprocess.run(["pg_ctl", "-D", data, "-o", f"-p {a.pg_port}{sock} -c listen_addresses=127.0.0.1 -c max_connections=300", "-l",
                         os.path.join(ROOT, "var", "pg.log"), "-w", "start"], check=True)
         subprocess.run(["createdb", "-h", "127.0.0.1", "-p", str(a.pg_port), "-U", "onto", "onto"], capture_output=True)
     elif a.action == "stop":

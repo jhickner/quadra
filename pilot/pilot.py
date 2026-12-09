@@ -84,6 +84,7 @@ SEEDS = {"pilot": (FIXTURE_CONFIG, "pilot/fixture"), "dgs_fw": ("examples/two-te
          "dgs_ce": ("examples/two-teams/ce.yaml", "examples/two-teams/ce")}
 TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "teammcp", "pin", "deploy", "vector"]
 BULK_GROUPS = ["bulk", "stream"]
+QUERY_GROUPS = ["qvalid", "qacl", "qfilter"]
 
 
 def seed_hash(schema="pilot"):
@@ -132,6 +133,8 @@ async def ensure_seed(env, db, schema="pilot"):
     with psycopg.connect(db, autocommit=True) as c:
         c.execute(f"insert into {schema}.meta values ('pilot_seed', %s) on conflict (key) do update set val = excluded.val", (want,))
         c.execute(f"delete from {schema}.admin_mark where name <> 'seed'")
+        for (t,) in c.execute("select tablename from pg_tables where schemaname = %s", (schema,)).fetchall():
+            c.execute(f"analyze {schema}.{t}")
     return True
 
 
@@ -3038,9 +3041,515 @@ async def run_vec(groups, db, port):
         await V.close()
 
 
+QG = "https://example.org/fw/graph/"
+QL = "http://www.w3.org/2000/01/rdf-schema#label"
+QREL = "https://example.org/fw/component/feeds"
+QDATA = {
+    "hw/power": f"""@prefix comp: <{COMP}> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+comp:Q-1 rdfs:label "Rail stays on after suspend" ; comp:feeds comp:Q-2 .
+comp:Q-2 rdfs:label "Rail sequencing"@en ; comp:feeds <https://example.org/fw/reg/Q-9> .
+comp:Q-3 rdfs:label "Fan curve ✓" ; comp:size "42"^^<http://www.w3.org/2001/XMLSchema#integer> ; comp:feeds [ rdfs:label "anon" ] .
+""",
+    "hw/regdb": """@prefix reg: <https://example.org/fw/reg/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+reg:Q-9 rdfs:label "Restricted rail register" ; <https://example.org/fw/component/feeds> reg:Q-10 .
+reg:Q-10 rdfs:label "Restricted clock register" .
+""",
+    "source/moda-code": """@prefix code: <https://example.org/fw/moda/code/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+code:Q-5 rdfs:label "Rail driver after fix" .
+""",
+    "feature/moda": """@prefix moda: <https://example.org/fw/moda/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+moda:Q-7 rdfs:label "Rail feature spec" .
+""",
+}
+
+
+class Query:
+    def __init__(self, db, port):
+        self.db = db
+        self.port = free_port(port)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.dir = os.path.join(SHOTS, "query")
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_SCHEMA="pilot_query", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
+        self.proc = None
+
+    async def cli(self, *args):
+        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", "pilot_query", *args], cwd=ROOT, env=self.env,
+                                       capture_output=True, text=True)
+
+    async def start(self):
+        os.makedirs(self.dir, exist_ok=True)
+        r = await self.cli("init", "--reset")
+        check(r.returncode == 0, f"query: init scratch schema {r.stderr[-300:]}")
+        for k, ttl in QDATA.items():
+            f = os.path.join(self.dir, k.replace("/", "-") + ".ttl")
+            with open(f, "w") as fh:
+                fh.write(ttl)
+            r = await self.cli("load", f, "--graph", k)
+            check(r.returncode == 0 and '"applied": true' in r.stdout, f"query: load {k} {r.stdout[-200:]} {r.stderr[-200:]}")
+        self.proc = subprocess.Popen([PY, "-m", "onto.cli", "--schema", "pilot_query", "serve", "--port", str(self.port)], cwd=ROOT, env=self.env,
+                                     stdout=open(os.path.join(SHOTS, "server-query.log"), "w"), stderr=subprocess.STDOUT)
+        if not await wait_http(self.base + "/api/login/fixtures", self.proc):
+            raise RuntimeError("query server did not start " + open(os.path.join(SHOTS, "server-query.log")).read()[-500:])
+        self.A = Api(self.base)
+        from onto.engine import Engine, default_path
+        self.E = Engine(default_path(), self.db, size=1)
+        await self.E.start()
+
+    async def close(self):
+        if getattr(self, "E", None):
+            await self.E.stop()
+        if getattr(self, "A", None):
+            await self.A.close()
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+    async def sel(self, q, token="dev-admin", params=None, headers=None, stream=True):
+        h = {"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json" if stream else "application/json"}
+        h.update(headers or {})
+        r = await self.A.as_(token).post("/sparql", content=q, params=params or {}, headers=h)
+        if r.status_code != 200:
+            return r.status_code, r.text[:300]
+        b = r.json()
+        if "boolean" in b:
+            return 200, b["boolean"]
+        if "results" in b:
+            return 200, sorted(tuple(x.get(v, {}).get("value") for v in b["head"]["vars"]) for x in b["results"]["bindings"])
+        return 200, sorted(tuple(x[1:-1] if x and x.startswith("<") else x for x in row) for row in b.get("rows", b.get("triples", [])))
+
+    async def labels(self, token="dev-admin", params=None, headers=None, where=""):
+        st, rows = await self.sel(f"SELECT ?s WHERE {{ ?s <{QL}> ?l {where} }}", token, params, headers)
+        return sorted(r[0].rsplit("/", 1)[-1] for r in rows) if st == 200 else (st, rows)
+
+    async def sql(self, q, markings="restricted spec-docs", **kw):
+        try:
+            r = await self.E.call("query", [q], schema="pilot_query", union_default="1", vis="1", markings=markings, sql="1", **kw)
+            return r.get("sql", "")
+        except Exception as e:
+            return f"error {e}"
+
+
+async def g_qvalid(Q):
+    a = Q.A.as_("dev-admin")
+    r = await Q.A.as_("dev-contributor").post("/api/graphs/validity", json={"graphs": [{"graph": "hw/power", "valid_to": "2026-01-01"}]})
+    check(r.status_code == 403, f"qvalid: only the board sets graph validity {r.status_code}")
+    r = await a.post("/api/graphs/validity", json={"graphs": [{"graph": "hw/power", "valid_from": "2026-06-01", "valid_to": "2026-01-01"}]})
+    check(r.status_code == 400 and "before" in r.text, f"qvalid: valid_from after valid_to is refused {r.status_code} {r.text[:120]}")
+    r = await a.post("/api/graphs/validity", json={"graphs": [
+        {"graph": "hw/power", "valid_from": "2026-01-01", "valid_to": "2026-06-01T00:00:00Z", "keys": ["CASE-1", "CASE-2"]},
+        {"graph": QG + "source/moda-code", "valid_from": "2026-05-01T00:00:00+00:00"},
+        {"graph": "feature/moda", "keys": ["CASE-3"]}]})
+    check(r.status_code == 200 and r.json().get("updated") == 3, f"qvalid: the board sets validity for three graphs {r.status_code} {r.text[:200]}")
+    r = await a.get("/api/graphs/validity", params=[("graph", "hw/power"), ("graph", "source/moda-code")])
+    it = {x["graph"]: x for x in (await j(r)).get("items", [])}
+    check(it.get("hw/power", {}).get("valid_from", "").startswith("2026-01-01") and it["hw/power"].get("valid_to", "").startswith("2026-06-01")
+          and it["hw/power"].get("keys") == ["CASE-1", "CASE-2"] and it.get("source/moda-code", {}).get("valid_to") is None,
+          f"qvalid: validity reads back per graph {it}")
+    allq = await Q.labels()
+    check(len(allq) == 8 and all(x in " ".join(allq) for x in ("Q-1", "Q-5", "Q-7", "Q-9")), f"qvalid: no asof sees every graph {allq}")
+    march = await Q.labels(params={"asof": "2026-03-01"})
+    check("Q-1" in march and "Q-5" not in march and "Q-7" in march, f"qvalid: asof 2026-03-01 sees the power graph, not the later code graph {march}")
+    july = await Q.labels(params={"asof": "2026-07-01T12:00:00Z"})
+    check("Q-1" not in july and "Q-5" in july and "Q-9" in july, f"qvalid: asof 2026-07-01 drops the expired power graph and sees the code graph {july}")
+    edge = await Q.labels(params={"asof": "2026-06-01T00:00:00Z"})
+    check("Q-1" not in edge, f"qvalid: valid_to is exclusive {edge}")
+    hid = await Q.labels(params={"hide": "CASE-2,CASE-3"})
+    check("Q-1" not in hid and "Q-7" not in hid and "Q-5" in hid, f"qvalid: hide drops graphs carrying a hidden key {hid}")
+    pg = QG + "hw/power"
+    st, b = await Q.sel(f"ASK {{ GRAPH <{pg}> {{ ?s ?p ?o }} }}", params={"asof": "2026-07-01"})
+    st2, b2 = await Q.sel(f"SELECT ?s FROM NAMED <{pg}> WHERE {{ GRAPH ?g {{ ?s ?p ?o }} }}", params={"asof": "2026-07-01"})
+    st3, b3 = await Q.sel(f"SELECT ?s FROM <{pg}> WHERE {{ ?s ?p ?o }}", params={"hide": "CASE-1"})
+    check(b is False and b2 == [] and b3 == [], f"qvalid: GRAPH, FROM NAMED and FROM cannot reach a hidden graph {b} {b2} {b3}")
+    hd = await Q.labels(params={"asof": "2026-07-01"}, headers={"X-Quadra-Asof": "2026-03-01"})
+    check("Q-1" in hd and "Q-5" not in hd, f"qvalid: the X-Quadra-Asof header wins over the asof parameter {hd}")
+    hh = await Q.labels(params={"hide": "CASE-3"}, headers={"X-Quadra-Hide": "CASE-1"})
+    check("Q-1" not in hh and "Q-7" not in hh, f"qvalid: hidden keys from header and parameter add up {hh}")
+    st, b = await Q.sel(f"SELECT ?s WHERE {{ ?s <{QL}> ?l }}", params={"asof": "March"})
+    check(st == 400 and "asof" in str(b), f"qvalid: a bad asof is refused {st} {str(b)[:120]}")
+    st, b = await Q.sel(f"SELECT ?s WHERE {{ ?s <{QL}> ?l }}", params={"asof": "2026-07-01"}, stream=False)
+    check(st == 200 and not any(r[0].endswith("/Q-1") for r in b) and any(r[0].endswith("/Q-5") for r in b), f"qvalid: the capped answer applies asof too {b}")
+    from onto.mcp_server import Client
+    mc = Client(Q.base, "dev-moda-fw-agent", asof="2026-07-01", hide="CASE-3")
+    try:
+        res = await asyncio.to_thread(mc.post, "/api/query", {"query": f"SELECT ?s WHERE {{ ?s <{QL}> ?l }}", "size": 100})
+    finally:
+        mc.c.close()
+    got = sorted(x[0].get("iri", x[0].get("value", "")).rsplit("/", 1)[-1] for x in res.get("rows", []) if x and isinstance(x[0], dict))
+    check(res.get("total") is not None and "Q-5" in got and "Q-7" not in got and "Q-1" not in got,
+          f"qvalid: an MCP client started with --asof/--hide applies them to every query {got} {str(res)[:200]}")
+    r = await a.post("/api/query", json={"query": f"SELECT ?s WHERE {{ ?s <{QL}> ?l }}", "size": 100})
+    check(len((await j(r)).get("rows", [])) == 8, "qvalid: queries without asof are unaffected")
+    await a.post("/api/graphs/validity", json={"graphs": [{"graph": k} for k in ("hw/power", "source/moda-code", "feature/moda")]})
+    check(len(await Q.labels(params={"asof": "2020-01-01"})) == 8, "qvalid: clearing validity makes graphs visible at any time")
+
+
+async def g_qacl(Q):
+    import psycopg
+    with psycopg.connect(Q.db, autocommit=True) as db:
+        n = db.execute("select count(*) from pilot_query.graph_meta").fetchone()[0]
+        mk = dict(db.execute("select key, marking from pilot_query.graph_meta").fetchall())
+    check(n >= 9 and mk.get("hw/regdb") == "restricted" and mk.get("feature/moda") == "spec-docs", f"qacl: graph_meta mirrors the configured graphs and markings {n} {mk}")
+    sql = await Q.sql(f"SELECT ?s WHERE {{ ?s <{QL}> ?l . OPTIONAL {{ GRAPH ?g {{ ?s ?p ?o }} }} }}")
+    check("sp_acl as materialized" in sql and "in (select id from sp_acl)" in sql and not re.search(r"\.g in \(\d", sql),
+          f"qacl: the allowed graphs are one CTE joined per pattern, not an id list {sql[:300]}")
+    con = await Q.labels("dev-contributor")
+    check("Q-1" in con and "Q-9" not in con and "Q-10" not in con and "Q-7" not in con, f"qacl: a contributor sees unmarked graphs only {con}")
+    ag = await Q.labels("dev-moda-fw-agent")
+    check("Q-7" in ag and "Q-9" not in ag, f"qacl: an agent reads the spec-docs graphs of its modules {ag}")
+    rg = QG + "hw/regdb"
+    _, b1 = await Q.sel(f"ASK {{ GRAPH <{rg}> {{ ?s ?p ?o }} }}", "dev-contributor")
+    _, b2 = await Q.sel(f"SELECT ?s FROM NAMED <{rg}> WHERE {{ GRAPH ?g {{ ?s ?p ?o }} }}", "dev-contributor")
+    _, b3 = await Q.sel(f"SELECT ?s FROM <{rg}> WHERE {{ ?s ?p ?o }}", "dev-contributor")
+    _, b4 = await Q.sel(f"SELECT ?g WHERE {{ GRAPH ?g {{ }} }}", "dev-contributor")
+    check(b1 is False and b2 == [] and b3 == [] and not any("regdb" in (r[0] or "") for r in b4) and any("power" in (r[0] or "") for r in b4),
+          f"qacl: GRAPH, FROM NAMED, FROM and graph listing stay inside the access list {b1} {b2} {b3} {b4}")
+    _, p1 = await Q.sel(f"SELECT ?x WHERE {{ <{COMP}Q-1> <{QREL}>+ ?x }}", "dev-contributor")
+    _, p2 = await Q.sel(f"SELECT ?x WHERE {{ <{COMP}Q-1> <{QREL}>+ ?x }}")
+    check([r[0].rsplit("/", 1)[-1] for r in p1] == ["Q-2", "Q-9"] and len(p2) == 3, f"qacl: property paths cross into restricted graphs only for readers {p1} {p2}")
+    dq = "DESCRIBE <https://example.org/fw/reg/Q-9>"
+    hq = {"Content-Type": "application/sparql-query", "Accept": "application/n-triples"}
+    d1 = [x for x in (await Q.A.as_("dev-contributor").post("/sparql", content=dq, headers=hq)).text.splitlines() if x.strip()]
+    d2 = [x for x in (await Q.A.as_("dev-admin").post("/sparql", content=dq, headers=hq)).text.splitlines() if x.strip()]
+    check(d1 == [] and len(d2) == 2, f"qacl: DESCRIBE follows the access list {d1} {d2}")
+    _, c1 = await Q.sel(f"SELECT (COUNT(*) AS ?n) WHERE {{ ?s <{QL}> ?l }}", "dev-contributor")
+    _, c2 = await Q.sel(f"SELECT (COUNT(*) AS ?n) WHERE {{ ?s <{QL}> ?l }}", "dev-steward2")
+    check(c1 == [("5",)] and c2 == [("8",)], f"qacl: counts follow each reader's markings {c1} {c2}")
+
+
+async def g_qfilter(Q):
+    import psycopg
+    with psycopg.connect(Q.db, autocommit=True) as db:
+        vol = db.execute("select provolatile, proparallel from pg_proc where proname = 'sp_vs' limit 1").fetchone()
+    check(vol == ("s", "s"), f"qfilter: sp_vs is stable and parallel safe {vol}")
+    q = f"SELECT ?s WHERE {{ ?s <{QL}> ?l FILTER(STRSTARTS(STR(?l), \"Rail\")) }}"
+    sql = await Q.sql(q)
+    check("starts_with(sp_t.lex, 'Rail')" in sql and "sp_v(" not in sql and "sp_f_strstarts" not in sql,
+          f"qfilter: STRSTARTS(STR(?x)) reads the term row once, no per-row function {sql[-300:]}")
+    sql = await Q.sql(f"SELECT ?s WHERE {{ ?s <{QL}> ?l FILTER(LCASE(?l) != \"x\") }}")
+    check("sp_vs(" in sql and "sp_v(" not in sql, f"qfilter: other filters decode stored terms with the stable sp_vs {sql[-200:]}")
+    sql = await Q.sql(f"SELECT ?s WHERE {{ ?s <{QL}> ?l BIND(CONCAT(?l, \"-zz\") AS ?y) FILTER(STRENDS(?y, \"-zz\")) }}")
+    check("sp_v(" in sql and "sp_f_strends" in sql, f"qfilter: computed values keep the volatile decode {sql[-200:]}")
+
+    async def both(fn, arg, lit, extra=""):
+        fast = await Q.labels(where=f"{extra} FILTER({fn}({arg}, \"{lit}\"))")
+        bound = arg.replace("?l", "?l2")
+        slow = await Q.labels(where=f"{extra} BIND(IF(true, ?l, ?l) AS ?l2) FILTER({fn}({bound}, \"{lit}\"))")
+        return fast, slow
+
+    cases = {("STRSTARTS", "STR(?l)", "Rail"): ["Q-1", "Q-2", "Q-5", "Q-7"], ("STRSTARTS", "?l", "Rail"): ["Q-1", "Q-2", "Q-5", "Q-7"],
+             ("CONTAINS", "?l", "register"): ["Q-10", "Q-9"], ("STRENDS", "?l", "✓"): ["Q-3"], ("CONTAINS", "STR(?l)", ""): None,
+             ("STRENDS", "STR(?l)", "spec"): ["Q-7"]}
+    for (fn, arg, lit), want in cases.items():
+        fast, slow = await both(fn, arg, lit)
+        check(fast == slow and (want is None or fast == want), f"qfilter: {fn}({arg}, \"{lit}\") matches the generic path {fast} {slow} want {want}")
+    fast = await Q.labels(where=f"FILTER(STRSTARTS(?l, \"Rail\"@en))")
+    check(fast == ["Q-2"], f"qfilter: a language-tagged argument takes the generic path {fast}")
+    _, n1 = await Q.sel(f"SELECT ?o WHERE {{ <{COMP}Q-3> ?p ?o FILTER(!CONTAINS(STR(?o), \"zz\")) }}")
+    _, n2 = await Q.sel(f"SELECT ?o WHERE {{ <{COMP}Q-3> ?p ?o FILTER(CONTAINS(?o, \"4\")) }}")
+    check(len(n1) == 2 and n2 == [], f"qfilter: blank nodes and typed literals stay errors under NOT and without STR {n1} {n2}")
+    _, n3 = await Q.sel(f"SELECT ?s WHERE {{ ?s <{QL}> ?l OPTIONAL {{ ?s <{COMP}size> ?z }} FILTER(!BOUND(?z) || !STRSTARTS(STR(?z), \"4\")) }}")
+    check(len(n3) == 7, f"qfilter: unbound variables in fast filters behave like the generic path {len(n3)}")
+
+
+async def run_query(groups, db, port):
+    Q = Query(db, port)
+    try:
+        t = time.monotonic()
+        await Q.start()
+        print(f"query setup {time.monotonic() - t:.1f}s, server {Q.base}", flush=True)
+        for g, fn in (("qvalid", g_qvalid), ("qacl", g_qacl), ("qfilter", g_qfilter)):
+            if g not in groups:
+                continue
+            t = time.monotonic()
+            try:
+                await fn(Q)
+            except Exception as e:
+                import traceback
+                check(False, f"group {g} raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await Q.close()
+
+
+KB_G = "urn:x:g/"
+KB_N = 2000
+def srv_config(d):
+    with open(os.path.join(ROOT, FIXTURE_CONFIG)) as f:
+        t = f.read()
+    t = t.replace("modules:\n", 'modules:\n  kb:\n    label: KB tickets\n    steward: ontology-board\n    default_status: released\n    graph_prefix: "urn:x:g/*"\n', 1)
+    p = os.path.join(d, "config.yaml")
+    with open(p, "w") as f:
+        f.write(t)
+    return p
+
+
+def lonto_files(d, ext_classes):
+    src = os.path.join(ROOT, "examples", "two-teams", "ontologies")
+    for name, ver in (("ce", "v1.1.0"), ("upper", "v1.0.0")):
+        od = os.path.join(d, name)
+        os.makedirs(od, exist_ok=True)
+        for n in os.listdir(os.path.join(src, name, ver)):
+            with open(os.path.join(src, name, ver, n)) as f:
+                t = f.read()
+            if n == "ontology.yaml":
+                t = re.sub(r"imports:\n(  - .*\n?)+", "imports:\n  - {local: ../upper}\n", t)
+            with open(os.path.join(od, n), "w") as f:
+                f.write(t)
+    with open(os.path.join(d, "ext.ttl"), "w") as f:
+        f.write("@prefix ext: <https://example.org/onto/ext#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+                + "".join(f'ext:{c} a owl:Class ; rdfs:label "{c}" .\n' for c in ext_classes))
+    with open(os.path.join(ROOT, "examples", "two-teams", "ce.yaml")) as f:
+        t = f.read()
+    t = re.sub(r"ontology:\n(  .*\n)+", "ontology:\n  local: ce\n  imports:\n    - {local: ext.ttl, name: ext, prefix: ext, namespace: \"https://example.org/onto/ext#\"}\n", t)
+    t = re.sub(r"catalog:\n(  .*\n)+", "", t)
+    t = re.sub(r"embeddings:\n(  .*\n)+", "", t)
+    p = os.path.join(d, "config.yaml")
+    with open(p, "w") as f:
+        f.write(t)
+    return p
+
+
+class Srv:
+    def __init__(self, db, port):
+        self.db = db
+        self.dir = os.path.join(SHOTS, "srv")
+        os.makedirs(self.dir, exist_ok=True)
+        self.port = free_port(port)
+        self.lport = free_port(self.port + 1)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.lbase = f"http://127.0.0.1:{self.lport}"
+        self.cfg = srv_config(self.dir)
+        self.ldir = os.path.join(self.dir, "lonto")
+        self.lcfg = lonto_files(self.ldir, ["Widget"])
+        self.env = dict(os.environ, ONTO_PG_URL=db)
+        self.env.pop("ONTO_ENGINES", None)
+        self.procs = {}
+        self.apis = []
+
+    async def cli(self, schema, cfg, *args):
+        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", schema, "--config", cfg, *args], cwd=ROOT, env=self.env,
+                                       capture_output=True, text=True)
+
+    async def serve(self, name, schema, cfg, port):
+        self.stop(name)
+        log = os.path.join(SHOTS, f"server-{name}.log")
+        p = subprocess.Popen([PY, "-m", "onto.cli", "--schema", schema, "--config", cfg, "serve", "--port", str(port)], cwd=ROOT, env=self.env,
+                             stdout=open(log, "w"), stderr=subprocess.STDOUT)
+        self.procs[name] = p
+        if not await wait_http(f"http://127.0.0.1:{port}/api/login/fixtures", p):
+            raise RuntimeError(f"{name} server did not start " + open(log).read()[-600:])
+        a = Api(f"http://127.0.0.1:{port}")
+        self.apis.append(a)
+        return a
+
+    def stop(self, name):
+        p = self.procs.pop(name, None)
+        if p:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    async def start(self, groups):
+        r = await self.cli("pilot_srv", self.cfg, "init", "--reset")
+        check(r.returncode == 0, f"srv: init scratch schema {r.stderr[-300:]}")
+        self.A = await self.serve("srv", "pilot_srv", self.cfg, self.port)
+        self.c = self.A.as_("dev-admin")
+
+    async def close(self):
+        for a in self.apis:
+            await a.close()
+        for n in list(self.procs):
+            self.stop(n)
+
+    async def count(self, c, q):
+        r = await c.post("/sparql", content=q, headers={"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"})
+        b = r.json()["results"]["bindings"] if r.status_code == 200 else []
+        return int(b[0]["n"]["value"]) if b else None
+
+
+async def g_gprefix(S):
+    c = S.c
+    nq = os.path.join(S.dir, "kb.nq")
+    with open(nq, "w") as f:
+        for i in range(KB_N):
+            f.write(f'<urn:x:t/T-{i}> <urn:x:p/title> "Ticket {i}" <{KB_G}T-{i}> .\n<urn:x:t/T-{i}> <urn:x:p/rank> "{i}" <{KB_G}T-{i}> .\n')
+        f.write(f'<urn:x:t/T-z> <urn:x:p/title> "Dated" <{KB_G}2026/T-z:1> .\n<urn:x:t/T-z> <urn:x:p/rank> "0" <{KB_G}2026/T-z:1> .\n')
+    r = await S.cli("pilot_srv", S.cfg, "load", nq)
+    res = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    check(res.get("applied") and res.get("adds") == 2 * KB_N + 2 and res.get("graphs") == KB_N + 1,
+          f"gprefix: N-Quads into {KB_N + 1} new graphs under {KB_G}* load as one version {str(res)[:300]} {r.stderr[-300:]}")
+    gs = (await j(await c.get("/api/graphs?kind=kb"))).get("items") or []
+    check(len(gs) == 1 and gs[0].get("key") == "kb/*" and gs[0].get("graphs") == KB_N + 1 and gs[0].get("triples") == 2 * KB_N + 2 and gs[0].get("prefix") == KB_G,
+          f"gprefix: /api/graphs lists the prefix once with its graph and triple counts {str(gs)[:300]}")
+    n = await S.count(c, "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s <urn:x:p/title> ?o } }")
+    check(n == KB_N + 1, f"gprefix: a running server reads graphs another process registered {n}")
+    n = await S.count(c, f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{KB_G}2026/T-z:1> {{ ?s ?p ?o }} }}")
+    check(n == 2, f"gprefix: graph names after the prefix may hold slashes and colons {n}")
+    with open(nq, "w") as f:
+        f.write('<urn:x:t/T-y> <urn:x:p/title> "Outside" <urn:y:g/T-y> .\n')
+    r = await S.cli("pilot_srv", S.cfg, "load", nq)
+    bad = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    check("outside its target graphs" in (bad.get("error") or "") and "urn:y:g/T-y" in bad.get("error", ""), f"gprefix: graphs outside every declared prefix are refused {bad}")
+    up = f'INSERT DATA {{ GRAPH <{KB_G}new-1> {{ <urn:x:t/N-1> <urn:x:p/title> "New" }} }}'
+    v = await j(await c.post("/api/validate", json={"action": "sparqlUpdate", "params": {"update": up}}))
+    rules = next((x for x in v.get("checks", []) if x.get("name") == "Rules"), {})
+    check(rules and not any(d.get("rule") == "known-graph" for d in rules.get("details", [])),
+          f"gprefix: change sets may write a new graph under the prefix {str(v)[:300]}")
+    rl = await j(await c.get("/api/rules?tab=graphs"))
+    keys = [g["key"] for g in rl.get("graphs", [])]
+    check("kb/*" in keys and not any(k.startswith("kb/T-") for k in keys), f"gprefix: the rules view lists the prefix, not each graph {len(keys)} {[k for k in keys if k.startswith('kb')][:5]}")
+    import psycopg
+    with psycopg.connect(S.db, autocommit=True) as db:
+        nm = db.execute("select count(*) from pilot_srv.graph_meta where starts_with(iri, %s)", (KB_G,)).fetchone()[0]
+    check(nm == 0, f"gprefix: graph_meta holds no row per prefix graph {nm}")
+    gq = "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s <urn:x:p/title> ?o } }"
+    ex = await j(await c.post("/api/query/explain", json={"query": gq}))
+    sql = ex.get("sql") or ""
+    check(f"starts_with(t.lex, '{KB_G}')" in sql and f"{KB_G}T-" not in sql and len(sql) < 4000,
+          f"gprefix: the graph access table takes the module prefix, not a list of its graphs {len(sql)} {sql[:300]}")
+    r = await c.post("/api/graphs/validity", json={"graphs": [{"graph": "kb/T-1", "valid_to": "2026-01-01"}, {"graph": f"{KB_G}T-2", "keys": ["K-1"]}]})
+    check(r.status_code == 200 and r.json().get("updated") == 2, f"gprefix: the board sets validity on graphs under a prefix by key or IRI {r.status_code} {r.text[:200]}")
+    it = {x["graph"]: x for x in (await j(await c.get("/api/graphs/validity", params=[("graph", "kb/T-1"), ("graph", f"{KB_G}T-3")]))).get("items", [])}
+    check((it.get("kb/T-1") or {}).get("valid_to", "").startswith("2026-01-01") and (it.get("kb/T-3") or {}).get("valid_to", 1) is None,
+          f"gprefix: validity reads back for prefix graphs with and without a row {it}")
+
+    async def kcount(**params):
+        r = await c.post("/sparql", content=gq, params=params, headers={"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"})
+        b = r.json()["results"]["bindings"] if r.status_code == 200 else []
+        return int(b[0]["n"]["value"]) if b else None
+
+    n1, n2, n3 = await kcount(), await kcount(asof="2026-06-01"), await kcount(hide="K-1")
+    check(n1 == KB_N + 1 and n2 == KB_N and n3 == KB_N, f"gprefix: asof and hide apply to graphs under a prefix {n1} {n2} {n3}")
+    with psycopg.connect(S.db, autocommit=True) as db:
+        nm = db.execute("select count(*) from pilot_srv.graph_meta where starts_with(iri, %s)", (KB_G,)).fetchone()[0]
+    check(nm == 2, f"gprefix: graph_meta keeps rows only for prefix graphs with validity {nm}")
+    S.A = await S.serve("srv", "pilot_srv", S.cfg, S.port)
+    S.c = S.A.as_("dev-admin")
+    n = await S.count(S.c, "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s <urn:x:p/title> ?o } }")
+    check(n == KB_N + 1, f"gprefix: registered graphs survive a restart {n}")
+
+
+async def g_localonto(S):
+    lc = S.lcfg
+    r = await S.cli("pilot_lonto", lc, "init", "--reset")
+    check(r.returncode == 0, f"localonto: init with an ontology from local files {r.stderr[-400:]}")
+    A = await S.serve("lonto", "pilot_lonto", lc, S.lport)
+    c = A.as_("dev-ce-lead")
+    o = await j(await c.get("/api/ontology"))
+    pins = {p["name"]: p for p in o.get("pins", [])}
+    check(set(pins) == {"ce", "upper", "ext"} and all(p["ref"] == "local" and p["commit"].startswith("sha256:") for p in pins.values()),
+          f"localonto: the folder, its local import and a single local file pin by content hash {[(k, p['ref'], p['commit'][:14]) for k, p in pins.items()]}")
+    first = pins.get("ext", {}).get("commit")
+    tk = "https://example.org/data/ce/ticket/"
+
+    async def onto_ok(cl, cls):
+        up = f'INSERT DATA {{ GRAPH <https://example.org/data/ce/graph/tickets> {{ <{tk}W-{cls}> a <https://example.org/onto/ext#{cls}> ; <http://www.w3.org/2000/01/rdf-schema#label> "w" }} }}'
+        v = await j(await cl.post("/api/validate", json={"action": "sparqlUpdate", "params": {"update": up}}))
+        return next((x for x in v.get("checks", []) if x.get("name") == "Ontology"), {}).get("state")
+
+    check(await onto_ok(c, "Widget") == "success" and await onto_ok(c, "Gadget") == "failure", "localonto: terms from the local file are defined, others are not")
+    ttl = os.path.join(S.dir, "w.ttl")
+    with open(ttl, "w") as f:
+        f.write(f'<{tk}W-1> a <https://example.org/onto/ext#Widget> ; <http://www.w3.org/2000/01/rdf-schema#label> "w" .\n')
+    r = await S.cli("pilot_lonto", lc, "load", ttl, "--graph", "tickets")
+    check(r.returncode == 0, f"localonto: load data that uses ext:Widget {r.stdout[-200:]} {r.stderr[-200:]}")
+    S.stop("lonto")
+    lonto_files(S.ldir, ["Widget", "Gadget"])
+    A = await S.serve("lonto", "pilot_lonto", lc, S.lport)
+    c = A.as_("dev-ce-lead")
+    o = await j(await c.get("/api/ontology"))
+    second = {p["name"]: p["commit"] for p in o.get("pins", [])}.get("ext")
+    check(second and second != first and not o.get("blocked") and await onto_ok(c, "Gadget") == "success",
+          f"localonto: a regenerated file pins on restart without a commit {first} {second} {str(o.get('blocked'))[:200]}")
+    S.stop("lonto")
+    lonto_files(S.ldir, ["Gadget"])
+    A = await S.serve("lonto", "pilot_lonto", lc, S.lport)
+    c = A.as_("dev-ce-lead")
+    o = await j(await c.get("/api/ontology"))
+    third = {p["name"]: p["commit"] for p in o.get("pins", [])}.get("ext")
+    und = [u.get("term", "").rsplit("#", 1)[-1] for u in (o.get("blocked") or {}).get("undefined", [])]
+    check(third == second and set(und) == {"Widget"} and await onto_ok(c, "Widget") == "success",
+          f"localonto: a file that drops a used class is held back and the stored pin stays active {third == second} {und}")
+    S.stop("lonto")
+    r = await S.cli("pilot_lonto", lc, "ontology", "apply", "--accept-breaking")
+    out = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
+    check(r.returncode == 0 and out.get("applied") is True, f"localonto: apply --accept-breaking moves to the new file {r.stdout[-200:]} {r.stderr[-200:]}")
+
+
+async def g_win(S):
+    pid = S.procs["srv"].pid
+    want = max(4, min(32, os.cpu_count() or 4))
+    ps = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine"], capture_output=True, text=True).stdout.split()
+    ro = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine.*--read-only"], capture_output=True, text=True).stdout.split()
+    n, nw = len(ro), len(ps) - len(ro)
+    check(n == want and nw == max(2, want // 4), f"win: the reader pool defaults to the CPU count, 4 to 32, writers to a quarter of it ({n} readers, want {want}; {nw} writers)")
+    if not shutil.which("zig"):
+        check(False, "win: zig available to cross-compile the Windows engine")
+        return
+    wb = os.path.join(ROOT, "build", "win")
+    os.makedirs(os.path.join(wb, "lib"), exist_ok=True)
+    names = set()
+    for d in ("engine", "vendor/sparql-c"):
+        for dp, _, fn in os.walk(os.path.join(ROOT, d)):
+            for x in fn:
+                if x.endswith(".c"):
+                    with open(os.path.join(dp, x), errors="replace") as f:
+                        names |= set(re.findall(r"\b(PQ[A-Za-z]+|lo_[a-z_]+)\s*\(", f.read()))
+    with open(os.path.join(wb, "pq.def"), "w") as f:
+        f.write("LIBRARY libpq.dll\nEXPORTS\n" + "".join(n + "\n" for n in sorted(names)))
+    r = await asyncio.to_thread(subprocess.run, ["zig", "dlltool", "-d", os.path.join(wb, "pq.def"), "-l", os.path.join(wb, "lib", "libpq.a"), "-m", "i386:x86-64"],
+                                capture_output=True, text=True)
+    check(r.returncode == 0, f"win: import library for libpq {r.stderr[-300:]}")
+    exe = os.path.join(wb, "bin", "onto-engine.exe")
+    if os.path.exists(exe):
+        os.remove(exe)
+    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "win"], cwd=ROOT, capture_output=True, text=True)
+    head = open(exe, "rb").read(2) if os.path.exists(exe) else b""
+    check(r.returncode == 0 and head == b"MZ", f"win: make win cross-compiles and links onto-engine.exe {r.returncode} {(r.stderr or r.stdout)[-600:]}")
+
+
+SRV_GROUPS = ["gprefix", "localonto", "win"]
+
+
+async def run_srv(groups, db, port):
+    S = Srv(db, port)
+    try:
+        t = time.monotonic()
+        await S.start(groups)
+        print(f"srv setup {time.monotonic() - t:.1f}s, server {S.base}", flush=True)
+        fns = {"gprefix": g_gprefix, "win": g_win}
+        for g in [g for g in ("win", "gprefix") if g in groups]:
+            t = time.monotonic()
+            try:
+                await fns[g](S)
+            except Exception as e:
+                import traceback
+                check(False, f"group {g} raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+        if "localonto" in groups:
+            t = time.monotonic()
+            try:
+                await g_localonto(S)
+            except Exception as e:
+                import traceback
+                check(False, f"group localonto raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group localonto {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await S.close()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(GROUPS + BULK_GROUPS + VEC_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + BULK_GROUPS + VEC_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -3174,6 +3683,18 @@ async def main():
             await run_vec(vgroups, a.db, a.port + 300)
         except Exception as e:
             check(False, f"vec raised {type(e).__name__}: {str(e)[:400]}")
+    qgroups = [g for g in groups if g in QUERY_GROUPS]
+    if qgroups:
+        try:
+            await run_query(qgroups, a.db, a.port + 400)
+        except Exception as e:
+            check(False, f"query raised {type(e).__name__}: {str(e)[:400]}")
+    sgroups = [g for g in groups if g in SRV_GROUPS]
+    if sgroups:
+        try:
+            await run_srv(sgroups, a.db, a.port + 500)
+        except Exception as e:
+            check(False, f"srv raised {type(e).__name__}: {str(e)[:400]}")
     if tgroups:
         try:
             seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded

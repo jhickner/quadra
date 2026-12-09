@@ -172,3 +172,7 @@ def local_name(iri):
 
 
 STANDARD_PREFIXES = tuple(STANDARD.values())
+
+
+def furl(path):
+    return "file://" + str(path).replace("\\", "/")

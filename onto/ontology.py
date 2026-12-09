@@ -174,19 +174,40 @@ def read_manifest(repos, repo, commit, sub):
     return m
 
 
+def parse_file(g, data, f, where):
+    try:
+        g.parse(data=data.decode() if isinstance(data, bytes) else data, format="nt" if f.endswith(".nt") else "turtle")
+    except Exception as e:
+        raise OntologyError(f"{where}: {f}: {e}")
+
+
 def resolve(cfg_ontology, base, cache, ref=None):
     repos = Repos(cache)
     parts, pinned = [], {}
+
+    def claim(name, commit, ref_, via):
+        if name in pinned:
+            if pinned[name] != commit:
+                raise OntologyError(f"{via} pins {name}@{ref_}, another ontology pins {name} at {pinned[name][:12]}")
+            return False
+        pinned[name] = commit
+        return True
+
+    def imports(m, repo, sub, via):
+        for imp in m.get("imports") or []:
+            if imp.get("local"):
+                if is_url(repo):
+                    raise OntologyError(f"{via} imports local {imp['local']}, which needs a local ontology repo")
+                visit_local(local_path(os.path.join(repo, sub or ""), imp["local"]), imp, bool(imp.get("upper", True)), via)
+            else:
+                visit(join_repo(repo, imp["repo"]), str(imp.get("tag") or imp.get("ref")), imp.get("path"), bool(imp.get("upper", True)), via)
 
     def visit(repo, ref_, sub, upper, via):
         commit = repos.commit(repo, ref_)
         m = read_manifest(repos, repo, commit, sub)
         name = m.get("name") or os.path.basename(repo.rstrip("/")).removesuffix(".git")
-        if name in pinned:
-            if pinned[name] != commit:
-                raise OntologyError(f"{via} pins {name}@{ref_}, another ontology pins {name} at {pinned[name][:12]}")
+        if not claim(name, commit, ref_, via):
             return
-        pinned[name] = commit
         g = rdflib.Graph()
         files = m.get("files") or []
         if not files:
@@ -194,21 +215,72 @@ def resolve(cfg_ontology, base, cache, ref=None):
         for f in files:
             fp = (sub.strip("/") + "/" if sub else "") + f
             try:
-                g.parse(data=repos.show(repo, commit, fp).decode(), format="turtle" if not f.endswith(".nt") else "nt")
+                data = repos.show(repo, commit, fp)
             except OntologyError:
                 raise OntologyError(f"{name}@{ref_}: {fp} not found")
-            except Exception as e:
-                raise OntologyError(f"{name}@{ref_}: {fp}: {e}")
+            parse_file(g, data, fp, f"{name}@{ref_}")
         parts.append({"name": name, "label": m.get("label", name), "namespace": m.get("namespace", ""), "prefix": m.get("prefix", name),
                       "repo": repo, "ref": ref_, "commit": commit, "files": files, "upper": upper, "graph": g})
-        for imp in m.get("imports") or []:
-            visit(join_repo(repo, imp["repo"]), str(imp.get("tag") or imp.get("ref")), imp.get("path"), bool(imp.get("upper", True)), name)
+        imports(m, repo, sub, name)
 
-    root = expand(cfg_ontology["repo"])
-    if not is_url(root) and not os.path.isabs(root):
-        root = os.path.normpath(os.path.join(base, root))
-    visit(root, str(ref or cfg_ontology.get("tag") or cfg_ontology.get("ref")), cfg_ontology.get("path"), False, "config")
+    def visit_local(path, spec, upper, via):
+        if os.path.isdir(path):
+            mp = os.path.join(path, MANIFEST)
+            if not os.path.exists(mp):
+                raise OntologyError(f"{path} has no {MANIFEST}")
+            with open(mp, "rb") as fh:
+                raw = fh.read()
+            m = yaml.safe_load(raw) or {}
+            files = m.get("files") or []
+            if not files:
+                raise OntologyError(f"{path}: {MANIFEST} lists no files")
+            root, name = path, m.get("name") or os.path.basename(os.path.normpath(path))
+        elif os.path.isfile(path):
+            raw, files, root = b"", [os.path.basename(path)], os.path.dirname(path)
+            name = os.path.splitext(os.path.basename(path))[0]
+            m = {}
+        else:
+            raise OntologyError(f"local ontology {path} not found")
+        m = {**m, **{k: spec[k] for k in ("name", "label", "namespace", "prefix") if spec.get(k)}}
+        name = m.get("name") or name
+        h = hashlib.sha256(raw)
+        g = rdflib.Graph()
+        for f in files:
+            fp = os.path.join(root, f)
+            try:
+                with open(fp, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                raise OntologyError(f"{name}: {fp} not found")
+            h.update(f.encode() + b"\0" + data)
+            parse_file(g, data, f, name)
+        commit = "sha256:" + h.hexdigest()
+        if not claim(name, commit, "local", via):
+            return
+        parts.append({"name": name, "label": m.get("label", name), "namespace": m.get("namespace", ""), "prefix": m.get("prefix", name),
+                      "repo": path, "ref": "local", "commit": commit, "files": files, "upper": upper, "graph": g})
+        imports(m, path if os.path.isdir(path) else root, None, name)
+
+    if cfg_ontology.get("local"):
+        visit_local(local_path(base, cfg_ontology["local"]), cfg_ontology, False, "config")
+    else:
+        root = expand(cfg_ontology["repo"])
+        if not is_url(root) and not os.path.isabs(root):
+            root = os.path.normpath(os.path.join(base, root))
+        visit(root, str(ref or cfg_ontology.get("tag") or cfg_ontology.get("ref")), cfg_ontology.get("path"), False, "config")
+    for imp in cfg_ontology.get("imports") or []:
+        if imp.get("local"):
+            visit_local(local_path(base, imp["local"]), imp, bool(imp.get("upper", True)), "config")
+        else:
+            r = expand(imp["repo"])
+            r = r if is_url(r) or os.path.isabs(r) else os.path.normpath(os.path.join(base, r))
+            visit(r, str(imp.get("tag") or imp.get("ref")), imp.get("path"), bool(imp.get("upper", True)), "config")
     return Pinned(parts)
+
+
+def local_path(base, p):
+    p = os.path.expanduser(expand(p))
+    return p if os.path.isabs(p) else os.path.normpath(os.path.join(os.path.abspath(base), p))
 
 
 SCHEMA_SQL = """
@@ -288,7 +360,7 @@ class Ontologies:
             return
         if not sync:
             if rows:
-                self.active = self.stored(rows)
+                self.active = await self.stored(rows)
                 self.register_graphs(self.active)
                 await st.index()
             return
@@ -299,13 +371,22 @@ class Ontologies:
         await st.x("insert into ontology_check (at, target, report) values (%s, %s, %s)",
                    (self.a.clock.now(), json.dumps(self.desired.view()), json.dumps(report)))
         self.blocked = report
-        self.active = self.stored(rows)
+        self.active = await self.stored(rows)
         self.register_graphs(self.active)
         await st.index()
 
-    def stored(self, rows):
-        root = next((r for r in rows if not r["upper"]), rows[0])
-        return resolve({"repo": root["repo"], "path": self.cfg.ontology.get("path")}, self.base, self.cache, root["commit"])
+    async def stored(self, rows):
+        if all(r["ref"] != "local" for r in rows) and not self.cfg.ontology.get("imports"):
+            root = next((r for r in rows if not r["upper"]), rows[0])
+            return resolve({"repo": root["repo"], "path": self.cfg.ontology.get("path")}, self.base, self.cache, root["commit"])
+        parts = []
+        for r in sorted(rows, key=lambda r: (r["upper"], r["name"])):
+            g = rdflib.Graph()
+            qs = await self.a.sparql_rows(f"SELECT ?s ?p ?o WHERE {{ GRAPH <{r['graph']}> {{ ?s ?p ?o }} }}")
+            if qs:
+                g.parse(data="\n".join(f"{q['s']} {q['p']} {q['o']} ." for q in qs), format="nt")
+            parts.append({k: r[k] for k in ("name", "label", "namespace", "prefix", "repo", "ref", "commit", "upper")} | {"files": [], "graph": g})
+        return Pinned(parts)
 
     async def apply(self, pinned, report):
         ch = self.a.changes
@@ -316,7 +397,7 @@ class Ontologies:
         for p in pinned.parts:
             g = self.cfg.graphs[self.graph_key(p["name"])]["iri"]
             art = ch.put_artifact(p["graph"].serialize(format="nt", encoding="utf-8"))
-            parts.append(f"DROP SILENT GRAPH <{g}> ;\nLOAD <file://{ch.artifact_path(art)}> INTO GRAPH <{g}>")
+            parts.append(f"DROP SILENT GRAPH <{g}> ;\nLOAD <{terms.furl(ch.artifact_path(art))}> INTO GRAPH <{g}>")
         for n in set(old) - {p["name"] for p in pinned.parts}:
             parts.append(f"DROP SILENT GRAPH <{old[n]['graph']}>")
         sysp = {"id": "data-graph-server", "_system": True, "groups": [self.cfg.board]}
@@ -387,7 +468,7 @@ class Ontologies:
     async def view(self):
         rows = await self.a.store.q("select * from ontology_pin order by upper, name")
         last = await self.a.store.q1("select * from ontology_check order by id desc limit 1")
-        return {"enabled": self.on, "config": {"repo": (self.cfg.ontology or {}).get("repo"), "tag": (self.cfg.ontology or {}).get("tag")} if self.on else None,
+        return {"enabled": self.on, "config": {k: (self.cfg.ontology or {}).get(k) for k in ("repo", "tag", "local", "imports")} if self.on else None,
                 "pins": [{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(r).items()} for r in rows],
                 "terms": {"classes": len(self.active.classes), "properties": len(self.active.props), "defined": len(self.active.defined)} if self.active else None,
                 "blocked": self.blocked,

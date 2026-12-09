@@ -9,6 +9,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include "serd/serd.h"
 
@@ -26,8 +30,10 @@ static const char *usage =
     "\n"
     "  init    schema= [reset=1] [closures=IRI ...]   install the runtime, create the dataset schema\n"
     "  whoami  schema=                                 the database user and whether the session is read-only\n"
-    "  query   schema= [as_of=N] [acl=IRI ...] [limit=N] [timeout_ms=N] [max_cost=X] [max_patterns=N] [base=IRI] [sql=1] [plan=1] [fns=IRI=SQLFN ...]\n"
+    "  query   schema= [as_of=N] [acl=IRI ...] [vis=1 [markings=M ...] [graph_prefixes=PREFIX ...] [asof=TIME] [hide=KEY ...]] [limit=N] [timeout_ms=N] [max_cost=X] [max_patterns=N] [base=IRI] [sql=1] [plan=1] [fns=IRI=SQLFN ...]\n"
     "          [knn=IRI knn_sql=TEMPLATE] [settings=K]\n"
+    "          vis=1: graph_meta rows with a readable marking, valid at asof and without a hidden key, graphs under graph_prefixes\n"
+    "          without a graph_meta row, plus the default graph\n"
     "          part 0: SPARQL query; plan=1 answers the decoding SQL, vars and cost without running it;\n"
     "          settings=K: parts 1..2K are name and value pairs set with set_config for the query's transaction;\n"
     "          knn: triple patterns ?x <IRI> (\"text\"|<node> k \"exact\" \"model=ID\") run TEMPLATE as a subquery with column s,\n"
@@ -35,7 +41,7 @@ static const char *usage =
     "  update  schema= mode=stage|apply [expect=HASH] [action=A] [params=P] [allow_load=PREFIX ...] [base=IRI] [sqlcheck=1] [fns=IRI=SQLFN ...]\n"
     "          part 0: SPARQL Update; parts 1..: SPARQL queries run after the update in the same transaction;\n"
     "          sqlcheck=1 runs the last part as SQL instead\n"
-    "  load    schema= [files=N] [graph=IRI] [graphs=IRI ...] [syntax=ttl|nt|nq|trig] [base=IRI] [replace=1] [action=A] [params=P] [check=1] [post=K]\n"
+    "  load    schema= [files=N] [graph=IRI] [graphs=IRI ...] [graph_prefixes=PREFIX ...] [syntax=ttl|nt|nq|trig] [base=IRI] [replace=1] [action=A] [params=P] [check=1] [post=K]\n"
     "          parts 0..N-1: RDF file paths, streamed through COPY into staging and inserted set-based as one version;\n"
     "          check=1: next part is SQL over ld_focus(id) whose rows reject the load; post=K: next part is SQL run before\n"
     "          commit with $1 version, $2 adds, $3 retires, $4 hash, $5 statements and K more parts as $6..\n";
@@ -117,6 +123,7 @@ typedef struct {
   spg *g;
   const char **allow;
   int nallow, allow_on;
+  const char *allow_sql;
   char err[1024];
   void *pool[256];
   int npool;
@@ -134,6 +141,7 @@ static void ctx_reset(ctx *c) {
   c->err[0] = 0;
   c->allow = 0;
   c->nallow = c->allow_on = 0;
+  c->allow_sql = 0;
   spg_reset(c->g);
 }
 
@@ -309,6 +317,51 @@ static int set_acl(ctx *c, req *r) {
   return each_word(a, add_acl, c, 0);
 }
 
+static int vis_word(ctx *c, const char *w, void *x) {
+  (void)c;
+  bput(x, ", ");
+  bsqlstr(x, w);
+  return 1;
+}
+
+static int vis_prefix(ctx *c, const char *w, void *x) {
+  (void)c;
+  bput(x, " or starts_with(t.lex, ");
+  bsqlstr(x, w);
+  bput(x, ")");
+  return 1;
+}
+
+static int set_vis(ctx *c, req *r) {
+  if (!arg(r, "vis")) return 1;
+  buf b = {0};
+  bput(&b, "select 0::bigint as id union all select m.gid from graph_meta m where m.marking in (''");
+  each_word(arg(r, "markings"), vis_word, c, &b);
+  bput(&b, ")");
+  const char *t = arg(r, "asof");
+  if (t && *t) {
+    bput(&b, " and (m.valid_from is null or m.valid_from <= ");
+    bsqlstr(&b, t);
+    bput(&b, "::timestamptz) and (m.valid_to is null or m.valid_to > ");
+    bsqlstr(&b, t);
+    bput(&b, "::timestamptz)");
+  }
+  const char *h = arg(r, "hide");
+  if (h && *h) {
+    bput(&b, " and not (m.keys && array[''");
+    each_word(h, vis_word, c, &b);
+    bput(&b, "]::text[])");
+  }
+  const char *pre = arg(r, "graph_prefixes");
+  if (pre && *pre) {
+    bput(&b, " union all select gr.id from graph gr join term t on t.id = gr.id where t.kind = 1 and (false");
+    each_word(pre, vis_prefix, c, &b);
+    bput(&b, ") and not exists (select 1 from graph_meta m where m.gid = gr.id)");
+  }
+  c->allow_sql = pbuf(c, &b);
+  return 1;
+}
+
 static void opts_for(ctx *c, req *r, spg_opts *o) {
   spg_opts_init(o);
   const char *as_of = arg(r, "as_of");
@@ -320,6 +373,7 @@ static void opts_for(ctx *c, req *r, spg_opts *o) {
     o->allow = c->allow;
     o->nallow = c->nallow;
   }
+  o->allow_sql = c->allow_sql;
 }
 
 static int count_pat(const sp_node *n, const sp_node *parent, int depth, void *x) {
@@ -467,7 +521,7 @@ static int cmd_query(ctx *c, req *r, buf *out) {
   memset(&pe, 0, sizeof pe);
   int rc = sp_parse(r->nparts ? r->part[0] : "", r->nparts ? (int)r->partn[0] : 0, &so, &q, &pe);
   if (rc != SP_OK) return parse_err(out, &pe, rc);
-  int ok = set_acl(c, r) ? run_select(c, r, q->query, 0, out) : 0;
+  int ok = set_acl(c, r) && set_vis(c, r) ? run_select(c, r, q->query, 0, out) : 0;
   sp_request_free(q);
   if (ok == 2) return 1;
   return ok ? 0 : fail(c, out);
@@ -1014,6 +1068,15 @@ static int add_graph_iri(ctx *c, const char *iri, void *x) {
   return 1;
 }
 
+static int add_graph_prefix(ctx *c, const char *pre, void *x) {
+  buf *b = x;
+  bput(b, " or starts_with(t.lex, ");
+  bsqlstr(b, pre);
+  bput(b, ")");
+  (void)c;
+  return 1;
+}
+
 static const char *bl_terms_sql =
     "insert into term (id, kind, lex, dt, lang, h) select nextval('term_seq'), 1, x.dt, null, '', x.dh from "
     "(select distinct dt, sp_hash(1, dt, '', '') dh from ld_t where k = 3) x "
@@ -1080,12 +1143,17 @@ static int cmd_load(ctx *c, req *r, buf *out) {
                       "left join term tg on tg.h = q.h1 where q.t = 2", G)) ||
       !dbx(c, "analyze ld_q"))
     goto bad;
-  if (allowed) {
-    buf a = {0};
+  const char *prefixes = arg(r, "graph_prefixes");
+  if (allowed || prefixes) {
+    buf a = {0}, pf = {0};
     each_word(allowed, add_graph_iri, c, &a);
+    bput(&pf, "false");
+    each_word(prefixes, add_graph_prefix, c, &pf);
     res = dbq(c, pfmt(c, "select coalesce(string_agg(case when x.g = 0 then 'the default graph' else sp_ntid(x.g) end, ', '), '') "
-                         "from (select distinct g from ld_q) x where x.g not in (select id from term where h in (%s))", a.n ? a.p : "null"));
+                         "from (select distinct g from ld_q) x where x.g not in (select id from term where h in (%s)) "
+                         "and not exists (select 1 from term t where t.id = x.g and t.kind = 1 and (%s))", a.n ? a.p : "null", pf.p));
     bfree(&a);
+    bfree(&pf);
     if (!res) goto bad;
     if (*PQgetvalue(res, 0, 0)) {
       cerr(c, "load writes outside its target graphs: %s", PQgetvalue(res, 0, 0));
@@ -1190,9 +1258,28 @@ bad:
   return ok ? 0 : fail(c, out);
 }
 
+static long long read_line(char **line, size_t *cap, FILE *f) {
+  size_t n = 0;
+  int ch;
+  while ((ch = getc(f)) != EOF) {
+    if (n + 2 > *cap) {
+      size_t m = *cap ? *cap * 2 : 4096;
+      char *p = realloc(*line, m);
+      if (!p) abort();
+      *line = p;
+      *cap = m;
+    }
+    (*line)[n++] = (char)ch;
+    if (ch == '\n') break;
+  }
+  if (!n) return -1;
+  (*line)[n] = 0;
+  return (long long)n;
+}
+
 static int read_req(req *r, char **line, size_t *cap) {
   memset(r, 0, sizeof *r);
-  ssize_t n = getline(line, cap, stdin);
+  long long n = read_line(line, cap, stdin);
   if (n <= 0) return 0;
   while (n && ((*line)[n - 1] == '\n' || (*line)[n - 1] == '\r')) (*line)[--n] = 0;
   char *p = *line;
@@ -1253,6 +1340,10 @@ int main(int argc, char **argv) {
     return 1;
   }
   PQclear(PQexec(conn, "set client_min_messages = warning"));
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
   char *line = 0;
   size_t cap = 0;
   req r;

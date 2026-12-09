@@ -1,6 +1,7 @@
 import re
 import asyncio
 import base64
+import contextvars
 import csv
 import datetime as dt
 import hashlib
@@ -30,7 +31,7 @@ from . import terms
 from .changes import Changes, Rejected, data_update, ref
 from . import rules as rules_mod
 from . import engine as enginemod
-from .engine import Engine, EngineError
+from .engine import engines_size, writers_size, Engine, EngineError
 from . import vectors as vectors_mod
 from .vectors import FN as vectors_fn, Vectors
 
@@ -63,12 +64,13 @@ class App:
         self.pin_sync = pin_sync
         self.register = register
         self.tasks = []
-        self.engine = Engine(engine_path, db, size=int(os.environ.get("ONTO_WRITE_ENGINES", "2")))
+        self.engine = Engine(engine_path, db, size=writers_size())
         self.engine_path = engine_path
         self.reader = None
         self.rpool = None
         self.reader_role = None
         self.read_db = None
+        self.graphs_v = 0
         self.clock = clock or Clock()
         self.pool = None
         self.cond = asyncio.Condition()
@@ -113,6 +115,7 @@ class App:
         self.ontologies = Ontologies(self)
         self.catalog = Catalog(self.cfg, self)
         await self.ontologies.start(self.force_pin, self.pin_sync)
+        self.graphs_v = await self.store.head()
         if self.catalog.on and self.register:
             self.tasks.append(asyncio.ensure_future(self.catalog.register_loop()))
 
@@ -138,7 +141,7 @@ class App:
         self.store.reader_role = role
         self.read_db = url or self.db
         opts = (f"-c role={role} " if role else "") + ro
-        self.reader = Engine(self.engine_path, self.read_db, size=int(os.environ.get("ONTO_ENGINES", "3")), args=["--read-only"], options=opts, tag="ro-")
+        self.reader = Engine(self.engine_path, self.read_db, size=engines_size(), args=["--read-only"], options=opts, tag="ro-")
         await self.reader.start()
         lib, schema = self.lib, self.schema
 
@@ -211,6 +214,17 @@ class App:
                            (name, v, json.dumps(data, default=str), self.clock.now()))
         return v
 
+    async def sync_graphs(self):
+        if not self.cfg.graph_prefixes:
+            return
+        h = await self.store.head()
+        if h == self.graphs_v:
+            return
+        for r in await self.store.q("select distinct unnest(graphs) as k from vmeta where version > %s", (self.graphs_v or 0,)):
+            if r["k"] not in self.cfg.graphs and self.cfg.dynamic_key(r["k"]):
+                self.cfg.add_graph(r["k"])
+        self.graphs_v = h
+
     async def settings(self, text):
         try:
             pairs = await self.vectors.settings(text)
@@ -222,6 +236,15 @@ class App:
         sp, n = await self.settings(text)
         r = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, settings=n)
         return [{v: row[i] for i, v in enumerate(r["vars"]) if row[i] is not None} for row in r["rows"]]
+
+    def vis_args(self, person):
+        asof, hide = VIS.get()
+        if isinstance(asof, Exception):
+            raise asof
+        rm = self.cfg.readable_markings(person)
+        ms = sorted(m for m in rm if m)
+        pre = [p for p, m in self.store.prefix_markings() if m in rm]
+        return {"vis": "1", "markings": " ".join(ms), "graph_prefixes": " ".join(pre), "asof": asof, "hide": " ".join(hide)}
 
     async def query(self, text, person, version=None, limit=None, run=None):
         lim = self.cfg.limits_for(person)
@@ -236,13 +259,15 @@ class App:
             version_cache = False
         else:
             version_cache = True
-        acl = " ".join(["default"] + self.store.readable_graphs(person))
-        key = hashlib.sha256(f"{text}\0{version}\0{acl}\0{limit}".encode()).hexdigest()
+        await self.sync_graphs()
+        vis = self.vis_args(person)
+        key = hashlib.sha256(f"{text}\0{version}\0{json.dumps(vis, sort_keys=True)}\0{limit}".encode()).hexdigest()
         if version is not None and version_cache and key in self.cache:
             return self.cache[key]
+        await self.store.sync_graph_meta()
         sp, n = await self.settings(text)
         t0 = time.perf_counter()
-        r = await self.reader.call("query", [text] + sp, run=run, schema=self.schema, union_default="1", acl=acl, as_of=version, settings=n,
+        r = await self.reader.call("query", [text] + sp, run=run, schema=self.schema, union_default="1", as_of=version, settings=n, **vis,
                                    limit=limit or lim["page_rows"], timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"],
                                    max_cost=lim.get("max_cost") or None, base=self.cfg.instance.get("base_iri", ""))
         r["ms"] = round((time.perf_counter() - t0) * 1000)
@@ -265,9 +290,11 @@ class App:
     async def stream(self, text, person, version=None, batch=2000):
         lim = self.cfg.limits_for(person)
         text, _ = await self.rewrite(text, lim)
-        acl = " ".join(["default"] + self.store.readable_graphs(person))
+        await self.sync_graphs()
+        vis = self.vis_args(person)
+        await self.store.sync_graph_meta()
         sp, n = await self.settings(text)
-        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", acl=acl, as_of=version, plan="1", settings=n,
+        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, plan="1", settings=n, **vis,
                                       timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], max_cost=lim.get("max_cost") or None,
                                       base=self.cfg.instance.get("base_iri", ""))
 
@@ -303,9 +330,11 @@ class App:
     async def explain(self, text, person, version=None, analyze=False):
         lim = self.cfg.limits_for(person)
         text, _ = await self.rewrite(text, lim)
-        acl = " ".join(["default"] + self.store.readable_graphs(person))
+        await self.sync_graphs()
+        vis = self.vis_args(person)
+        await self.store.sync_graph_meta()
         sp, n = await self.settings(text)
-        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", acl=acl, as_of=version, plan="1", settings=n,
+        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, plan="1", settings=n, **vis,
                                       timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], base=self.cfg.instance.get("base_iri", ""))
         async with self.rpool.connection() as c:
             async with c.transaction():
@@ -316,6 +345,34 @@ class App:
                 lines = [r["QUERY PLAN"] for r in await cur.fetchall()]
                 who = await (await c.execute("select current_user as user, current_setting('transaction_read_only') = 'on' as read_only")).fetchone()
         return {"sql": plan["sql"], "plan": lines, "cost": plan.get("cost"), "user": who["user"], "read_only": who["read_only"]}
+
+
+VIS = contextvars.ContextVar("vis", default=(None, ()))
+VIS_KEY = re.compile(r"[^\s,]+")
+
+
+def vis_time(v):
+    v = (v or "").strip()
+    if not v:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        raise Rejected(f"asof must be an ISO 8601 date or time, not {v[:60]}")
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return t.isoformat()
+
+
+def vis_keys(v):
+    return tuple(VIS_KEY.findall(v or ""))
+
+
+def request_vis(headers, params=None):
+    params = params or {}
+    asof = vis_time(headers.get("x-quadra-asof")) or vis_time(params.get("asof"))
+    hide = tuple(sorted(set(vis_keys(headers.get("x-quadra-hide")) + vis_keys(params.get("hide")))))
+    return asof, hide
 
 
 def j(data, status=200, headers=None):
@@ -338,6 +395,10 @@ def make(app: App):
         p = cfg.tokens.get(tok) if tok else None
         if not p:
             return None
+        try:
+            VIS.set(request_vis(req.headers, req.query_params if req.url.path == "/sparql" else None))
+        except Rejected as e:
+            VIS.set((e, ()))
         p = dict(p)
         if cfg.kind_of(p) == "agent":
             p["_model"] = req.headers.get("x-onto-model")
@@ -1204,6 +1265,42 @@ def make(app: App):
             raise Rejected("board only", 403)
         return j(await app.whoami())
 
+    def validity_graph(x):
+        g = cfg.graphs.get(x) or cfg.graph_by_iri.get(x)
+        k = None if g else (x if cfg.prefix_graph(x) and cfg.dynamic_key(x) else cfg.dynamic_key_for_iri(x))
+        if not g and k and cfg.prefix_graph(k):
+            g = {"key": k, "iri": cfg.graph_iri(k), "marking": (cfg.modules.get(k.partition("/")[0]) or {}).get("marking", "")}
+        if not g:
+            raise Rejected(f"unknown graph {str(x)[:200]}", 404)
+        return g
+
+    async def graph_validity(req, p):
+        if req.method == "GET":
+            gs = req.query_params.getlist("graph")
+            if not gs:
+                return err("graph required")
+            return j({"items": await app.store.graph_validity([validity_graph(x) for x in gs[:1000]])})
+        if not (cfg.board in p.get("groups", []) or cfg.kind_of(p) == "service"):
+            raise Rejected("graph validity needs the ontology board", 403)
+        b = await body(req)
+        items = []
+        for x in b.get("graphs") or []:
+            if not isinstance(x, dict) or not x.get("graph"):
+                raise Rejected("each entry needs graph")
+            keys = x.get("keys") or []
+            if not isinstance(keys, list) or any(not isinstance(k, str) or not VIS_KEY.fullmatch(k) for k in keys):
+                raise Rejected("keys must be a list of strings without spaces or commas")
+            f, t = vis_time(x.get("valid_from")), vis_time(x.get("valid_to"))
+            if f and t and dt.datetime.fromisoformat(f) >= dt.datetime.fromisoformat(t):
+                raise Rejected(f"valid_from must be before valid_to for {x['graph']}")
+            g = validity_graph(x["graph"])
+            items.append({"iri": g["iri"], "key": g["key"], "marking": g.get("marking") or "", "valid_from": f, "valid_to": t, "keys": sorted(set(keys))})
+        if not items:
+            return err("graphs required")
+        n = await app.store.set_graph_validity(items)
+        app.cache.clear()
+        return j({"updated": n})
+
     async def artifact_get(req, p):
         path = app.changes.artifact_path(req.path_params["sha"])
         name = os.path.basename(req.query_params.get("name", "")).replace('"', "")
@@ -1363,7 +1460,7 @@ def make(app: App):
         size = min(100, int(req.query_params.get("size", "25")))
         graphs = [{"key": k, "iri": g["iri"], "steward": g["steward"], "steward_label": cfg.group_label(g["steward"] or ""), "marking": g["marking"],
                    "read_only": g["read_only"], "derived": bool(g.get("derived")),
-                   "rules": [rules_mod.rref(r["id"]) for r in rows if rules_mod.pattern_match(r["pattern"], k)]} for k, g in sorted(cfg.graphs.items())]
+                   "rules": [rules_mod.rref(r["id"]) for r in rows if rules_mod.pattern_match(r["pattern"], k)]} for k, g in sorted(cfg.listed_graphs().items())]
         return j({"counts": counts, "total": len(items), "page": page, "size": size, "items": items[(page - 1) * size: page * size],
                   "graphs": graphs, "pending_new": new_pending, "groups": [{"id": k, "label": cfg.group_label(k)} for k in cfg.groups],
                   "agents": [{"id": k, "label": f"{k} (role)"} for k, rc in cfg.roles.items() if rc.get("kind") == "agent"]
@@ -1404,17 +1501,23 @@ def make(app: App):
         return j(r)
 
     async def graphs_ep(req, p):
+        await app.sync_graphs()
         ms = cfg.readable_markings(p)
-        gs = [g for g in cfg.graphs.values() if g["marking"] in ms]
+        gs = [g for g in cfg.listed_graphs().values() if g["marking"] in ms]
         ids = {}
         for g in gs:
-            t = await app.store.tid(g["iri"])
+            t = None if g.get("prefix") else await app.store.tid(g["iri"])
             if t is not None:
                 ids[t] = g["key"]
-        n = {}
+        n, ng = {}, {}
         if ids:
             for r in await app.store.q("select g, count(*) as n from quad_head where g = any(%s) group by g", (list(ids),)):
                 n[ids[r["g"]]] = r["n"]
+        for g in gs:
+            if g.get("prefix"):
+                ng[g["key"]] = (await app.store.q1("select count(*) as n from data_graph where kind = %s", (g["module"],)))["n"]
+                n[g["key"]] = (await app.store.q1("select count(*) as n from quad_head q join term t on t.id = q.g where t.kind = 1 and starts_with(t.lex, %s)",
+                                                  (g["prefix"],)))["n"]
         kind = req.query_params.get("kind")
         out = []
         for g in sorted(gs, key=lambda g: g["key"]):
@@ -1422,8 +1525,9 @@ def make(app: App):
             if kind and k != kind:
                 continue
             out.append({"key": g["key"], "iri": g["iri"], "kind": k, "kind_label": "Ontology" if g.get("ontology") else cfg.kind_label(k),
-                        "label": g.get("label") or (cfg.kind_label(k) + (" " + g["key"].split("/", 1)[1] if "/" in g["key"] and k != g["key"] else "")),
-                        "read_only": bool(g.get("read_only") or g.get("ontology")), "triples": n.get(g["key"], 0)})
+                        "label": g.get("label") or (cfg.kind_label(k) + (" " + g["key"].split("/", 1)[1] if "/" in g["key"] and k != g["key"] and not g.get("prefix") else "")),
+                        "read_only": bool(g.get("read_only") or g.get("ontology")), "triples": n.get(g["key"], 0)}
+                       | ({"prefix": g["prefix"], "graphs": ng[g["key"]]} if g.get("prefix") else {}))
         return j({"items": out, "kinds": [{"kind": k, "label": cfg.kind_label(k), "multiple": cfg.is_multi(k)} for k in cfg.kinds]})
 
     async def catalog_ep(req, p):
@@ -1720,6 +1824,8 @@ def make(app: App):
         Route("/api/ontology", A(ontology_ep)),
         Route("/api/ontology/check", A(ontology_check, "ontology.check"), methods=["POST"]),
         Route("/api/graphs", A(graphs_ep)),
+        Route("/api/graphs/validity", A(graph_validity)),
+        Route("/api/graphs/validity", A(graph_validity, "graph.validity"), methods=["POST"]),
         Route("/api/catalog", A(catalog_ep)),
         Route("/api/comments", A(comments), methods=["GET", "POST"]),
         Route("/api/watch", A(watch), methods=["POST"]),

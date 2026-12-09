@@ -9,6 +9,10 @@ PG_LIB := $(shell pg_config --libdir)
 PG_SHARE := $(shell pg_config --sharedir)
 PGVECTOR_REV ?= v0.8.1
 EMBED ?= $(if $(QEMBED),1,0)
+EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
+WIN_CC ?= zig cc -target x86_64-windows-gnu
+WIN_AR ?= zig ar
+WIN_PQ ?= $(B)/win/lib
 
 ifeq ($(SAN),1)
 B := $(abspath build-san)
@@ -32,13 +36,17 @@ QOBJ := $(QSRC:quadra/%.c=$(B)/obj/quadra/%.o)
 WEB := $(wildcard web/*)
 EMBED_LIBS := $(if $(filter 1,$(EMBED)),$(shell $(MAKE) -s -C $(QEMBED)/embed ldflags 2>/dev/null))
 
-.PHONY: all quadra engine pgvector vendor vendor-shacl fuzz clean FORCE
+WB := $(B)/win
 
-all: quadra engine pgvector
+.PHONY: all quadra engine pgvector vendor vendor-shacl fuzz clean win FORCE
+
+all: quadra engine $(if $(EXE),,pgvector)
 
 quadra: $(B)/bin/quadra
 
-engine: $(B)/bin/onto-engine
+engine: $(B)/bin/onto-engine$(EXE)
+
+win: $(WB)/bin/onto-engine.exe
 
 pgvector: $(PG_SHARE)/extension/vector.control
 
@@ -86,9 +94,15 @@ $(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
 
-$(B)/bin/onto-engine: engine/onto-engine.c $(SB)/lib/libsparql_pg.a
+$(B)/bin/onto-engine$(EXE): engine/onto-engine.c $(SB)/lib/libsparql_pg.a
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -g -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm
+
+$(WB)/bin/onto-engine.exe: engine/onto-engine.c FORCE
+	@mkdir -p $(WB)/tools $(dir $@)
+	@printf '#!/bin/sh\nexec $(WIN_AR) "$$@"\n' > $(WB)/tools/ar && chmod +x $(WB)/tools/ar
+	PATH="$(WB)/tools:$$PATH" $(MAKE) -C $(SRC) B=$(WB)/sparql-c CC="$(WIN_CC)" $(WB)/sparql-c/lib/libsparql_pg.a
+	$(WIN_CC) -O2 -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(WB)/sparql-c/lib/libsparql_pg.a -L$(WIN_PQ) -lpq
 
 clean:
 	rm -rf build build-san
