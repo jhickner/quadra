@@ -138,7 +138,7 @@ const char *quadra_vis_sql(quadra_ctx *x, const qj *person) {
   if (x->vis_bad) quadra_raise(x, x->vis_err.status ? x->vis_err.status : 400, "%s", x->vis_err.msg);
   qj *rm = quadra_cfg_readable_markings(CFG, A_, person), *m;
   quadra_buf b = {0};
-  quadra_buf_put(&b, "select 0::bigint as id union all select m.gid from graph_meta m where m.marking in (''");
+  quadra_buf_put(&b, "select gr.id from graph gr where gr.id = 0 or exists (select 1 from graph_meta m where m.gid = gr.id and m.marking in (''");
   qj *ms = qj_arr(A_);
   QJ_EACH(i, m, rm) if (*qj_s(m)) qj_push(ms, m);
   qj_sort(ms, qj_cmp_str);
@@ -162,6 +162,7 @@ const char *quadra_vis_sql(quadra_ctx *x, const qj *person) {
     }
     quadra_buf_put(&b, "]::text[])");
   }
+  quadra_buf_put(&b, ")");
   qj *gp;
   int npre = 0;
   quadra_buf pb = {0};
@@ -174,8 +175,8 @@ const char *quadra_vis_sql(quadra_ctx *x, const qj *person) {
     npre++;
   }
   if (npre)
-    quadra_buf_printf(&b, " union all select gr.id from graph gr join term t on t.id = gr.id where t.kind = 1 and (false%s) and not exists "
-                          "(select 1 from graph_meta m where m.gid = gr.id)", pb.p);
+    quadra_buf_printf(&b, " or (not exists (select 1 from graph_meta m where m.gid = gr.id) and exists (select 1 from term t where t.id = gr.id and t.kind = 1 and (false%s)))",
+                      pb.p);
   quadra_buf_free(&pb);
   return quadra_buf_take(&b, A_);
 }
@@ -485,7 +486,11 @@ static void turtle_full(quadra_ctx *x, quadra_buf *out, const qj *triples) {
           else if (dt && !strcmp(dt, Q_XSD "boolean") && (!strcmp(val, "true") || !strcmp(val, "false"))) sh = val;
           else if (dt) {
             const char *q = quadra_cfg_qname(CFG, A_, dt);
-            if (q) sh = quadra_printf(A_, "\"%s\"^^%s", quadra_nt_esc(A_, val), q);
+            if (q && qn_ok(q)) {
+              sh = quadra_printf(A_, "\"%s\"^^%s", quadra_nt_esc(A_, val), q);
+              const char *pfx = quadra_strndup(A_, q, (size_t)(strchr(q, ':') - q));
+              if (!qj_has_str(used, pfx)) qj_push(used, qj_str(A_, pfx));
+            }
           }
         }
         qj_push(shs, qj_str(A_, sh));

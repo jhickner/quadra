@@ -35,19 +35,20 @@ class GraphView:
         await self.st.sync_graph_meta()
         v = self.app.vis_args(person)
         a = {"ms": [""] + [m for m in v["markings"].split() if m]}
-        sql = "select 0::bigint as id union all select m.gid from graph_meta m where m.marking = any(%(ms)s)"
+        sql = "select gr.id from graph gr where gr.id = 0 or exists (select 1 from graph_meta m where m.gid = gr.id and m.marking = any(%(ms)s)"
         if v.get("asof"):
             a["asof"] = v["asof"]
             sql += " and (m.valid_from is null or m.valid_from <= %(asof)s::timestamptz) and (m.valid_to is null or m.valid_to > %(asof)s::timestamptz)"
         if v.get("hide"):
             a["hide"] = [""] + v["hide"].split()
             sql += " and not (m.keys && %(hide)s::text[])"
+        sql += ")"
         pre = v.get("graph_prefixes", "").split()
         if pre:
             for i, x in enumerate(pre):
                 a[f"p{i}"] = x
-            sql += (" union all select gr.id from graph gr join term t on t.id = gr.id where t.kind = 1 and (false"
-                    + "".join(f" or starts_with(t.lex, %(p{i})s)" for i in range(len(pre))) + ") and not exists (select 1 from graph_meta m where m.gid = gr.id)")
+            sql += (" or (not exists (select 1 from graph_meta m where m.gid = gr.id) and exists (select 1 from term t where t.id = gr.id and t.kind = 1 and (false"
+                    + "".join(f" or starts_with(t.lex, %(p{i})s)" for i in range(len(pre))) + ")))")
         return [r["id"] for r in await self.st.q(sql, a)]
 
     async def ids(self, iris):

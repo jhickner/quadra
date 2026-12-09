@@ -48,7 +48,7 @@ static const char *USAGE =
     "  user add ID [--name N] [--title T] [--kind human|service|agent] [--admin] [--role R]... [--group G]... [--password-stdin]\n"
     "  user passwd ID [--password-stdin] | token ID --name N [--role R]... [--days N] | list\n"
     "                                                    user accounts: add one (the first admin too), reset a password, issue an API token\n"
-    "  sql [--person ID] QUERY                           print the SQL a SPARQL query translates to, with that person's graph visibility\n"
+    "  sql [--person ID] [--asof TIME] QUERY             print the SQL a SPARQL query translates to, with that person's graph visibility at TIME\n"
     "  db start|stop [--pg-port N]                       start or stop the local Postgres cluster in var/pg\n";
 
 typedef struct {
@@ -461,6 +461,14 @@ int main(int argc, char **argv) {
       if (!p) {
         fprintf(stderr, "unknown person %s\n", opt(&a, "--person"));
         return finish(app, &x, 2);
+      }
+      if (opt(&a, "--asof")) {
+        quadra_err ve = {0};
+        x.vis_asof = quadra_vis_time(&x, opt(&a, "--asof"), &ve);
+        if (ve.msg[0]) {
+          fprintf(stderr, "%s\n", ve.msg);
+          return finish(app, &x, 2);
+        }
       }
       quadra_sync_graph_meta(&x);
       o.allow_sql = quadra_vis_sql(&x, p);
