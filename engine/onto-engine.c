@@ -32,7 +32,7 @@ static const char *usage =
     "  update  schema= mode=stage|apply [expect=HASH] [action=A] [params=P] [allow_load=PREFIX ...] [base=IRI] [sqlcheck=1] [fns=IRI=SQLFN ...]\n"
     "          part 0: SPARQL Update; parts 1..: SPARQL queries run after the update in the same transaction;\n"
     "          sqlcheck=1 runs the last part as SQL instead\n"
-    "  load    schema= [files=N] [graph=IRI] [graphs=IRI ...] [syntax=ttl|nt|nq|trig] [base=IRI] [replace=1] [action=A] [params=P] [check=1] [post=K]\n"
+    "  load    schema= [files=N] [graph=IRI] [graphs=IRI ...] [graph_prefixes=PREFIX ...] [syntax=ttl|nt|nq|trig] [base=IRI] [replace=1] [action=A] [params=P] [check=1] [post=K]\n"
     "          parts 0..N-1: RDF file paths, streamed through COPY into staging and inserted set-based as one version;\n"
     "          check=1: next part is SQL over ld_focus(id) whose rows reject the load; post=K: next part is SQL run before\n"
     "          commit with $1 version, $2 adds, $3 retires, $4 hash, $5 statements and K more parts as $6..\n";
@@ -963,6 +963,15 @@ static int add_graph_iri(ctx *c, const char *iri, void *x) {
   return 1;
 }
 
+static int add_graph_prefix(ctx *c, const char *pre, void *x) {
+  buf *b = x;
+  bput(b, " or starts_with(t.lex, ");
+  bsqlstr(b, pre);
+  bput(b, ")");
+  (void)c;
+  return 1;
+}
+
 static const char *bl_terms_sql =
     "insert into term (id, kind, lex, dt, lang, h) select nextval('term_seq'), 1, x.dt, null, '', x.dh from "
     "(select distinct dt, sp_hash(1, dt, '', '') dh from ld_t where k = 3) x "
@@ -1029,12 +1038,17 @@ static int cmd_load(ctx *c, req *r, buf *out) {
                       "left join term tg on tg.h = q.h1 where q.t = 2", G)) ||
       !dbx(c, "analyze ld_q"))
     goto bad;
-  if (allowed) {
-    buf a = {0};
+  const char *prefixes = arg(r, "graph_prefixes");
+  if (allowed || prefixes) {
+    buf a = {0}, pf = {0};
     each_word(allowed, add_graph_iri, c, &a);
+    bput(&pf, "false");
+    each_word(prefixes, add_graph_prefix, c, &pf);
     res = dbq(c, pfmt(c, "select coalesce(string_agg(case when x.g = 0 then 'the default graph' else sp_ntid(x.g) end, ', '), '') "
-                         "from (select distinct g from ld_q) x where x.g not in (select id from term where h in (%s))", a.n ? a.p : "null"));
+                         "from (select distinct g from ld_q) x where x.g not in (select id from term where h in (%s)) "
+                         "and not exists (select 1 from term t where t.id = x.g and t.kind = 1 and (%s))", a.n ? a.p : "null", pf.p));
     bfree(&a);
+    bfree(&pf);
     if (!res) goto bad;
     if (*PQgetvalue(res, 0, 0)) {
       cerr(c, "load writes outside its target graphs: %s", PQgetvalue(res, 0, 0));

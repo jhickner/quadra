@@ -49,11 +49,12 @@ class Catalog:
         cfg = self.cfg
         onto = a.ontologies.active
         graphs = []
-        for g in sorted(cfg.graphs.values(), key=lambda g: g["key"]):
+        for g in sorted(cfg.listed_graphs().values(), key=lambda g: g["key"]):
             if g.get("ontology"):
                 continue
             kind = g.get("module") or g["key"]
-            graphs.append({"key": g["key"], "iri": g["iri"], "kind": kind, "label": g.get("label") or (cfg.kind_label(kind) + (" " + g["key"].split("/", 1)[1] if "/" in g["key"] else ""))})
+            e = {"key": g["key"], "iri": g["iri"], "kind": kind, "label": g.get("label") or (cfg.kind_label(kind) + (" " + g["key"].split("/", 1)[1] if "/" in g["key"] and not g.get("prefix") else ""))}
+            graphs.append(e | ({"prefix": g["prefix"]} if g.get("prefix") else {}))
         return {"server": cfg.server_id, "label": cfg.name, "team": cfg.instance.get("team", cfg.name), "endpoint": self.public_url + "/sparql" if self.public_url else "",
                 "url": self.public_url, "namespaces": self.own_namespaces(), "graphs": graphs, "head": await a.store.head(),
                 "ontology": [{k: p[k] for k in ("name", "namespace", "repo", "ref", "commit", "upper")} for p in onto.parts] if onto else []}
