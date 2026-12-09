@@ -121,9 +121,22 @@ class Engine:
         return body
 
 
+def env_size(name):
+    v = (os.environ.get(name) or "").strip()
+    return int(v) if v.isdigit() and int(v) > 0 else None
+
+
+def engines_size():
+    return env_size("ONTO_ENGINES") or max(4, min(32, os.cpu_count() or 4))
+
+
+def writers_size():
+    return env_size("ONTO_WRITE_ENGINES") or max(2, engines_size() // 4)
+
+
 def default_path():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.environ.get("ONTO_ENGINE", os.path.join(here, "build", "bin", "onto-engine"))
+    return os.environ.get("ONTO_ENGINE", os.path.join(here, "build", "bin", "onto-engine" + (".exe" if os.name == "nt" else "")))
 
 
 def with_params(db, **kw):

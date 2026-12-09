@@ -171,5 +171,5 @@ def view(cfg, r, matched=None, applied=None, pending=None):
             "object_namespaces": list(r["object_namespaces"] or []), "agent_approvers": list(r.get("agent_approvers") or []), "retire_share": r["retire_share"], "active": r["active"],
             "created": r["created"].isoformat() if hasattr(r["created"], "isoformat") else r["created"], "created_by": r["created_by"],
             "created_by_name": (cfg.people.get(r["created_by"]) or {}).get("name", r["created_by"]),
-            "graphs": matched if matched is not None else [g for g in cfg.graphs if pattern_match(r["pattern"], g)],
+            "graphs": matched if matched is not None else [g for g in cfg.listed_graphs() if pattern_match(r["pattern"], g)],
             "applied": applied, "pending": pending}

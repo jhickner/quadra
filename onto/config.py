@@ -27,7 +27,8 @@ class Config:
             self.kinds[k] = gc
             self.modules[k] = {"label": gc.get("label", k), "steward": gc.get("steward", self.board), "marking": gc.get("marking", ""),
                                "read_only": bool(gc.get("read_only")), "default_status": gc.get("default_status", "released"),
-                               "agent_approvers": gc.get("agent_approvers") or [], "multiple": bool(gc.get("multiple"))}
+                               "agent_approvers": gc.get("agent_approvers") or [], "multiple": bool(gc.get("multiple")),
+                               "graph_prefix": gc.get("graph_prefix")}
         self.ontology = c.get("ontology") or None
         self.catalog = c.get("catalog") or {}
         self.server_id = self.instance.get("id") or re.sub(r"[^a-z0-9]+", "-", self.name.lower()).strip("-")
@@ -56,6 +57,14 @@ class Config:
         pairs += [(n["prefix"], n["iri"]) for n in self.namespaces]
         self.prefixes = terms.Prefixes(pairs)
         self.ns_sorted = sorted(self.namespaces, key=lambda n: -len(n["iri"]))
+        self.graph_prefixes = []
+        for m, mc in self.modules.items():
+            if mc and mc.get("graph_prefix"):
+                mc["multiple"] = True
+                mc["graph_prefix"] = str(mc["graph_prefix"]).rstrip("*")
+                self.graph_prefixes.append((mc["graph_prefix"], m))
+        self.graph_prefixes.sort(key=lambda x: -len(x[0]))
+        self.prefix_of = {m: p for p, m in self.graph_prefixes}
         self.graphs = {}
         direct = {n.get("module") for n in self.namespaces if n.get("module") and not n.get("graph") and not n.get("team")}
         for m, mc in self.modules.items():
@@ -98,7 +107,21 @@ class Config:
             self.prefixes = terms.Prefixes(list(self.prefixes.pairs) + new)
 
     def graph_iri(self, key):
+        kind, _, name = key.partition("/")
+        if name and kind in self.prefix_of:
+            return self.prefix_of[kind] + name
         return self.graph_pattern.replace("{key}", key)
+
+    def listed_graphs(self):
+        out = {k: g for k, g in self.graphs.items() if not self.prefix_graph(k)}
+        for pre, m in self.graph_prefixes:
+            mc = self.modules.get(m) or {}
+            out[m + "/*"] = {"key": m + "/*", "module": m, "steward": mc.get("steward", self.board), "marking": mc.get("marking", ""),
+                             "read_only": bool(mc.get("read_only")), "team": None, "iri": pre + "*", "prefix": pre}
+        return out
+
+    def prefix_graph(self, key):
+        return isinstance(key, str) and key.partition("/")[0] in self.prefix_of and "/" in key
 
     def is_multi(self, kind):
         return bool((self.modules.get(kind) or {}).get("multiple"))
@@ -107,11 +130,16 @@ class Config:
         if not isinstance(key, str) or "/" not in key:
             return None
         kind, name = key.split("/", 1)
-        if not self.is_multi(kind) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        pat = r"[^\s<>\"{}|\\^`]+" if kind in self.prefix_of else r"[A-Za-z0-9][A-Za-z0-9._-]*"
+        if not self.is_multi(kind) or not re.fullmatch(pat, name):
             return None
         return kind, name
 
     def dynamic_key_for_iri(self, iri):
+        for pre, m in self.graph_prefixes:
+            if iri.startswith(pre) and len(iri) > len(pre):
+                k = f"{m}/{iri[len(pre):]}"
+                return k if self.dynamic_key(k) else None
         pre, _, post = self.graph_pattern.partition("{key}")
         if not iri.startswith(pre) or not iri.endswith(post):
             return None

@@ -80,7 +80,7 @@ class Changes:
 
     def route_import(self, path, default_graph=None, derived="exclude"):
         stage = "urn:onto:staging:" + hashlib.sha1(path.encode()).hexdigest()[:12]
-        parts = [f"LOAD <file://{path}> INTO GRAPH <{stage}>"]
+        parts = [f"LOAD <{terms.furl(path)}> INTO GRAPH <{stage}>"]
         dg = self.derived_rules()
         dcond = " || ".join(d["cond"] for d in dg) or "false"
         if derived == "only":
@@ -110,9 +110,9 @@ class Changes:
 
     def derived_rules(self):
         out = []
-        for k, g in self.cfg.graphs.items():
-            d = (self.cfg.raw.get("derived_graphs") or {}).get(k)
-            if not d:
+        for k, d in (self.cfg.raw.get("derived_graphs") or {}).items():
+            g = self.cfg.graphs.get(k)
+            if not g or not d:
                 continue
             g["derived"] = True
             conds = []
@@ -155,9 +155,8 @@ class Changes:
         si = s[1:-1] if s.startswith("<") else ""
         oi = o[1:-1] if o.startswith("<") else ""
         pi = p[1:-1]
-        for k in self.cfg.graphs:
-            d = (self.cfg.raw.get("derived_graphs") or {}).get(k)
-            if not d:
+        for k, d in (self.cfg.raw.get("derived_graphs") or {}).items():
+            if k not in self.cfg.graphs or not d:
                 continue
             if si and any(si.startswith(ns) for ns in d.get("subject_namespaces", [])):
                 return self.cfg.graphs[k]["iri"]
@@ -264,7 +263,7 @@ class Changes:
             dk = self.cfg.dynamic_key(dg) or self.cfg.dynamic_key_for_iri(dg or "")
             if dk:
                 gi = await self.graph_param(dg, person)
-                text = f"LOAD <file://{path}> INTO GRAPH <{gi}>"
+                text = f"LOAD <{terms.furl(path)}> INTO GRAPH <{gi}>"
                 return text, params.get("title") or ("Import " + (params.get("filename") or params["artifact"][:12]) + " into " + self.cfg.graph_by_iri[gi]["key"]), "additive"
             if dg and dg in self.cfg.graphs:
                 dg = self.cfg.graphs[dg]["iri"]
@@ -348,7 +347,7 @@ class Changes:
 
     async def stage(self, text, person, checks=(), mode="stage", expect=None, action=None, params=None, sqlcheck=None):
         allow = list(self.cfg.load_allowlist)
-        allow.append("file://" + self.adir + "/")
+        allow.append(terms.furl(self.adir) + "/")
         try:
             return await self.engine.call("update", list((text,) + tuple(checks) + ((sqlcheck,) if sqlcheck else ())), schema=self.a.schema, mode=mode,
                                           expect=expect, sqlcheck="1" if sqlcheck else None,
@@ -633,7 +632,7 @@ class Changes:
             f["approver_group"] = None
             f["agent_approvers"] = []
         spec = {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in f.items() if k not in ("id", "created", "updated", "cs", "origin", "created_by")}
-        matched = [g for g in self.cfg.graphs if rules_mod.pattern_match(f["pattern"], g)]
+        matched = [g for g in self.cfg.listed_graphs() if rules_mod.pattern_match(f["pattern"], g)]
         now = self.now()
         base = await self.store.head()
         req = [{"group": self.cfg.board, "label": self.cfg.group_label(self.cfg.board), "quorum": 1, "rules": []}]
@@ -879,8 +878,13 @@ class Changes:
 
     SYNTAX = {"ttl": "ttl", "turtle": "ttl", "nt": "nt", "ntriples": "nt", "nq": "nq", "nquads": "nq", "trig": "trig"}
 
-    POST_SQL = """with g as (select coalesce(array_agg(distinct coalesce(m.value, t.lex)), '{}') as keys from (select distinct g from ld_q where g <> 0) x
-                   join term t on t.id = x.g left join jsonb_each_text($6::jsonb) m on m.key = t.lex),
+    POST_SQL = """with k as (select coalesce(m.value, pm.key, t.lex) as key, m.value is null and pm.key is not null as fresh
+                   from (select distinct g from ld_q where g <> 0) x join term t on t.id = x.g left join jsonb_each_text($6::jsonb) m on m.key = t.lex
+                   left join lateral (select p.value || '/' || substr(t.lex, length(p.key) + 1) as key from jsonb_each_text($13::jsonb) p
+                                      where starts_with(t.lex, p.key) order by length(p.key) desc limit 1) pm on m.value is null),
+                  g as (select coalesce(array_agg(distinct key), '{}') as keys from k),
+                  d as (insert into data_graph (key, kind, created_by, at) select key, split_part(key, '/', 1), $9::text, $12::timestamptz from k
+                        where fresh on conflict do nothing),
                   c as (insert into cs (title, action, params, author, author_kind, base_version, status, adds, retires, edit_hash, graphs, checks,
                                         applied_version, gating, created, updated)
                         select $7::text, 'bulkLoad', $8::jsonb || jsonb_build_object('statements', $5::bigint, 'hash', $4::text), $9::text, $10::text,
@@ -899,18 +903,21 @@ class Changes:
         gi = await self.graph_param(graph, person) if graph else None
         if gi and (self.cfg.graph_by_iri[gi].get("read_only") or self.cfg.graph_by_iri[gi].get("ontology")):
             raise Rejected(f"graph {graph} is read-only", 403)
-        writable = {g["iri"]: g["key"] for g in self.cfg.graphs.values() if g.get("iri") and not g.get("read_only") and not g.get("ontology")}
+        writable = {g["iri"]: g["key"] for g in self.cfg.graphs.values()
+                    if g.get("iri") and not g.get("read_only") and not g.get("ontology") and not self.cfg.prefix_graph(g["key"])}
+        prefixes = {p: m for p, m in self.cfg.graph_prefixes if not (self.cfg.modules.get(m) or {}).get("read_only")}
         rows = await self.shape_rows()
         sql, names = shacl.sql_checks(rows, "select id from ld_focus") if rows else (None, [])
         n = len(names)
         title = title or ("Bulk load" + (f" into {self.cfg.graph_by_iri[gi]['key']}" if gi else ""))
         checks = [{"name": "SHACL", "state": "success", "summary": f"SHACL {n}/{n}", "details": [], "label": f"SHACL {n}/{n}"}]
         pv = dict(params or {}, graph=gi, replace=bool(replace), files=len(paths))
-        post = [json.dumps(writable), title, json.dumps(pv), person["id"], self.cfg.kind_of(person) or "human", json.dumps(checks), self.now().isoformat()]
+        post = [json.dumps(writable), title, json.dumps(pv), person["id"], self.cfg.kind_of(person) or "human", json.dumps(checks), self.now().isoformat(), json.dumps(prefixes)]
         parts = list(paths) + ([sql] if sql else []) + [self.POST_SQL] + post
         async with self.lock:
             try:
                 res = await self.engine.call("load", parts, schema=self.a.schema, files=len(paths), graph=gi, graphs=" ".join(writable),
+                                             graph_prefixes=" ".join(prefixes),
                                              syntax=syn, replace="1" if replace else None, check="1" if sql else None, post=len(post),
                                              params=json.dumps(pv, separators=(",", ":")))
             except EngineError as e:
@@ -922,7 +929,12 @@ class Changes:
                                {"checks": [{"name": "SHACL", "state": "failure", "summary": f"SHACL {n - failed}/{n}", "details": v[:50]}],
                                 "statements": res["statements"], "ms": res["ms"]})
             v = res["version"]
-            cid = (await self.store.q1("select cs from vmeta where version = %s", (v,)))["cs"]
+            row = await self.store.q1("select m.cs, c.graphs from vmeta m join cs c on c.id = m.cs where m.version = %s", (v,))
+            cid = row["cs"]
+            for k in row["graphs"] or []:
+                if k not in self.cfg.graphs and self.cfg.dynamic_key(k):
+                    self.cfg.add_graph(k)
+            res["graphs"] = len(row["graphs"] or [])
             t = asyncio.get_running_loop().time()
             self.store._ids.clear()
             await self.store.index()
@@ -1025,7 +1037,7 @@ class Changes:
             arts = it.get("artifacts") or ([it["artifact"]] if it.get("artifact") else [])
             if arts and self.cfg.dynamic_key(it.get("graph")):
                 gi = await self.graph_param(it["graph"], person)
-                text = " ;\n".join(f"LOAD <file://{self.artifact_path(a)}> INTO GRAPH <{gi}>" for a in arts)
+                text = " ;\n".join(f"LOAD <{terms.furl(self.artifact_path(a))}> INTO GRAPH <{gi}>" for a in arts)
                 action = "importRdf"
             elif arts:
                 modes = ["exclude", "only"] if it.get("derived") == "include" else [it.get("derived", "exclude")]
