@@ -16,6 +16,7 @@
 #include "ontology.h"
 #include "rules.h"
 #include "endpoint.h"
+#include "gview.h"
 #include "store.h"
 #include "vectors.h"
 
@@ -2657,6 +2658,20 @@ typedef struct {
   const char *action;
 } route;
 
+static qj *h_gv_node(call *c) { return quadra_gv_node(c->x, qp(c, "iri"), c->p, ver(c), lst(c, "ex")); }
+
+static qj *h_gv_nb(call *c) {
+  if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
+  quadra_gv_nb_opts o = {.iri = qp(c, "iri"), .p = qp(c, "p"), .dir = qp(c, "dir"), .sort = qp(c, "sort"), .text = qp(c, "text"), .ex = lst(c, "ex"),
+                         .cls_off = lst(c, "cls_off"), .gr_off = lst(c, "gr_off"), .pred_off = lst(c, "pred_off"), .off = qint(c, "off", 0), .size = qint(c, "size", 20)};
+  return quadra_gv_nb(c->x, &o, c->p, ver(c));
+}
+
+static qj *h_gv_reach(call *c) {
+  if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
+  return quadra_gv_reach(c->x, qp(c, "iri"), (int)clamp(qint(c, "hops", 2), 1, 3), c->p, ver(c));
+}
+
 static const route ROUTES[] = {
     {"GET", "/api/session", h_session, 1, 0},
     {"GET", "/api/login/fixtures", h_fixtures, 0, 0},
@@ -2696,6 +2711,9 @@ static const route ROUTES[] = {
     {"GET", "/api/impact", h_impact, 1, 0},
     {"GET", "/api/schema", h_schema, 1, 0},
     {"POST", "/api/query", h_ui_query, 1, "sparql"},
+    {"GET", "/api/graph/node", h_gv_node, 1, "sparql"},
+    {"GET", "/api/graph/nb", h_gv_nb, 1, "sparql"},
+    {"GET", "/api/graph/reach", h_gv_reach, 1, "sparql"},
     {"POST", "/api/query/cancel", h_ui_query_cancel, 1, "sparql"},
     {"POST", "/api/query/explain", h_explain, 1, 0},
     {"GET", "/api/vectors", h_vectors, 1, "vectors"},

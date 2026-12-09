@@ -4281,6 +4281,61 @@ async def run_gview(groups, db, port):
         await G.close()
 
 
+GS_N = int(os.environ.get("PILOT_GVS_TICKETS") or 30000)
+GS_T = GV_M + "ticket/"
+GS_HUB = GV_FW + "Ticket"
+GS_STATUS = GV_M + "status/"
+GS_FA = GV_M + "feature-a"
+
+
+def gvs_data(d, n):
+    os.makedirs(d, exist_ok=True)
+    fw = lambda x: f"<{GV_FW}{x}>"
+    m = lambda x: f"<{GV_M}{x}>"
+    c = lambda x: f"<{GV_C}{x}>"
+    lit = lambda x: '"' + str(x) + '"'
+    T = RDF_T
+    nf = 4000
+    base = [f"{m('module-a')} {T} {fw('Module')} .", f"{m('module-a')} {GV_LBL} {lit('Module A')} ."]
+    for i in range(200):
+        f = m(f"feature-{i:03d}") if i else f"<{GS_FA}>"
+        base += [f"{f} {T} {fw('Feature')} .", f"{f} {GV_LBL} {lit(f'Feature {i:03d}')} .", f"{f} {fw('partOf')} {m('module-a')} ."]
+        base += [f"{f} {fw('implementedBy')} {c(f'f{(i * 20 + k) % nf:04d}')} ." for k in range(20)]
+    for k, s in enumerate(("New", "Triage", "Assigned", "In Progress", "Resolved", "Closed")):
+        base += [f"<{GS_STATUS}s{k}> {T} {fw('Status')} .", f"<{GS_STATUS}s{k}> {GV_LBL} {lit(s)} ."]
+    for k in range(300):
+        base += [f"{m(f'person/p{k:03d}')} {T} {fw('Person')} .", f"{m(f'person/p{k:03d}')} {GV_LBL} {lit(f'Person {k:03d}')} ."]
+    for k in range(50):
+        base += [f"{m(f'comp/c{k:02d}')} {T} {fw('Component')} .", f"{m(f'comp/c{k:02d}')} {GV_LBL} {lit(f'Component {k:02d}')} ."]
+    code = []
+    for k in range(nf):
+        fn = c(f"f{k:04d}")
+        code += [f"{fn} {T} {fw('Function')} .", f"{fn} {GV_LBL} {lit(f'fn_{k:04d}')} ."]
+        code += [f"{fn} {fw('calls')} {c(f'f{(k * 7 + j * 13 + 1) % nf:04d}')} ." for j in range(3)]
+
+    def tickets(v):
+        out = []
+        for k in range(n + 400 * v):
+            tk = f"<{GS_T}T-{k:05d}>"
+            st = (k + (v if k % 10 < v * 2 else 0)) % 6
+            out += [f"{tk} {T} {fw('Ticket')} .", f"{tk} {GV_LBL} {lit(f'T-{k:05d}')} .", f"{tk} {fw('title')} {lit(f'Ticket {k} power rail issue')} .",
+                    f"{tk} {fw('status')} <{GS_STATUS}s{st}> .", f"{tk} {fw('owner')} {m(f'person/p{(k * 7 + v * (k % 5 == 0)) % 300:03d}')} .",
+                    f"{tk} {fw('component')} {m(f'comp/c{k % 50:02d}')} .", f"{tk} {fw('affects')} {m(f'feature-{1 + k % 199:03d}')} ."]
+            if k % 10 == 0:
+                out.append(f"{tk} {fw('affects')} <{GS_FA}> .")
+            if k % 3 == 0 and k >= 10:
+                out.append(f"{tk} {fw('parent')} <{GS_T}T-{k // 10:05d}> .")
+        return out
+    files = {"code": os.path.join(d, "code.nt")}
+    with open(files["code"], "w") as f:
+        f.write("\n".join(code) + "\n")
+    for v in range(3):
+        files[v] = os.path.join(d, f"moda-v{v}.nt")
+        with open(files[v], "w") as f:
+            f.write("\n".join(base + tickets(v)) + "\n")
+    return files
+
+
 VEC = "https://example.org/vec/"
 VOCAB = ["power", "rail", "suspend", "fan", "noise", "thermal", "boot", "hang", "display", "flicker", "audio", "crackle", "usb", "drop", "memory", "leak"]
 TOPICS = [("power", "rail"), ("fan", "noise"), ("thermal", "boot"), ("display", "flicker"), ("audio", "crackle"), ("usb", "drop"), ("memory", "leak"), ("boot", "hang")]
