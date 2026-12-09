@@ -1,0 +1,7 @@
+PREFIX lc: <https://example.org/lifecycle/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?req ?label ?spec WHERE {
+  ?req a lc:Requirement ;
+       rdfs:label ?label ;
+       lc:contributesToSpec ?spec .
+} ORDER BY ?spec ?label

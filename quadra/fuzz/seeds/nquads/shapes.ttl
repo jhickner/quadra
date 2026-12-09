@@ -1,0 +1,24 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix lc: <https://example.org/lifecycle/> .
+@prefix fw: <https://example.org/fw/> .
+@prefix reg: <https://example.org/fw/reg/> .
+@prefix shapes: <https://example.org/fw/shapes/> .
+
+shapes:RequirementShape a sh:NodeShape ;
+    rdfs:label "Requirement shape" ;
+    sh:targetClass lc:Requirement ;
+    sh:property shapes:RequirementLabel, shapes:RequirementSpec, shapes:RequirementDescription .
+
+shapes:RequirementLabel sh:path rdfs:label ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string .
+shapes:RequirementSpec sh:path lc:contributesToSpec ; sh:minCount 1 .
+shapes:RequirementDescription sh:path lc:description ; sh:maxCount 1 ; sh:datatype xsd:string .
+
+shapes:RegisterShape a sh:NodeShape ;
+    rdfs:label "Register shape" ;
+    sh:targetClass fw:Register ;
+    sh:property shapes:RegisterLabel, shapes:RegisterWidth .
+
+shapes:RegisterLabel sh:path rdfs:label ; sh:minCount 1 .
+shapes:RegisterWidth sh:path reg:width ; sh:maxCount 1 ; sh:datatype xsd:integer .

@@ -1,0 +1,1 @@
+LOAD <file:///tmp/x.ttl> INTO GRAPH <urn:g> ; DROP SILENT GRAPH <urn:g>

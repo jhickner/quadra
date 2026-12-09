@@ -1,0 +1,5 @@
+POST /api/query HTTP/1.0
+Content-Length: 13
+X-Quadra-Hide: a, b
+
+{"query":"x"}

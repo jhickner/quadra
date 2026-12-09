@@ -1,0 +1,42 @@
+@prefix docstruct: <https://example.org/lifecycle/sdlc/docstruct/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix lc: <https://example.org/lifecycle/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sdlc: <https://example.org/lifecycle/sdlc/> .
+
+sdlc: a owl:Ontology ;
+    rdfs:label "SDLC Ontology" ;
+    owl:imports lc: .
+
+sdlc:contains a owl:ObjectProperty ;
+    rdfs:label "contains" ;
+    rdfs:comment "A composite Artifact (e.g. HandoffBundle) contains constituent Artifacts." ;
+    rdfs:domain lc:Artifact ;
+    rdfs:range lc:Artifact .
+
+docstruct:List a owl:Class ;
+    rdfs:label "List" ;
+    rdfs:comment "A bulleted or ordered list block. Gap entries in a Review Report are rendered as List items." ;
+    rdfs:subClassOf docstruct:DocumentStructure .
+
+docstruct:Table a owl:Class ;
+    rdfs:label "Table" ;
+    rdfs:comment "A tabular block. Used in the checklist (Required vs Preferred per group) and in the engineering spec (per-field row table)." ;
+    rdfs:subClassOf docstruct:DocumentStructure .
+
+docstruct:hasSection a owl:ObjectProperty ;
+    rdfs:label "has section" ;
+    rdfs:comment "Document or Section → a (sub)Section it contains." ;
+    rdfs:domain lc:Concept ;
+    rdfs:range docstruct:Section .
+
+docstruct:Section a owl:Class ;
+    rdfs:label "Section" ;
+    rdfs:comment "A named division of the body, introduced by a heading. May contain subsections recursively." ;
+    rdfs:subClassOf docstruct:DocumentStructure .
+
+docstruct:DocumentStructure a owl:Class ;
+    rdfs:label "Document Structure" ;
+    rdfs:comment "A generic structural element of a document. Parent class for title, header, footer, frontmatter, section, heading, body, appendix, table, list, code block, link." ;
+    rdfs:subClassOf lc:Concept .
+

@@ -28,6 +28,18 @@ static const char *kind_of(quadra_arena *a, const char *component) {
   return k;
 }
 
+static const char *find_obj(const qshacl_triple *t, int n, const char *s, const char *p) {
+  for (int i = 0; i < n; i++)
+    if (!strcmp(t[i].s, s) && !strcmp(t[i].p, p)) return t[i].o;
+  return 0;
+}
+
+static const char *find_subj(const qshacl_triple *t, int n, const char *p, const char *o) {
+  for (int i = 0; i < n; i++)
+    if (!strcmp(t[i].p, p) && !strcmp(t[i].o, o)) return t[i].s;
+  return 0;
+}
+
 static int qs_check(void *self, PGconn *db, const quadra_validate_req *r, quadra_arena *a, qj **viol, int *nshapes, quadra_err *e) {
   (void)self;
   *viol = qj_arr(a);
@@ -77,6 +89,15 @@ static int qs_check(void *self, PGconn *db, const quadra_validate_req *r, quadra
     qj_set(v, "constraint", qj_sorn(a, x->constraint));
     qj_set(v, "message", qj_str(a, x->nmessages ? x->messages[0] : x->constraint ? x->constraint : "shape violation"));
     qj_set(v, "value", qj_sorn(a, x->value));
+    const char *kind = kind_of(a, x->component);
+    const char *pv = x->shape ? find_obj(t, n, x->shape, quadra_printf(a, "<" Q_SH "%s>", kind)) : 0;
+    qj_set(v, "param", qj_strf(a, "sh:%s", kind));
+    qj_set(v, "param_value", qj_sorn(a, pv));
+    const char *node = x->shape ? find_subj(t, n, "<" Q_SH "property>", x->shape) : 0;
+    const char *lab = node ? find_obj(t, n, node, "<" Q_RDFS "label>") : 0;
+    if (!lab && x->shape) lab = find_obj(t, n, x->shape, "<" Q_RDFS "label>");
+    qj_set(v, "node_shape", qj_sorn(a, node));
+    qj_set(v, "shape_label", lab ? qj_str(a, quadra_term_value(a, lab)) : qj_null(a));
     qj_push(*viol, v);
   }
   return 0;

@@ -1,0 +1,93 @@
+instance:
+  id: ce
+  name: Customer engineering
+  team: Customer engineering team
+  subtitle: Tickets and diagnostic logs
+  url: ${DGS_CE_URL:-http://127.0.0.1:7484}
+  base_iri: "https://example.org/data/ce/"
+  graph_pattern: "https://example.org/data/ce/graph/{key}"
+
+dev:
+  fixture_logins: true
+  reset: true
+  clock: true
+
+board: ce-leads
+
+ontology:
+  repo: ${DGS_ONTOLOGY_REPOS:-../../var/ontologies}/ce
+  tag: ${DGS_CE_TAG:-v1.0.0}
+
+catalog:
+  url: ${DGS_CATALOG_URL:-http://127.0.0.1:7490}
+  token: ${DGS_CATALOG_TOKEN:-dev-catalog}
+  peer_token: ${DGS_PEER_TOKEN:-dev-peer}
+
+statuses:
+  draft: Draft
+  released: Released
+  deprecated: Deprecated
+
+graphs:
+  tickets: {label: Tickets, steward: ce-leads, agent_approvers: []}
+  logs: {label: Diagnostic logs, steward: ce-leads}
+
+namespaces:
+  - {prefix: t, iri: "https://example.org/data/ce/ticket/", graph: tickets}
+  - {prefix: log, iri: "https://example.org/data/ce/log/", graph: logs}
+
+owner_groups:
+  ce-leads: {label: CE leads}
+  ce-engineers: {label: CE engineers}
+
+roles:
+  steward: {kind: human, can: [propose, approve, comment, release]}
+  contributor: {kind: human, can: [propose, comment]}
+  agent: {kind: agent, can: [propose, comment_own]}
+  service: {kind: service, can: [propose, attach, checks]}
+  peer: {kind: service, can: []}
+
+people:
+  - {id: lead, name: CE lead, title: Steward, role: steward, token: dev-ce-lead, groups: [ce-leads]}
+  - {id: triager, name: CE engineer, title: Contributor, role: contributor, token: dev-ce-triager, groups: [ce-engineers]}
+  - {id: triage-agent, name: triage-agent, role: agent, token: dev-ce-triage-agent, modules: [tickets], groups: []}
+  - {id: log-ingest, name: log-ingest, role: service, token: dev-ce-log-ingest, groups: []}
+  - {id: peer, name: Peer servers, role: peer, token: "${DGS_PEER_TOKEN:-dev-peer}", groups: []}
+
+graph_policies:
+  - {name: Log ingest, graph: logs, review_required: false, writers: [log-ingest], change_class: additive}
+
+mcp:
+  agent:
+    tools: ["*"]
+    deny: [onto_config, onto_release, onto_rule_change, onto_migrate, "onto_admin_*", onto_post_check, onto_attach, onto_return, onto_audit]
+    sparql_update: false
+  contributor:
+    tools: ["*"]
+    deny: [onto_config, onto_release, onto_approve, onto_reject, onto_return, onto_migrate, "onto_admin_*", onto_post_check, onto_attach, onto_audit]
+    sparql_update: true
+  service:
+    tools: [onto_session, onto_search, onto_get, onto_facts, onto_resolve, onto_query, onto_sparql, onto_validate, onto_propose, onto_changesets,
+            onto_changeset_status, onto_post_check, onto_attach, "onto_artifact_*", onto_events, onto_head, onto_rules, onto_rule, onto_ontology, onto_graphs, onto_catalog]
+    sparql_update: false
+  peer:
+    tools: [onto_sparql, onto_ontology, onto_graphs]
+    sparql_update: false
+  steward:
+    tools: ["*"]
+    sparql_update: true
+
+embeddings:
+  url: ${DGS_EMBED_URL:-http://127.0.0.1:11434/v1}
+  model: ${DGS_EMBED_MODEL:-nomic-embed-text}
+  dim: 768
+  document_prefix: "search_document: "
+  query_prefix: "search_query: "
+
+limits:
+  human: {timeout_ms: 10000, max_patterns: 30, page_rows: 10000, max_cost: 50000000, concurrent: 4}
+  agent: {timeout_ms: 30000, max_patterns: 30, page_rows: 1000, max_cost: 50000000, concurrent: 2}
+  service: {timeout_ms: 600000, max_patterns: 100, page_rows: 100000, max_cost: 0, concurrent: 1}
+  search_page: 50
+
+artifacts: {backend: local, path: "${DGS_ARTIFACTS:-var/artifacts}"}

@@ -1,0 +1,10 @@
+POST /sparql HTTP/1.1
+Host: x
+Content-Type: application/sparql-query
+Transfer-Encoding: chunked
+Connection: close
+
+5
+ASK{}
+0
+

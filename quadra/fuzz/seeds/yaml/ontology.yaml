@@ -1,0 +1,7 @@
+name: ce
+label: Customer engineering ontology
+prefix: ce
+namespace: "https://example.org/onto/ce#"
+files: [ce.ttl, shapes.ttl]
+imports:
+  - {repo: ../upper, tag: v1.0.0}

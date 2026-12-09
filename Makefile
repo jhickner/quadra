@@ -78,6 +78,12 @@ $(B)/gen/assets.c: $(B)/bin/embed-assets $(WEB) onto/schema.sql
 	@mkdir -p $(dir $@)
 	$(B)/bin/embed-assets $@ schema.sql=onto/schema.sql $(foreach f,$(WEB),$(f)=$(f))
 
+$(B)/gen/embed.flag: FORCE
+	@mkdir -p $(dir $@)
+	@echo "$(EMBED) $(QEMBED)" | cmp -s - $@ || echo "$(EMBED) $(QEMBED)" > $@
+
+$(B)/obj/quadra/embed.o: $(B)/gen/embed.flag
+
 $(B)/obj/quadra/%.o: quadra/%.c quadra/*.h
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) $(WARN) $(DEFS) $(INC) -c $< -o $@

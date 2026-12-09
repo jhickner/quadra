@@ -1,0 +1,2 @@
+PREFIX fw: <https://example.org/fw/>
+SELECT ?a ?b WHERE { ?a fw:precedes ?b }

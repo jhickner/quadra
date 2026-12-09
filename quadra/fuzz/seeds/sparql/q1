@@ -1,0 +1,5 @@
+PREFIX lc: <https://example.org/lifecycle/>
+SELECT ?req WHERE {
+  ?req a lc:Requirement .
+  FILTER NOT EXISTS { ?req lc:fulfilledBy ?code }
+}

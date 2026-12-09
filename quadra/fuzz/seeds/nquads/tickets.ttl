@@ -1,0 +1,16 @@
+@prefix ce: <https://example.org/onto/ce#> .
+@prefix up: <https://example.org/onto/upper#> .
+@prefix t: <https://example.org/data/ce/ticket/> .
+@prefix log: <https://example.org/data/ce/log/> .
+@prefix fwd: <https://example.org/data/firmware/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+t:T-1001 a ce:Ticket ; rdfs:label "Rail stays on after suspend" ; ce:severity ce:High ; ce:status "open" ;
+  up:observedIn <https://example.org/data/firmware/release/1.2.3> ; up:about fwd:feature-rail-gating ;
+  ce:hasLog log:L-1001 ; ce:similarTo t:T-1002 .
+t:T-1002 a ce:Ticket ; rdfs:label "Rail gating misses wake event" ; ce:severity ce:Medium ; ce:status "closed" ;
+  up:observedIn <https://example.org/data/firmware/release/1.2.2> ; up:fixedIn <https://example.org/data/firmware/release/1.2.4> ;
+  up:about fwd:feature-rail-gating .
+t:T-1003 a ce:Ticket ; rdfs:label "Clock ramp overshoots under load" ; ce:severity ce:Low ; ce:status "open" ;
+  up:observedIn <https://example.org/data/firmware/release/1.2.4> ; up:about fwd:feature-clock-ramp ;
+  ce:hasLog log:L-1003 .

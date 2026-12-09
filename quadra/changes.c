@@ -695,11 +695,47 @@ static qj *check(quadra_ctx *x, const char *name, int fail, const char *summary,
 }
 
 static void violation_lines(quadra_ctx *x, qj *v, const qj *edits) {
+  const char *kind = qj_gs(v, "kind"), *pv = qj_gs(v, "param_value"), *path = qj_gs(v, "path"), *val = qj_gs(v, "value");
+  const char *pshort = path ? quadra_cfg_short(CFG, A_, path) : 0;
+  if (kind && pv && !qj_gs(v, "constraint")) {
+    const char *cv = !strcmp(kind, "pattern") ? quadra_printf(A_, "\"%s\"", quadra_term_value(A_, pv))
+                     : pv[0] == '"' ? quadra_term_value(A_, pv) : quadra_cfg_short(CFG, A_, pv);
+    qj_set(v, "constraint", qj_strf(A_, "sh:%s %s", kind, cv));
+  }
+  const char *m = qj_gs(v, "message");
+  if (kind && pv && (!strcmp(kind, "minCount") || !strcmp(kind, "maxCount"))) {
+    const char *f = qj_gs(v, "focus_iri");
+    long long cnt = 0;
+    if (f && path && path[0] == '<') {
+      qj *r = Q1(x, "select count(distinct q.o) as n from quad_head q where q.s = (select id from term where h = sp_hash(1, $1, '', '')) "
+                    "and q.p = (select id from term where h = sp_hash(1, $2, '', ''))", f, quadra_iri_of(A_, path));
+      cnt = qj_gi(r, "n", 0);
+    }
+    m = quadra_printf(A_, "%lld value%s for %s, %s %s", cnt, cnt != 1 ? "s" : "", pshort, !strcmp(kind, "minCount") ? "minimum" : "maximum", quadra_term_value(A_, pv));
+  } else if (kind && !strcmp(kind, "class") && pv && val) m = quadra_printf(A_, "Value %s is not a %s", quadra_cfg_short(CFG, A_, val), quadra_cfg_short(CFG, A_, pv));
+  else if (kind && !strcmp(kind, "pattern") && pv && val) m = quadra_printf(A_, "Value %s does not match pattern \"%s\"", val, quadra_term_value(A_, pv));
+  else if (m && m[0] == '"') m = quadra_term_value(A_, m);
+  if (m) qj_set(v, "message", qj_str(A_, m));
+  if (qj_gs(v, "focus")) qj_set(v, "focus", qj_str(A_, quadra_cfg_short(CFG, A_, qj_gs(v, "focus"))));
+  if (qj_gs(v, "shape")) {
+    const char *sh = quadra_cfg_short(CFG, A_, qj_gs(v, "shape"));
+    qj_set(v, "property_shape", qj_str(A_, sh));
+    const char *ns = qj_gs(v, "node_shape");
+    qj_set(v, "shape", qj_str(A_, ns ? quadra_cfg_short(CFG, A_, ns) : sh));
+    if (!qj_gs(v, "shape_label")) qj_set(v, "shape_label", qj_str(A_, ns ? quadra_cfg_short(CFG, A_, ns) : sh));
+  }
+  if (pshort) qj_set(v, "path", qj_str(A_, pshort));
+  qj_del(v, "param");
+  qj_del(v, "param_value");
+  qj_del(v, "node_shape");
   if (qj_get(v, "lines")) return;
   const char *f = qj_gs(v, "focus_iri"), *p = qj_gs(v, "path_iri");
   qj *lines = qj_arr(A_), *e;
+  int kc = kind && (!strcmp(kind, "minCount") || !strcmp(kind, "maxCount"));
   const char *fnt = f ? quadra_nt_iri(A_, f) : 0, *pnt = p ? quadra_nt_iri(A_, p) : 0;
-  QJ_EACH(i, e, edits) if (fnt && pnt && !strcmp(E(e, 0), "+") && !strcmp(E(e, 2), fnt) && !strcmp(E(e, 3), pnt) && qj_len(lines) < 20) qj_push(lines, qj_int(A_, i));
+  QJ_EACH(i, e, edits) if (fnt && pnt && !strcmp(E(e, 0), "+") && !strcmp(E(e, 2), fnt) && !strcmp(E(e, 3), pnt) && (kc || !val || !strcmp(E(e, 4), val)) && qj_len(lines) < 20)
+    qj_push(lines, qj_int(A_, i));
+  if (!lines->n && fnt) QJ_EACH(i, e, edits) if (!strcmp(E(e, 2), fnt) && !strcmp(E(e, 3), "<" Q_RDF_TYPE ">") && qj_len(lines) < 20) qj_push(lines, qj_int(A_, i));
   if (!lines->n) QJ_EACH(i, e, edits) if (fnt && !strcmp(E(e, 2), fnt)) {
       qj_push(lines, qj_int(A_, i));
       break;
@@ -1812,6 +1848,8 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
       qj_push(v, ev);
     }
     int n = (int)qj_gi(chk, "shapes", 0), nv = qj_len(v);
+    qj *vx;
+    QJ_EACH(i, vx, v) violation_lines(x, vx, qj_arr(A_));
     qj *keys = qj_arr(A_), *vv;
     QJ_EACH(i, vv, v) {
       const char *k = quadra_printf(A_, "%s\x1f%s\x1f%s", S(vv, "shape"), S(vv, "kind"), S(vv, "path"));

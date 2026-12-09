@@ -1,0 +1,5 @@
+PREFIX fw: <https://example.org/fw/>
+PREFIX reg: <https://example.org/fw/reg/>
+SELECT ?reg ?width (COUNT(?f) AS ?fields) WHERE {
+  ?reg a fw:Register ; reg:width ?width ; fw:hasField ?f .
+} GROUP BY ?reg ?width ORDER BY DESC(?fields)

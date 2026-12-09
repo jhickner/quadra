@@ -1,0 +1,1 @@
+CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o OPTIONAL { ?s <urn:p>+ ?x } MINUS { ?s a <urn:C> } } LIMIT 10

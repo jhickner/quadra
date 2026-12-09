@@ -1,0 +1,1 @@
+PREFIX quadra: <urn:quadra:> SELECT ?t ?s WHERE { ?t quadra:knn ("rail" 20 "exact") BIND(quadra:similar(?t, "x") AS ?s) } ORDER BY DESC(?s)

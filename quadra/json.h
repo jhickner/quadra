@@ -65,6 +65,8 @@ void qj_emit_str(quadra_buf *b, const char *s, size_t n);
 char *qj_text(quadra_arena *a, const qj *v);
 char *qj_num_text(char *buf, double d);
 
-#define QJ_EACH(i, x, arr) for (int i = 0; (arr) && i < (arr)->n && (((x) = (arr)->v[i]), 1); i++)
+#define QJ_EACH(i, x, arr)                                                          \
+  for (qj *qj_each_##i = (qj *)(arr), *qj_once_##i = (qj *)1; qj_once_##i; qj_once_##i = 0) \
+    for (int i = 0; qj_each_##i && i < qj_each_##i->n && (((x) = qj_each_##i->v[i]), 1); i++)
 
 #endif

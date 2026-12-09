@@ -1,0 +1,2 @@
+<urn:x:s> <urn:x:p> "o\u00e9"@en <urn:x:g> .
+_:b <urn:x:p> "1"^^<http://www.w3.org/2001/XMLSchema#integer> .

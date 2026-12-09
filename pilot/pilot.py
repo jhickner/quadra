@@ -2396,7 +2396,7 @@ async def ensure_ollama():
 
 async def g_vector(T):
     ce = T.B.as_("dev-ce-lead")
-    started = await ensure_ollama()
+    started = None if MODE["server"] == "c" and os.environ.get("QUADRA_EMBED_MODEL") else await ensure_ollama()
     try:
         r = await j(await ce.get("/api/embeddings"))
         check(r.get("on") is True and r.get("model") == "nomic-embed-text" and r.get("dim") == 768 and r.get("function") == "urn:quadra:similar",
