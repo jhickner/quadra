@@ -213,6 +213,10 @@ static qj *flow(Y *y, const char **ps, const char *e, int depth) {
     }
     fws(&s, e);
     if (s < e && *s == ',') s++;
+    else if (s < e && *s != close) {
+      y->err = "unexpected character in flow collection";
+      return 0;
+    }
   }
   *ps = s;
   return out;
@@ -263,6 +267,28 @@ static qj *block_scalar(Y *y, const char *hdr, int parent) {
   return v;
 }
 
+static int closed(const char *s, size_t n) {
+  int depth = 0;
+  for (size_t i = 0; i < n; i++) {
+    char c = s[i];
+    if (c == '"') {
+      for (i++; i < n && s[i] != '"'; i++)
+        if (s[i] == '\\') i++;
+      if (i >= n) return 0;
+    } else if (c == '\'') {
+      for (i++; i < n; i++)
+        if (s[i] == '\'') {
+          if (i + 1 < n && s[i + 1] == '\'') i++;
+          else break;
+        }
+      if (i >= n) return 0;
+    } else if (c == '[' || c == '{') depth++;
+    else if (c == ']' || c == '}') depth--;
+    if (depth <= 0 && (c == '"' || c == '\'' || c == ']' || c == '}')) return 1;
+  }
+  return 0;
+}
+
 static qj *inline_value(Y *y, const char *s, size_t n, int ind) {
   while (n && (*s == ' ' || *s == '\t')) s++, n--;
   if (!n) {
@@ -276,27 +302,19 @@ static qj *inline_value(Y *y, const char *s, size_t n, int ind) {
   if (*s == '[' || *s == '{' || *s == '"' || *s == '\'') {
     quadra_buf b = {0};
     quadra_buf_putn(&b, s, n);
-    int guard = 0;
-    for (;;) {
-      const char *p = b.p, *e = b.p + b.n;
-      Y probe = *y;
-      probe.err = 0;
-      qj *v = (*s == '"' || *s == '\'') ? quoted(&probe, &p, e) : flow(&probe, &p, e, 0);
-      if (v) {
-        fws(&p, e);
-        quadra_buf_free(&b);
-        if (p < e && (*s == '"' || *s == '\'')) return scalar(y->a, s, n);
-        return v;
-      }
-      if (y->i >= y->nl || guard++ > 10000) {
-        y->err = probe.err;
-        quadra_buf_free(&b);
-        return 0;
-      }
+    while (!closed(b.p, b.n) && y->i < y->nl) {
       line *l = &y->L[y->i++];
       quadra_buf_putc(&b, '\n');
       quadra_buf_putn(&b, l->s, content_len(l->s, l->n));
     }
+    const char *p = b.p, *e = b.p + b.n;
+    qj *v = (*s == '"' || *s == '\'') ? quoted(y, &p, e) : flow(y, &p, e, 0);
+    if (v) {
+      fws(&p, e);
+      if (p < e && (*s == '"' || *s == '\'')) v = scalar(y->a, s, n);
+    }
+    quadra_buf_free(&b);
+    return v;
   }
   return scalar(y->a, s, n);
 }

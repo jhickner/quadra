@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include <string.h>
 
@@ -12,7 +13,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n) {
   if (v) {
     char *t = qj_text(&a, v);
     qj *w = qj_parse(&a, t, strlen(t), &e);
-    if (!w || !qj_eq(v, w)) __builtin_trap();
+    if (!w || !qj_eq(v, w)) abort();
   }
   quadra_arena_reset(&a);
   return 0;

@@ -2,9 +2,11 @@
 cd "$(dirname "$0")/../.." || exit 1
 T=${FUZZ_TIME:-7200}
 B=build-fuzz/bin
+export ASAN_OPTIONS=${ASAN_OPTIONS:-abort_on_error=1:detect_leaks=0:symbolize=1}
+export UBSAN_OPTIONS=${UBSAN_OPTIONS:-halt_on_error=1:abort_on_error=1:print_stacktrace=1}
 mkdir -p var/fuzz/logs
 date > var/fuzz/logs/start
-for spec in http:1 json:1 yaml:2 sparql:2 nquads:2; do
+for spec in http:2 json:1 yaml:2 sparql:3 nquads:2; do
   h=${spec%%:*}
   f=${spec##*:}
   mkdir -p var/fuzz/corpus/$h var/fuzz/crashes/$h

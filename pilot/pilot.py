@@ -914,8 +914,14 @@ async def g_detail(browser, base, A):
     await wait_ready(pg, "changesets", s)
     on = await pg.eval_on_selector_all(".qchip.on", "els => els.map(e => e.dataset.st)")
     check(pg.url.endswith("/changesets") and on == ["open"], f"detail: nav Change sets defaults to Open chip ({pg.url}, {on})")
-    lo = await j(await tb.get("/api/changesets?state=open"))
-    refs = await pg.eval_on_selector_all(".csrow", "els => els.map(e => e.dataset.cs)")
+    for _ in range(3):
+        lo = await j(await tb.get("/api/changesets?state=open"))
+        refs = await pg.eval_on_selector_all(".csrow", "els => els.map(e => e.dataset.cs)")
+        if refs == [x["ref"] for x in lo["items"]]:
+            break
+        s = await seq(pg)
+        await pg.evaluate("location.reload()")
+        await wait_ready(pg, "changesets", 0)
     check(lo["total"] > 0 and refs == [x["ref"] for x in lo["items"]], f"detail: default list is the open list ({refs})")
     for k in ("all", "applied", "open"):
         s = await seq(pg)

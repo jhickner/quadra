@@ -215,7 +215,7 @@ int qj_truthy(const qj *v) {
 
 int qj_eq(const qj *a, const qj *b) {
   if (!a || !b) return a == b;
-  if ((a->t == QJ_INT || a->t == QJ_NUM) && (b->t == QJ_INT || b->t == QJ_NUM)) return qj_d(a) == qj_d(b);
+  if ((a->t == QJ_INT || a->t == QJ_NUM) && (b->t == QJ_INT || b->t == QJ_NUM)) return qj_d(a) == qj_d(b) || (isnan(qj_d(a)) && isnan(qj_d(b)));
   if (a->t != b->t) return 0;
   switch (a->t) {
     case QJ_NULL: return 1;
@@ -473,6 +473,14 @@ static qj *pval(P *p, int depth) {
   if (p->e - p->s >= 3 && !memcmp(p->s, "NaN", 3)) {
     p->s += 3;
     return qj_num(p->a, NAN);
+  }
+  if (p->e - p->s >= 8 && !memcmp(p->s, "Infinity", 8)) {
+    p->s += 8;
+    return qj_num(p->a, INFINITY);
+  }
+  if (p->e - p->s >= 9 && !memcmp(p->s, "-Infinity", 9)) {
+    p->s += 9;
+    return qj_num(p->a, -INFINITY);
   }
   if (c == '-' || (c >= '0' && c <= '9')) {
     const char *st = p->s;

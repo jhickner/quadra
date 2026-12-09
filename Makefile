@@ -110,20 +110,35 @@ $(WB)/bin/onto-engine.exe: engine/onto-engine.c FORCE
 	PATH="$(WB)/tools:$$PATH" $(MAKE) -C $(SRC) B=$(WB)/sparql-c CC="$(WIN_CC)" $(WB)/sparql-c/lib/libsparql_pg.a
 	$(WIN_CC) -O2 -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(WB)/sparql-c/lib/libsparql_pg.a -L$(WIN_PQ) -lpq
 
-FUZZ_CC ?= $(shell test -x /opt/homebrew/opt/llvm/bin/clang && echo /opt/homebrew/opt/llvm/bin/clang || echo clang)
+FUZZ_CC ?= xcrun clang
+FUZZ_CXX ?= xcrun clang++
 FB := $(abspath build-fuzz)
 FUZZ_LIB := $(filter-out quadra/main.c quadra/api.c quadra/mcp.c,$(QSRC))
 FUZZERS := http json yaml sparql nquads
+LLVM_TAG := llvmorg-21.1.0
+LF_SRC := $(FB)/llvm/compiler-rt/lib/fuzzer
+SANCOV := -fsanitize-coverage=inline-8bit-counters,indirect-calls,trace-cmp,pc-table
+FSAN := -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
 
 fuzz: $(FUZZERS:%=$(FB)/bin/fuzz-%)
 
-$(FB)/sparql-c/lib/libsparql_pg.a: FORCE
-	@$(MAKE) -s -C $(SRC) CC=$(FUZZ_CC) B=$(FB)/sparql-c OPT="-O1 -g -fsanitize=fuzzer-no-link,address,undefined" $(FB)/sparql-c/lib/libsparql_pg.a
+$(LF_SRC)/FuzzerLoop.cpp:
+	rm -rf $(FB)/llvm
+	git clone -q --depth 1 --filter=blob:none --sparse --branch $(LLVM_TAG) https://github.com/llvm/llvm-project.git $(FB)/llvm
+	git -C $(FB)/llvm sparse-checkout set compiler-rt/lib/fuzzer
 
-$(FB)/bin/fuzz-%: quadra/fuzz/fuzz_%.c $(FUZZ_LIB) $(B)/gen/assets.c $(FB)/sparql-c/lib/libsparql_pg.a
+$(FB)/libFuzzer.a: $(LF_SRC)/FuzzerLoop.cpp
+	@mkdir -p $(FB)/lf
+	cd $(FB)/lf && for f in $(LF_SRC)/*.cpp; do $(FUZZ_CXX) -O2 -g -std=c++17 -fno-omit-frame-pointer -c $$f || exit 1; done
+	rm -f $@ && ar rcs $@ $(FB)/lf/*.o
+
+$(FB)/sparql-c/lib/libsparql_pg.a: FORCE
+	@$(MAKE) -s -C $(SRC) CC="$(FUZZ_CC)" B=$(FB)/sparql-c OPT="-O1 -g $(FSAN) $(SANCOV)" $(FB)/sparql-c/lib/libsparql_pg.a
+
+$(FB)/bin/fuzz-%: quadra/fuzz/fuzz_%.c $(FUZZ_LIB) $(B)/gen/assets.c $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a
 	@mkdir -p $(dir $@)
-	$(FUZZ_CC) -O1 -g -fsanitize=fuzzer,address,undefined $(WARN) $(DEFS) $(INC) -I$(QS)/src -o $@ $< $(FUZZ_LIB) $(QS)/src/qshacl.c $(B)/gen/assets.c \
-	  $(FB)/sparql-c/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm -lpthread
+	$(FUZZ_CXX) -x c -std=c11 -O1 -g $(FSAN) $(SANCOV) $(WARN) $(DEFS) $(INC) -I$(QS)/src -o $@ $< $(FUZZ_LIB) $(QS)/src/qshacl.c $(B)/gen/assets.c \
+	  -x none $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a -L$(PG_LIB) -lpq -lm -lpthread -lc++
 
 WOBJ := $(QSRC:quadra/%.c=$(WB)/obj/quadra/%.o)
 
