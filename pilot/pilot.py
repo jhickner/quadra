@@ -2524,6 +2524,46 @@ WB_CONTRAST_JS = r"""
 }
 """
 
+WB_FORM_JS = r"""
+() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+  const cx = cv.getContext('2d', { willReadFrequently: true });
+  const rgba = (c) => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = '#000'; cx.fillStyle = c; cx.fillRect(0, 0, 1, 1); const d = cx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+  const over = (t, b) => { const a = t[3] + b[3] * (1 - t[3]); if (!a) return [0, 0, 0, 0]; return [0, 1, 2].map((i) => (t[i] * t[3] + b[i] * b[3] * (1 - t[3])) / a).concat([a]); };
+  const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const bgOf = (el) => { const L = []; for (let e = el; e && e.nodeType === 1; e = e.parentElement) { const c = rgba(getComputedStyle(e).backgroundColor); if (c[3] > 0) L.push(c); if (c[3] >= 1) break; } let acc = rgba(getComputedStyle(document.body).backgroundColor); if (acc[3] < 1) acc = over(acc, [255, 255, 255, 1]); for (let i = L.length - 1; i >= 0; i--) acc = over(L[i], acc); return acc; };
+  const gray = (c) => c[3] > 0 && Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) <= 3 && c[0] < 250;
+  const accent = rgba(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+  const fails = [];
+  let n = 0, focused = 0;
+  const els = [...document.querySelectorAll('input:not([type=hidden]), select, textarea')].filter((e) => e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && e.getBoundingClientRect().width > 0);
+  for (const el of els) {
+    n++;
+    const id = el.id || el.getAttribute('placeholder') || el.className || el.tagName;
+    const cs = getComputedStyle(el);
+    const own = rgba(cs.backgroundColor);
+    if (gray(own)) fails.push({ id, what: 'gray background', c: cs.backgroundColor });
+    const box = el.type === 'checkbox' || el.type === 'radio';
+    if (box) { if (cs.appearance !== 'none') fails.push({ id, what: 'native ' + el.type }); continue; }
+    const bg = bgOf(el);
+    if (gray(bg)) fails.push({ id, what: 'gray field', c: bg.join(',') });
+    const fg = rgba(cs.color);
+    if (!el.disabled && fg[3] > 0 && (el.value || el.tagName === 'SELECT')) { const r = ratio(over(fg, bg), bg); if (r < 4.495) fails.push({ id, what: 'text', r: +r.toFixed(2) }); }
+    if (!el.disabled && el.placeholder && !el.value) { const pc = rgba(getComputedStyle(el, '::placeholder').color); const r = ratio(over(pc, bg), bg); if (r < 4.495) fails.push({ id, what: 'placeholder', r: +r.toFixed(2) }); }
+    if (!el.disabled && parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none' && !el.style.border) {
+      el.focus({ preventScroll: true });
+      const b = rgba(getComputedStyle(el).borderTopColor);
+      el.blur();
+      focused++;
+      if ([0, 1, 2].some((i) => Math.abs(b[i] - accent[i]) > 2)) fails.push({ id, what: 'focus border', c: b.join(',') });
+    }
+  }
+  return { n, focused, fails };
+}
+"""
+
+
 WB_VIEWS = [("workbench", "/", "wb"), ("search", "/search?q=rail", "search"), ("term", "/term?iri=" + urllib.parse.quote("https://example.org/data/ce/ticket/T-1001"), "term"),
             ("approvals", "/approvals", "approvals"), ("changesets", "/changesets", "changesets"), ("query", "/query", "query"), ("versions", "/versions", "versions"),
             ("rules", "/rules", "rules"), ("workspaces", "/workspaces", "workspaces"), ("deprecations", "/deprecations", "deprecations"), ("audit", "/audit", "audit")]
@@ -2751,7 +2791,14 @@ async def g_wb_flow(browser, base, ce):
         await ctx.close()
 
 
-async def g_wb_sizes(browser, base, theme, w, h):
+def wb_form_states(refs):
+    term = "/term?iri=" + urllib.parse.quote("https://example.org/data/ce/ticket/T-1001")
+    return [("comment", term + "&tab=comments", "term", "#cmt"), ("review", f"/approvals/{refs['cs']}", "approvals", "#cnote"),
+            ("propose", term, "term", "#edit"), ("rule", f"/rules?sel={refs['rule']}&edit=1", "rules", "#rgrp"),
+            ("facets", "/search?q=rail", "search", "#q"), ("score", "/", "wb", "score")]
+
+
+async def g_wb_sizes(browser, base, theme, w, h, refs):
     ctx, pg, errs = await wb_ctx(browser, base, w, h, theme)
     out = {}
     try:
@@ -2776,9 +2823,34 @@ async def g_wb_sizes(browser, base, theme, w, h):
                     await pg.click("#wbswitch [data-to=catalog]")
             f = os.path.join(SHOTS, "wb", f"{name}-{w}-{theme}.png")
             await pg.screenshot(path=f)
+            fm = await pg.evaluate(WB_FORM_JS)
+            check(not fm["fails"], f"wb forms {name} {theme} {w}: {fm['n']} controls use theme fields {fm['fails'][:4]}")
             if w == 1440:
                 c = await pg.evaluate(WB_CONTRAST_JS)
                 out[name] = c
+        for name, path, view, sel in wb_form_states(refs):
+            await nav(pg, base, path, view)
+            if sel == "#edit":
+                await pg.click("#edit")
+                sel = "#pa"
+            elif sel == "score":
+                if w < 1240:
+                    await pg.click("#wbswitch [data-to=vector]")
+                await pg.click("#wbvchips [data-addf]")
+                await pg.click(".wb-menu [data-ft=min]")
+                sel = ".wb-menu [data-min]"
+            try:
+                await pg.wait_for_selector(sel, state="visible")
+            except Exception as e:
+                check(False, f"wb forms {name} {theme} {w}: {sel} shows {str(e)[:80]}")
+                continue
+            fm = await pg.evaluate(WB_FORM_JS)
+            check(fm["n"] > 0 and not fm["fails"], f"wb forms {name} {theme} {w}: {fm['n']} controls, {fm['focused']} focus borders, theme fields and AA text {fm['fails'][:4]}")
+            await pg.screenshot(path=os.path.join(SHOTS, "wb", f"form-{name}-{w}-{theme}.png"))
+            if w == 1440:
+                out["form-" + name] = await pg.evaluate(WB_CONTRAST_JS)
+        auto = await pg.evaluate("[...document.styleSheets].flatMap((s) => { try { return [...s.cssRules]; } catch (e) { return []; } }).some((r) => (r.selectorText || '').includes('-webkit-autofill') && r.style.boxShadow.includes('--field'))")
+        check(auto, f"wb {theme} {w}: autofilled fields keep the theme field color")
         check(not errs, f"wb {theme} {w}: no page errors {errs[:3]}")
     finally:
         await ctx.close()
@@ -2794,7 +2866,11 @@ async def g_wb(T):
     ce = T.B.as_("dev-ce-lead")
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
-        jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES]
+        cs = await j(await ce.get("/api/changesets", params={"state": "open"}))
+        rl = await j(await ce.get("/api/rules"))
+        check(cs["items"] and rl["items"], f"wb forms: CE has an open change set and a rule {len(cs['items'])} {len(rl['items'])}")
+        refs = {"cs": cs["items"][0]["ref"], "rule": rl["items"][0]["ref"]}
+        jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h, refs) for th in ("dark", "light") for (w, h) in WB_SIZES]
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
             if isinstance(r, Exception):
@@ -2809,7 +2885,17 @@ async def g_wb(T):
             check(c["n"] > 0 and not c["fails"], f"wb contrast {v} {th}: {c['n']} text runs meet WCAG AA {c['fails'][:4]}")
         ctx = await browser.new_context(viewport={"width": 1600, "height": 600})
         pg = await ctx.new_page()
-        for name, _, _ in WB_VIEWS:
+        for path, mt in (("/favicon.ico", "image/x-icon"), ("/apple-touch-icon.png", "image/png"), ("/web/favicon.svg", "image/svg+xml"), ("/web/favicon-32.png", "image/png"), ("/web/favicon-16.png", "image/png")):
+            r = await ce.get(path)
+            check(r.status_code == 200 and r.headers.get("content-type", "").split(";")[0] == mt and len(r.content) > 100, f"wb favicon: {path} serves {mt} ({r.status_code} {r.headers.get('content-type')})")
+        idx = (await ce.get("/")).text
+        check(all(x in idx for x in ('rel="icon" href="/favicon.ico"', 'rel="icon" href="/web/favicon.svg" type="image/svg+xml"', 'rel="apple-touch-icon" href="/apple-touch-icon.png"')), "wb favicon: index.html links the icons")
+        await pg.set_viewport_size({"width": 560, "height": 460})
+        cells = "".join(f"<div style='display:flex;align-items:center;gap:24px;padding:20px;background:{bg}'>" + "".join(f"<img src='{T.ce}{src}' width={sz} height={sz} style='image-rendering:auto'>" for src, sz in (("/web/favicon-16.png", 16), ("/web/favicon.svg", 16), ("/web/favicon-32.png", 32), ("/web/favicon.svg", 32), ("/apple-touch-icon.png", 180))) + "</div>" for bg in ("#FFFFFF", "#202124"))
+        await pg.set_content(f"<body style='margin:0'>{cells}</body>")
+        await pg.wait_for_function("[...document.images].every((i) => i.complete && i.naturalWidth > 0)")
+        await pg.screenshot(path=os.path.join(d, "favicon.png"), full_page=True)
+        for name in [v[0] for v in WB_VIEWS] + ["form-" + v[0] for v in wb_form_states(refs)]:
             for w, h in WB_SIZES:
                 a, b = (os.path.join(d, f"{name}-{w}-{th}.png") for th in ("dark", "light"))
                 if not (os.path.exists(a) and os.path.exists(b)):

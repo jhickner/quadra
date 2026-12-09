@@ -1772,6 +1772,10 @@ def make(app: App):
                 return err("method not allowed", 405, path=req.url.path, method=req.method)
         return err("not found", 404, path=req.url.path)
 
+    async def icon(req):
+        name = req.url.path.lstrip("/")
+        return FileResponse(os.path.join(WEB, name), media_type="image/x-icon" if name.endswith(".ico") else "image/png")
+
     async def index(req):
         return FileResponse(os.path.join(WEB, "index.html"), headers={"Cache-Control": "no-cache"})
 
@@ -1837,6 +1841,8 @@ def make(app: App):
         Route("/api/admin/reset", A(admin_reset, "reset"), methods=["POST"]),
         Route("/api/admin/mark", A(admin_mark), methods=["POST"]),
         Route("/api/admin/migrate", A(admin_migrate, "migrate"), methods=["POST"]),
+        Route("/favicon.ico", icon),
+        Route("/apple-touch-icon.png", icon),
         Mount("/web", StaticFiles(directory=WEB)),
         Route("/api/{path:path}", api_missing, methods=ANY),
         Route("/sparql/{path:path}", api_missing, methods=ANY),

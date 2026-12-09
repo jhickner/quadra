@@ -1198,6 +1198,7 @@ static const char *mime_of(const char *name) {
                                {".txt", "text/plain; charset=utf-8"},
                                {".png", "image/png"},
                                {".svg", "image/svg+xml"},
+                               {".ico", "image/x-icon"},
                                {".csv", "text/csv"},
                                {".zip", "application/zip"},
                                {".yaml", "application/yaml"},
@@ -2362,6 +2363,10 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
       return;
     }
     serve_static(&c, path + 1, 0);
+    return;
+  }
+  if (!strcmp(path, "/favicon.ico") || !strcmp(path, "/apple-touch-icon.png")) {
+    serve_static(&c, quadra_printf(A_, "web%s", path), 0);
     return;
   }
   if (!quadra_starts(path, "/api/") && !quadra_starts(path, "/sparql/")) {
