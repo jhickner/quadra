@@ -630,9 +630,10 @@ static int run(qcx *x, carena *ca, qshacl_report **out) {
       w->p = PQgetisnull(r, j, 3) ? NUL : atoll(PQgetvalue(r, j, 3));
       w->m = PQgetisnull(r, j, 4) ? NUL : atoll(PQgetvalue(r, j, 4));
       if (w->k < 0 || w->k >= x->ntm) {
+        int k = w->k;
         PQclear(r);
         free(rows);
-        return cx_fail(x, 500, "result row with unknown template %d", w->k);
+        return cx_fail(x, 500, "result row with unknown template %d", k);
       }
     }
     PQclear(r);

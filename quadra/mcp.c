@@ -339,12 +339,9 @@ static qj *call(mcp *m, const char *method, const char *path, const qj *body, co
 
 static const char *cs_ref(quadra_arena *a, const char *s) { return quadra_starts(s, "CS-") ? s : quadra_printf(a, "CS-%s", s); }
 
-static int coerce(quadra_arena *a, const pspec *p, qj *v, qj **out, char *err, size_t en) {
+static const char *coerce(quadra_arena *a, const pspec *p, qj *v, qj **out) {
   if (!v || v->t == QJ_NULL) {
-    if (!p->optional) {
-      snprintf(err, en, "%s: Field required", p->name);
-      return -1;
-    }
+    if (!p->optional) return "Field required";
     *out = 0;
     if (p->def) {
       if (p->type == 'i') *out = qj_int(a, atoll(p->def));
@@ -359,55 +356,34 @@ static int coerce(quadra_arena *a, const pspec *p, qj *v, qj **out, char *err, s
       if (v->t == QJ_INT) *out = v;
       else if (v->t == QJ_NUM && v->d == (double)(long long)v->d) *out = qj_int(a, (long long)v->d);
       else if (v->t == QJ_STR && quadra_is_int(quadra_trim(a, v->str.s))) *out = qj_int(a, atoll(v->str.s));
-      else {
-        snprintf(err, en, "%s: Input should be a valid integer, unable to parse string as an integer", p->name);
-        return -1;
-      }
+      else return "Input should be a valid integer, unable to parse string as an integer";
       return 0;
     case 'n':
       if (v->t == QJ_INT || v->t == QJ_NUM) *out = v;
       else if (v->t == QJ_STR) {
         char *e;
         double d = strtod(v->str.s, &e);
-        if (*e) {
-          snprintf(err, en, "%s: Input should be a valid number", p->name);
-          return -1;
-        }
+        if (*e) return "Input should be a valid number";
         *out = qj_num(a, d);
-      } else {
-        snprintf(err, en, "%s: Input should be a valid number", p->name);
-        return -1;
-      }
+      } else return "Input should be a valid number";
       return 0;
     case 'b':
       if (v->t == QJ_BOOL) *out = v;
       else if (v->t == QJ_STR && (!strcmp(v->str.s, "true") || !strcmp(v->str.s, "false"))) *out = qj_bool(a, !strcmp(v->str.s, "true"));
       else if (v->t == QJ_INT && (v->i == 0 || v->i == 1)) *out = qj_bool(a, v->i);
-      else {
-        snprintf(err, en, "%s: Input should be a valid boolean", p->name);
-        return -1;
-      }
+      else return "Input should be a valid boolean";
       return 0;
     case 's':
       if (v->t == QJ_STR) *out = v;
-      else {
-        snprintf(err, en, "%s: Input should be a valid string", p->name);
-        return -1;
-      }
+      else return "Input should be a valid string";
       return 0;
     case 'o':
       if (v->t == QJ_OBJ) *out = v;
-      else {
-        snprintf(err, en, "%s: Input should be a valid dictionary", p->name);
-        return -1;
-      }
+      else return "Input should be a valid dictionary";
       return 0;
     default:
       if (v->t == QJ_ARR) *out = v;
-      else {
-        snprintf(err, en, "%s: Input should be a valid list", p->name);
-        return -1;
-      }
+      else return "Input should be a valid list";
       return 0;
   }
 }
@@ -426,26 +402,25 @@ static qj *run_tool(mcp *m, const tool *t, qj *args, int *is_error, int *text) {
   pspec ps[24];
   int n = parse_params(a, t->params, ps, 24);
   qj *v[24];
-  char err[300];
   *is_error = 0;
   *text = 0;
-  for (int i = 0; i < n; i++)
-    if (coerce(a, &ps[i], qj_get(args, ps[i].name), &v[i], err, sizeof err)) {
+  for (int i = 0; i < n; i++) {
+    const char *err = coerce(a, &ps[i], qj_get(args, ps[i].name), &v[i]);
+    if (err) {
       *is_error = 1;
-      return qj_strf(a, "Error executing tool %s: 1 validation error for %sArguments\n%s", t->name, t->name, err);
+      return qj_strf(a, "Error executing tool %s: 1 validation error for %sArguments\n%s: %s", t->name, t->name, ps[i].name, err);
     }
+  }
 #define ARG(name) argv_of(ps, v, n, name)
   const char *path = t->path ? t->path : "";
   for (int i = 0; i < n; i++) {
-    char ph[80];
-    snprintf(ph, sizeof ph, "{%s}", ps[i].name);
+    const char *ph = quadra_printf(a, "{%s}", ps[i].name);
     if (strstr(path, ph) && v[i]) path = quadra_replace(a, path, ph, !strcmp(ps[i].name, "changeset") ? cs_ref(a, qj_s(v[i])) : quadra_urlenc(a, val_text(a, v[i])));
   }
   if (t->kind == T_GET || (t->kind == T_SPECIAL && t->method && !strcmp(t->method, "GET"))) {
     quadra_buf q = {0};
     for (int i = 0; i < n; i++) {
-      char ph[80];
-      snprintf(ph, sizeof ph, "{%s}", ps[i].name);
+      const char *ph = quadra_printf(a, "{%s}", ps[i].name);
       if (!v[i] || strstr(t->path, ph)) continue;
       if ((!strcmp(t->name, "onto_versions")) && v[i]->t == QJ_BOOL) {
         if (!v[i]->b) continue;
@@ -519,8 +494,7 @@ static qj *run_tool(mcp *m, const tool *t, qj *args, int *is_error, int *text) {
     return quadra_code_tool(a, m->config, !strcmp(t->name, "onto_code_lint"), o);
   } else {
     for (int i = 0; i < n; i++) {
-      char ph[80];
-      snprintf(ph, sizeof ph, "{%s}", ps[i].name);
+      const char *ph = quadra_printf(a, "{%s}", ps[i].name);
       if (strstr(t->path, ph)) continue;
       if (!strcmp(t->name, "onto_query") && (!strcmp(ps[i].name, "patterns") || !strcmp(ps[i].name, "filters")) && !v[i]) v[i] = qj_arr(a);
       qj_set(body, ps[i].target, v[i] ? v[i] : qj_null(a));

@@ -722,7 +722,7 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
     if (qj_s(headers->v[i])) quadra_buf_printf(&req, "%s: %s\r\n", headers->k[i], qj_s(headers->v[i]));
   if (body) {
     if (ctype) quadra_buf_printf(&req, "Content-Type: %s\r\n", ctype);
-    quadra_buf_printf(&req, "Content-Length: %zu\r\n", blen);
+    quadra_buf_printf(&req, "Content-Length: %llu\r\n", (unsigned long long)blen);
   }
   quadra_buf_put(&req, "\r\n");
   if (body) quadra_buf_putn(&req, body, blen);
