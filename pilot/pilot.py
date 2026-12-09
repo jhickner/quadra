@@ -2724,9 +2724,252 @@ async def run_bulk(groups, db, port):
         await B.close()
 
 
+KB_G = "urn:x:g/"
+KB_N = 2000
+def srv_config(d):
+    with open(os.path.join(ROOT, FIXTURE_CONFIG)) as f:
+        t = f.read()
+    t = t.replace("modules:\n", 'modules:\n  kb:\n    label: KB tickets\n    steward: ontology-board\n    default_status: released\n    graph_prefix: "urn:x:g/*"\n', 1)
+    p = os.path.join(d, "config.yaml")
+    with open(p, "w") as f:
+        f.write(t)
+    return p
+
+
+def lonto_files(d, ext_classes):
+    src = os.path.join(ROOT, "examples", "two-teams", "ontologies")
+    for name, ver in (("ce", "v1.1.0"), ("upper", "v1.0.0")):
+        od = os.path.join(d, name)
+        os.makedirs(od, exist_ok=True)
+        for n in os.listdir(os.path.join(src, name, ver)):
+            with open(os.path.join(src, name, ver, n)) as f:
+                t = f.read()
+            if n == "ontology.yaml":
+                t = re.sub(r"imports:\n(  - .*\n?)+", "imports:\n  - {local: ../upper}\n", t)
+            with open(os.path.join(od, n), "w") as f:
+                f.write(t)
+    with open(os.path.join(d, "ext.ttl"), "w") as f:
+        f.write("@prefix ext: <https://example.org/onto/ext#> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+                + "".join(f'ext:{c} a owl:Class ; rdfs:label "{c}" .\n' for c in ext_classes))
+    with open(os.path.join(ROOT, "examples", "two-teams", "ce.yaml")) as f:
+        t = f.read()
+    t = re.sub(r"ontology:\n(  .*\n)+", "ontology:\n  local: ce\n  imports:\n    - {local: ext.ttl, name: ext, prefix: ext, namespace: \"https://example.org/onto/ext#\"}\n", t)
+    t = re.sub(r"catalog:\n(  .*\n)+", "", t)
+    t = re.sub(r"embeddings:\n(  .*\n)+", "", t)
+    p = os.path.join(d, "config.yaml")
+    with open(p, "w") as f:
+        f.write(t)
+    return p
+
+
+class Srv:
+    def __init__(self, db, port):
+        self.db = db
+        self.dir = os.path.join(SHOTS, "srv")
+        os.makedirs(self.dir, exist_ok=True)
+        self.port = free_port(port)
+        self.lport = free_port(self.port + 1)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.lbase = f"http://127.0.0.1:{self.lport}"
+        self.cfg = srv_config(self.dir)
+        self.ldir = os.path.join(self.dir, "lonto")
+        self.lcfg = lonto_files(self.ldir, ["Widget"])
+        self.env = dict(os.environ, ONTO_PG_URL=db)
+        self.env.pop("ONTO_ENGINES", None)
+        self.procs = {}
+        self.apis = []
+
+    async def cli(self, schema, cfg, *args):
+        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", schema, "--config", cfg, *args], cwd=ROOT, env=self.env,
+                                       capture_output=True, text=True)
+
+    async def serve(self, name, schema, cfg, port):
+        self.stop(name)
+        log = os.path.join(SHOTS, f"server-{name}.log")
+        p = subprocess.Popen([PY, "-m", "onto.cli", "--schema", schema, "--config", cfg, "serve", "--port", str(port)], cwd=ROOT, env=self.env,
+                             stdout=open(log, "w"), stderr=subprocess.STDOUT)
+        self.procs[name] = p
+        if not await wait_http(f"http://127.0.0.1:{port}/api/login/fixtures", p):
+            raise RuntimeError(f"{name} server did not start " + open(log).read()[-600:])
+        a = Api(f"http://127.0.0.1:{port}")
+        self.apis.append(a)
+        return a
+
+    def stop(self, name):
+        p = self.procs.pop(name, None)
+        if p:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    async def start(self, groups):
+        r = await self.cli("pilot_srv", self.cfg, "init", "--reset")
+        check(r.returncode == 0, f"srv: init scratch schema {r.stderr[-300:]}")
+        self.A = await self.serve("srv", "pilot_srv", self.cfg, self.port)
+        self.c = self.A.as_("dev-admin")
+
+    async def close(self):
+        for a in self.apis:
+            await a.close()
+        for n in list(self.procs):
+            self.stop(n)
+
+    async def count(self, c, q):
+        r = await c.post("/sparql", content=q, headers={"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"})
+        b = r.json()["results"]["bindings"] if r.status_code == 200 else []
+        return int(b[0]["n"]["value"]) if b else None
+
+
+async def g_gprefix(S):
+    c = S.c
+    nq = os.path.join(S.dir, "kb.nq")
+    with open(nq, "w") as f:
+        for i in range(KB_N):
+            f.write(f'<urn:x:t/T-{i}> <urn:x:p/title> "Ticket {i}" <{KB_G}T-{i}> .\n<urn:x:t/T-{i}> <urn:x:p/rank> "{i}" <{KB_G}T-{i}> .\n')
+        f.write(f'<urn:x:t/T-z> <urn:x:p/title> "Dated" <{KB_G}2026/T-z:1> .\n<urn:x:t/T-z> <urn:x:p/rank> "0" <{KB_G}2026/T-z:1> .\n')
+    r = await S.cli("pilot_srv", S.cfg, "load", nq)
+    res = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    check(res.get("applied") and res.get("adds") == 2 * KB_N + 2 and res.get("graphs") == KB_N + 1,
+          f"gprefix: N-Quads into {KB_N + 1} new graphs under {KB_G}* load as one version {str(res)[:300]} {r.stderr[-300:]}")
+    gs = (await j(await c.get("/api/graphs?kind=kb"))).get("items") or []
+    check(len(gs) == 1 and gs[0].get("key") == "kb/*" and gs[0].get("graphs") == KB_N + 1 and gs[0].get("triples") == 2 * KB_N + 2 and gs[0].get("prefix") == KB_G,
+          f"gprefix: /api/graphs lists the prefix once with its graph and triple counts {str(gs)[:300]}")
+    n = await S.count(c, "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s <urn:x:p/title> ?o } }")
+    check(n == KB_N + 1, f"gprefix: a running server reads graphs another process registered {n}")
+    n = await S.count(c, f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{KB_G}2026/T-z:1> {{ ?s ?p ?o }} }}")
+    check(n == 2, f"gprefix: graph names after the prefix may hold slashes and colons {n}")
+    with open(nq, "w") as f:
+        f.write('<urn:x:t/T-y> <urn:x:p/title> "Outside" <urn:y:g/T-y> .\n')
+    r = await S.cli("pilot_srv", S.cfg, "load", nq)
+    bad = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    check("outside its target graphs" in (bad.get("error") or "") and "urn:y:g/T-y" in bad.get("error", ""), f"gprefix: graphs outside every declared prefix are refused {bad}")
+    up = f'INSERT DATA {{ GRAPH <{KB_G}new-1> {{ <urn:x:t/N-1> <urn:x:p/title> "New" }} }}'
+    v = await j(await c.post("/api/validate", json={"action": "sparqlUpdate", "params": {"update": up}}))
+    rules = next((x for x in v.get("checks", []) if x.get("name") == "Rules"), {})
+    check(rules and not any(d.get("rule") == "known-graph" for d in rules.get("details", [])),
+          f"gprefix: change sets may write a new graph under the prefix {str(v)[:300]}")
+    rl = await j(await c.get("/api/rules?tab=graphs"))
+    keys = [g["key"] for g in rl.get("graphs", [])]
+    check("kb/*" in keys and not any(k.startswith("kb/T-") for k in keys), f"gprefix: the rules view lists the prefix, not each graph {len(keys)} {[k for k in keys if k.startswith('kb')][:5]}")
+    S.A = await S.serve("srv", "pilot_srv", S.cfg, S.port)
+    S.c = S.A.as_("dev-admin")
+    n = await S.count(S.c, "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s <urn:x:p/title> ?o } }")
+    check(n == KB_N + 1, f"gprefix: registered graphs survive a restart {n}")
+
+
+async def g_localonto(S):
+    lc = S.lcfg
+    r = await S.cli("pilot_lonto", lc, "init", "--reset")
+    check(r.returncode == 0, f"localonto: init with an ontology from local files {r.stderr[-400:]}")
+    A = await S.serve("lonto", "pilot_lonto", lc, S.lport)
+    c = A.as_("dev-ce-lead")
+    o = await j(await c.get("/api/ontology"))
+    pins = {p["name"]: p for p in o.get("pins", [])}
+    check(set(pins) == {"ce", "upper", "ext"} and all(p["ref"] == "local" and p["commit"].startswith("sha256:") for p in pins.values()),
+          f"localonto: the folder, its local import and a single local file pin by content hash {[(k, p['ref'], p['commit'][:14]) for k, p in pins.items()]}")
+    first = pins.get("ext", {}).get("commit")
+    tk = "https://example.org/data/ce/ticket/"
+
+    async def onto_ok(cl, cls):
+        up = f'INSERT DATA {{ GRAPH <https://example.org/data/ce/graph/tickets> {{ <{tk}W-{cls}> a <https://example.org/onto/ext#{cls}> ; <http://www.w3.org/2000/01/rdf-schema#label> "w" }} }}'
+        v = await j(await cl.post("/api/validate", json={"action": "sparqlUpdate", "params": {"update": up}}))
+        return next((x for x in v.get("checks", []) if x.get("name") == "Ontology"), {}).get("state")
+
+    check(await onto_ok(c, "Widget") == "success" and await onto_ok(c, "Gadget") == "failure", "localonto: terms from the local file are defined, others are not")
+    ttl = os.path.join(S.dir, "w.ttl")
+    with open(ttl, "w") as f:
+        f.write(f'<{tk}W-1> a <https://example.org/onto/ext#Widget> ; <http://www.w3.org/2000/01/rdf-schema#label> "w" .\n')
+    r = await S.cli("pilot_lonto", lc, "load", ttl, "--graph", "tickets")
+    check(r.returncode == 0, f"localonto: load data that uses ext:Widget {r.stdout[-200:]} {r.stderr[-200:]}")
+    S.stop("lonto")
+    lonto_files(S.ldir, ["Widget", "Gadget"])
+    A = await S.serve("lonto", "pilot_lonto", lc, S.lport)
+    c = A.as_("dev-ce-lead")
+    o = await j(await c.get("/api/ontology"))
+    second = {p["name"]: p["commit"] for p in o.get("pins", [])}.get("ext")
+    check(second and second != first and not o.get("blocked") and await onto_ok(c, "Gadget") == "success",
+          f"localonto: a regenerated file pins on restart without a commit {first} {second} {str(o.get('blocked'))[:200]}")
+    S.stop("lonto")
+    lonto_files(S.ldir, ["Gadget"])
+    A = await S.serve("lonto", "pilot_lonto", lc, S.lport)
+    c = A.as_("dev-ce-lead")
+    o = await j(await c.get("/api/ontology"))
+    third = {p["name"]: p["commit"] for p in o.get("pins", [])}.get("ext")
+    und = [u.get("term", "").rsplit("#", 1)[-1] for u in (o.get("blocked") or {}).get("undefined", [])]
+    check(third == second and set(und) == {"Widget"} and await onto_ok(c, "Widget") == "success",
+          f"localonto: a file that drops a used class is held back and the stored pin stays active {third == second} {und}")
+    S.stop("lonto")
+    r = await S.cli("pilot_lonto", lc, "ontology", "apply", "--accept-breaking")
+    out = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
+    check(r.returncode == 0 and out.get("applied") is True, f"localonto: apply --accept-breaking moves to the new file {r.stdout[-200:]} {r.stderr[-200:]}")
+
+
+async def g_win(S):
+    pid = S.procs["srv"].pid
+    want = max(4, min(32, os.cpu_count() or 4))
+    ps = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine"], capture_output=True, text=True).stdout.split()
+    n = len(ps)
+    check(n == want, f"win: the engine pool defaults to the CPU count, 4 to 32 ({n} engines, want {want})")
+    if not shutil.which("zig"):
+        check(False, "win: zig available to cross-compile the Windows engine")
+        return
+    wb = os.path.join(ROOT, "build", "win")
+    os.makedirs(os.path.join(wb, "lib"), exist_ok=True)
+    names = set()
+    for d in ("engine", "vendor/sparql-c"):
+        for dp, _, fn in os.walk(os.path.join(ROOT, d)):
+            for x in fn:
+                if x.endswith(".c"):
+                    with open(os.path.join(dp, x), errors="replace") as f:
+                        names |= set(re.findall(r"\b(PQ[A-Za-z]+|lo_[a-z_]+)\s*\(", f.read()))
+    with open(os.path.join(wb, "pq.def"), "w") as f:
+        f.write("LIBRARY libpq.dll\nEXPORTS\n" + "".join(n + "\n" for n in sorted(names)))
+    r = await asyncio.to_thread(subprocess.run, ["zig", "dlltool", "-d", os.path.join(wb, "pq.def"), "-l", os.path.join(wb, "lib", "libpq.a"), "-m", "i386:x86-64"],
+                                capture_output=True, text=True)
+    check(r.returncode == 0, f"win: import library for libpq {r.stderr[-300:]}")
+    exe = os.path.join(wb, "bin", "onto-engine.exe")
+    if os.path.exists(exe):
+        os.remove(exe)
+    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "win"], cwd=ROOT, capture_output=True, text=True)
+    head = open(exe, "rb").read(2) if os.path.exists(exe) else b""
+    check(r.returncode == 0 and head == b"MZ", f"win: make win cross-compiles and links onto-engine.exe {r.returncode} {(r.stderr or r.stdout)[-600:]}")
+
+
+SRV_GROUPS = ["gprefix", "localonto", "win"]
+
+
+async def run_srv(groups, db, port):
+    S = Srv(db, port)
+    try:
+        t = time.monotonic()
+        await S.start(groups)
+        print(f"srv setup {time.monotonic() - t:.1f}s, server {S.base}", flush=True)
+        fns = {"gprefix": g_gprefix, "win": g_win}
+        for g in [g for g in ("win", "gprefix") if g in groups]:
+            t = time.monotonic()
+            try:
+                await fns[g](S)
+            except Exception as e:
+                import traceback
+                check(False, f"group {g} raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+        if "localonto" in groups:
+            t = time.monotonic()
+            try:
+                await g_localonto(S)
+            except Exception as e:
+                import traceback
+                check(False, f"group localonto raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group localonto {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await S.close()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(GROUPS + BULK_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + BULK_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(GROUPS + BULK_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + BULK_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -2844,6 +3087,12 @@ async def main():
             await run_bulk(bgroups, a.db, a.port + 200)
         except Exception as e:
             check(False, f"bulk raised {type(e).__name__}: {str(e)[:400]}")
+    sgroups = [g for g in groups if g in SRV_GROUPS]
+    if sgroups:
+        try:
+            await run_srv(sgroups, a.db, a.port + 300)
+        except Exception as e:
+            check(False, f"srv raised {type(e).__name__}: {str(e)[:400]}")
     if tgroups:
         try:
             seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded
