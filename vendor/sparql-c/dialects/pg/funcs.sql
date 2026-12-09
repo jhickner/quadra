@@ -899,3 +899,7 @@ begin
   end loop;
 end
 $$;
+
+create function sp_vs(bigint) returns rt language sql stable parallel safe as $$
+  select row(t.kind, t.lex, coalesce(d.lex, ''), t.lang)::rt from term t left join term d on d.id = t.dt where t.id = $1
+$$;

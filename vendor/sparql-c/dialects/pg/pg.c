@@ -84,6 +84,68 @@ static int var_slot(spc *c, const sp_node *e, const spc_scope *s, char **out) {
   return 1;
 }
 
+static int assigns(const sp_node *n, const char *name, int depth) {
+  if (!n || depth > 400) return 0;
+  if ((n->type == SP_A_EXTEND || n->type == SP_N_AS) && n->nkids > 1 && n->kids[1] && n->kids[1]->type == SP_N_VAR && n->kids[1]->s &&
+      !strcmp(n->kids[1]->s, name))
+    return 1;
+  if (n->sub && assigns(n->sub->algebra, name, depth + 1)) return 1;
+  for (int i = 0; i < n->nkids; i++)
+    if (assigns(n->kids[i], name, depth + 1)) return 1;
+  return 0;
+}
+
+static int stored_var(spc *c, const sp_node *e) {
+  if (e->type != SP_N_VAR || !c->q || !c->q->algebra) return 0;
+  const char *vn = spc_var_name(c, spc_var_id(c, e));
+  if (!vn) return 0;
+  if (vn[0] == '_') return 1;
+  return vn[0] == '?' && !assigns(c->q->algebra, vn + 1, 0);
+}
+
+static int simple_lit(const sp_node *n) { return n->type == SP_N_LIT && !(n->lang && n->lang[0]) && (!n->dt || !strcmp(n->dt, XSD "string")); }
+
+static int str_fast(spc *c, spc_sb *b, const sp_node *e, const spc_scope *s) {
+  if (e->type != SP_N_CALL || e->nkids != 2 || (e->op != SP_F_STRSTARTS && e->op != SP_F_STRENDS && e->op != SP_F_CONTAINS)) return 0;
+  const sp_node *a = e->kids[0], *lit = e->kids[1];
+  int str = a->type == SP_N_CALL && a->op == SP_F_STR && a->nkids == 1;
+  if (str) a = a->kids[0];
+  if (!simple_lit(lit) || !stored_var(c, a)) return 0;
+  char *x = 0;
+  if (!var_slot(c, a, s, &x)) return 0;
+  spc_sb_appendall(b, "(select case when ");
+  if (str) spc_sb_appendall(b, "sp_t.kind in (1, 3)");
+  else {
+    const spd_pg_host *h = c->dctx;
+    long long ds = h->intern(h->ctx, 1, XSD "string", "", ""), dl = h->intern(h->ctx, 1, RDFNS "langString", "", "");
+    if (ds < 0 || dl < 0) {
+      spc_free(x);
+      spc_error(c, spc_mprintf("internal: cannot intern a constant term"));
+      return 1;
+    }
+    spc_sb_appendf(b, "sp_t.kind = 3 and sp_t.dt in (%lld, %lld)", ds, dl);
+  }
+  spc_sb_appendall(b, " then ");
+  const char *v = lit->s ? lit->s : "";
+  if (e->op == SP_F_STRSTARTS) {
+    spc_sb_appendall(b, "starts_with(sp_t.lex, ");
+    sqlstr(b, v);
+    spc_sb_appendall(b, ")");
+  } else if (e->op == SP_F_CONTAINS) {
+    spc_sb_appendall(b, "strpos(sp_t.lex, ");
+    sqlstr(b, v);
+    spc_sb_appendall(b, ") > 0");
+  } else {
+    int n = 0;
+    for (const unsigned char *p = (const unsigned char *)v; *p; p++) n += (*p & 0xc0) != 0x80;
+    spc_sb_appendf(b, "right(sp_t.lex, %d) = ", n);
+    sqlstr(b, v);
+  }
+  spc_sb_appendf(b, " end from term sp_t where sp_t.id = %s)", x);
+  spc_free(x);
+  return 1;
+}
+
 static void cmp(spc *c, spc_sb *b, const sp_node *e, const spc_scope *s, const char *op) {
   spc_sb_appendall(b, "sp_cmp(");
   ev(c, b, e->kids[0], s);
@@ -108,6 +170,7 @@ static int eq_fast(spc *c, spc_sb *b, const sp_node *l, const sp_node *r, const 
 
 static void eb(spc *c, spc_sb *b, const sp_node *e, const spc_scope *s) {
   if (c->rc) return;
+  if (str_fast(c, b, e, s)) return;
   if (!is_boolish(e)) {
     spc_sb_appendall(b, "sp_ebv(");
     ev(c, b, e, s);
@@ -346,7 +409,7 @@ static void ev(spc *c, spc_sb *b, const sp_node *e, const spc_scope *s) {
   case SP_N_VAR: {
     char *x = 0;
     if (!var_slot(c, e, s, &x)) spc_sb_appendall(b, "null::rt");
-    else spc_sb_appendf(b, "sp_v(%s)", x);
+    else spc_sb_appendf(b, "%s(%s)", stored_var(c, e) ? "sp_vs" : "sp_v", x);
     spc_free(x);
     return;
   }
