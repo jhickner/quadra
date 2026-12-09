@@ -66,28 +66,12 @@ static qj *merge(quadra_arena *a, const qj *x, const qj *y) {
 static char *abspath(quadra_arena *a, const char *p) {
   const char *home = getenv("HOME");
   if (p[0] == '~' && home) p = quadra_printf(a, "%s%s", home, p + 1);
-  char cwd[4096];
-  const char *full = p[0] == '/' ? p : quadra_printf(a, "%s/%s", getcwd(cwd, sizeof cwd) ? cwd : ".", p);
-  char *parts[512];
-  int n = 0;
-  char *d = quadra_strdup(a, full), *save = 0;
-  for (char *t = strtok_r(d, "/", &save); t && n < 512; t = strtok_r(0, "/", &save)) {
-    if (!strcmp(t, ".")) continue;
-    if (!strcmp(t, "..")) {
-      if (n) n--;
-      continue;
-    }
-    parts[n++] = t;
-  }
-  quadra_buf b = {0};
-  for (int i = 0; i < n; i++) quadra_buf_printf(&b, "/%s", parts[i]);
-  if (!b.n) quadra_buf_put(&b, "/");
-  char *r = quadra_buf_take(&b, a);
+  char *r = quadra_path_resolve(a, 0, p);
   char *real = quadra_realpath(a, r);
   return real ? real : r;
 }
 
-static const char *join(quadra_arena *a, const char *base, const char *rel) { return rel[0] == '/' ? rel : quadra_printf(a, "%s/%s", base, rel); }
+static const char *join(quadra_arena *a, const char *base, const char *rel) { return quadra_path_abs(rel) ? rel : quadra_printf(a, "%s/%s", base, rel); }
 
 static const char *fill(cl *c, const char *t, const kwt *k) {
   quadra_buf b = {0};

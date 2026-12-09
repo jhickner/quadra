@@ -424,10 +424,7 @@ quadra_app *quadra_app_new(const quadra_app_opts *o, quadra_err *e) {
   if (!ap) ap = "var/artifacts";
   char *home = getenv("HOME");
   if (ap[0] == '~' && home) ap = quadra_printf(a, "%s%s", home, ap + 1);
-  if (ap[0] != '/') {
-    char cwd[4096];
-    if (getcwd(cwd, sizeof cwd)) ap = quadra_printf(a, "%s/%s", cwd, ap);
-  }
+  ap = quadra_path_resolve(a, 0, ap);
   app->adir = quadra_strdup(a, ap);
   quadra_mkdirs(app->adir);
   app->meta_n = -1;

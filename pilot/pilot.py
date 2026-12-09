@@ -4931,7 +4931,7 @@ def lonto_files(d, ext_classes):
             with open(os.path.join(src, name, ver, n)) as f:
                 t = f.read()
             if n == "ontology.yaml":
-                t = re.sub(r"imports:\n(  - .*\n?)+", "imports:\n  - {local: ../upper}\n", t)
+                t = re.sub(r"imports:\n(  - .*\n?)+", lambda _: "imports:\n  - {local: '..\\upper'}\n", t)
             with open(os.path.join(od, n), "w") as f:
                 f.write(t)
     with open(os.path.join(d, "ext.ttl"), "w") as f:
@@ -4939,7 +4939,7 @@ def lonto_files(d, ext_classes):
                 + "".join(f'ext:{c} a owl:Class ; rdfs:label "{c}" .\n' for c in ext_classes))
     with open(os.path.join(ROOT, "examples", "two-teams", "ce.yaml")) as f:
         t = f.read()
-    t = re.sub(r"ontology:\n(  .*\n)+", "ontology:\n  local: ce\n  imports:\n    - {local: ext.ttl, name: ext, prefix: ext, namespace: \"https://example.org/onto/ext#\"}\n", t)
+    t = re.sub(r"ontology:\n(  .*\n)+", lambda _: f"ontology:\n  local: ./ce\n  imports:\n    - {{local: '{os.path.join(d, 'ext.ttl')}', name: ext, prefix: ext, namespace: \"https://example.org/onto/ext#\"}}\n", t)
     t = re.sub(r"catalog:\n(  .*\n)+", "", t)
     t = re.sub(r"embeddings:\n(  .*\n)+", "", t)
     p = os.path.join(d, "config.yaml")
@@ -5157,6 +5157,25 @@ async def g_win(S):
     qexe = exes[-1]
     img = open(qexe, "rb").read().lower() if os.path.exists(qexe) else b""
     check(b"api-ms-win-crt-stdio" in img and b"msvcrt.dll" not in img, f"win: quadra.exe links the UCRT runtime, not msvcrt ({os.path.basename(qexe)}, {len(img)} bytes)")
+    gcc = shutil.which("x86_64-w64-mingw32-gcc")
+    if not gcc:
+        check(False, "win: x86_64-w64-mingw32-gcc available to cross-compile with gcc warnings")
+        return
+    gb = os.path.join(ROOT, "build", "win-gcc")
+    gexe = os.path.join(gb, "bin", "quadra.exe")
+    shutil.rmtree(os.path.join(gb, "obj", "quadra"), ignore_errors=True)
+    if os.path.exists(os.path.join(gb, "obj", "qshacl.o")):
+        os.remove(os.path.join(gb, "obj", "qshacl.o"))
+    if os.path.exists(gexe):
+        os.remove(gexe)
+    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_AR={gcc[:-3]}ar", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
+                                cwd=ROOT, capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    warn = sorted(set(re.findall(r"-W(?:error=)?([a-z-]+)\]", out)))
+    head = open(gexe, "rb").read(2) if os.path.exists(gexe) else b""
+    check(r.returncode == 0 and head == b"MZ" and not warn, f"win: mingw gcc builds quadra.exe with -Wall -Wextra -Werror (clobbered, format, use-after-free) {r.returncode} {warn} {out[-600:]}")
+    nm = subprocess.run([gcc[:-3] + "nm", gexe], capture_output=True, text=True).stdout if head else ""
+    check(head and "__mingw_vsnprintf" not in nm and "__mingw_printf" not in nm, "win: quadra.exe formats through the UCRT printf, not mingw's")
 
 
 SRV_GROUPS = ["gprefix", "localonto", "win"]

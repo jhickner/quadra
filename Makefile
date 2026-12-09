@@ -15,6 +15,8 @@ MBED_INC := -isystem $(MBED_SRC)/include -DMBEDTLS_USER_CONFIG_FILE='"tls_config
 EMBED ?= $(if $(EXE),0,1)
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 WIN_CC ?= zig cc -target x86_64-windows-gnu
+WINDEFS := -D__USE_MINGW_SETJMP_NON_SEH -D__USE_MINGW_ANSI_STDIO=0
+WCC = $(WIN_CC) $(WINDEFS)
 WIN_AR ?= zig ar
 WIN_PQ ?= $(B)/win/lib
 
@@ -27,6 +29,7 @@ B := $(abspath build)
 OPT := -O2 -g -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE
 LDOPT := $(if $(filter Linux,$(UNAME)),-pie $(RELRO))
 endif
+OPT += $(if $(EXE),$(WINDEFS))
 
 SRC := $(abspath vendor/sparql-c)
 SB := $(B)/sparql-c
@@ -46,13 +49,13 @@ MBED := $(B)/mbedtls/libmbedtls.a
 EMBED_LIB := $(QEMBED)/build/embed/libqembed.a
 EMBED_MODEL := $(QEMBED)/build/models/nomic-embed-text.gguf
 
-WB := $(B)/win
+WB ?= $(B)/win
 
 .PHONY: all quadra engine pgvector embed vendor vendor-shacl fuzz clean win FORCE
 
 all: quadra engine $(if $(EXE),,pgvector)
 
-quadra: $(B)/bin/quadra
+quadra: $(B)/bin/quadra$(EXE)
 
 engine: $(B)/bin/onto-engine$(EXE)
 
@@ -87,13 +90,13 @@ $(B)/lib/libsparql_pg.a: $(SPARQL_SRCS)
 	cp $(SB)/lib/libsparql_pg.a $@
 	@touch $@
 
-$(B)/bin/embed-assets: quadra/tools/embed.c
+$(B)/bin/embed-assets$(EXE): quadra/tools/embed.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -o $@ $<
 
-$(B)/gen/assets.c: $(B)/bin/embed-assets $(WEB) onto/schema.sql
+$(B)/gen/assets.c: $(B)/bin/embed-assets$(EXE) $(WEB) onto/schema.sql
 	@mkdir -p $(dir $@)
-	$(B)/bin/embed-assets $@ schema.sql=onto/schema.sql $(foreach f,$(WEB),$(f)=$(f))
+	$(B)/bin/embed-assets$(EXE) $@ schema.sql=onto/schema.sql $(foreach f,$(WEB),$(f)=$(f))
 
 $(B)/gen/embed.flag: FORCE
 	@mkdir -p $(dir $@)
@@ -117,7 +120,7 @@ $(1): $(A2SRC) $(wildcard $(A2)/src/*.h $(A2)/src/blake2/*.h $(A2)/include/*.h)
 endef
 
 $(eval $(call argon2_lib,$(B)/obj/argon2.a,$(CC) $(OPT),ar))
-$(eval $(call argon2_lib,$(WB)/obj/argon2.a,$(WIN_CC) -O2,$(WIN_AR)))
+$(eval $(call argon2_lib,$(WB)/obj/argon2.a,$(WCC) -O2,$(WIN_AR)))
 
 $(B)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 	@mkdir -p $(dir $@)
@@ -138,7 +141,7 @@ $(1): $(MBED_SRC)/library/ssl_tls.c quadra/tls_config.h
 endef
 
 $(eval $(call mbed_lib,$(MBED),$(CC) $(OPT),ar))
-$(eval $(call mbed_lib,$(WB)/mbedtls/libmbedtls.a,$(WIN_CC) -O2,$(WIN_AR)))
+$(eval $(call mbed_lib,$(WB)/mbedtls/libmbedtls.a,$(WCC) -O2,$(WIN_AR)))
 
 $(EMBED_LIB):
 	$(MAKE) -C $(QEMBED)/embed lib
@@ -146,9 +149,9 @@ $(EMBED_LIB):
 $(EMBED_MODEL):
 	$(MAKE) -C $(QEMBED)/embed model
 
-$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
+$(B)/bin/quadra$(EXE): $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
+	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) -L$(PG_LIB) -lpq -lm -lpthread $(if $(EXE),-lws2_32 -lbcrypt -lcrypt32) $(EMBED_LIBS) $(LDOPT)
 
 $(B)/bin/onto-engine$(EXE): engine/onto-engine.c $(B)/lib/libsparql_pg.a
 	@mkdir -p $(dir $@)
@@ -157,8 +160,8 @@ $(B)/bin/onto-engine$(EXE): engine/onto-engine.c $(B)/lib/libsparql_pg.a
 $(WB)/bin/onto-engine.exe: engine/onto-engine.c FORCE
 	@mkdir -p $(WB)/tools $(dir $@)
 	@printf '#!/bin/sh\nexec $(WIN_AR) "$$@"\n' > $(WB)/tools/ar && chmod +x $(WB)/tools/ar
-	PATH="$(WB)/tools:$$PATH" $(MAKE) -C $(SRC) B=$(WB)/sparql-c CC="$(WIN_CC)" $(WB)/sparql-c/lib/libsparql_pg.a
-	$(WIN_CC) -O2 -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(WB)/sparql-c/lib/libsparql_pg.a -L$(WIN_PQ) -lpq
+	PATH="$(WB)/tools:$$PATH" $(MAKE) -C $(SRC) B=$(WB)/sparql-c CC="$(WCC)" $(WB)/sparql-c/lib/libsparql_pg.a
+	$(WCC) -O2 -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(WB)/sparql-c/lib/libsparql_pg.a -L$(WIN_PQ) -lpq
 
 FUZZ_CC ?= xcrun clang
 FUZZ_CXX ?= xcrun clang++
@@ -199,23 +202,23 @@ WOBJ := $(QSRC:quadra/%.c=$(WB)/obj/quadra/%.o)
 $(WB)/sparql-c/lib/libsparql_pg.a: FORCE
 	@mkdir -p $(WB)/tools
 	@printf '#!/bin/sh\nexec $(WIN_AR) "$$@"\n' > $(WB)/tools/ar && chmod +x $(WB)/tools/ar
-	PATH="$(WB)/tools:$$PATH" $(MAKE) -s -C $(SRC) B=$(WB)/sparql-c CC="$(WIN_CC)" $(WB)/sparql-c/lib/libsparql_pg.a
+	PATH="$(WB)/tools:$$PATH" $(MAKE) -s -C $(SRC) B=$(WB)/sparql-c CC="$(WCC)" $(WB)/sparql-c/lib/libsparql_pg.a
 
 $(WB)/obj/quadra/%.o: quadra/%.c quadra/*.h $(MBED_SRC)/library/ssl_tls.c
 	@mkdir -p $(dir $@)
-	$(WIN_CC) -O2 $(WARN) -D_POSIX_C_SOURCE=200809L -DQUADRA_SHACL $(INC) -c $< -o $@
+	$(WCC) -O2 $(WARN) -D_POSIX_C_SOURCE=200809L -DQUADRA_SHACL $(INC) -c $< -o $@
 
 $(WB)/obj/qshacl.o: $(QS)/src/*.c $(QS)/src/*.h $(QS)/include/*.h
 	@mkdir -p $(dir $@)
-	$(WIN_CC) -O2 -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -I$(QS)/src $(INC) -c $(QS)/src/qshacl.c -o $@
+	$(WCC) -O2 -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -I$(QS)/src $(INC) -c $(QS)/src/qshacl.c -o $@
 
 $(WB)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 	@mkdir -p $(dir $@)
-	$(WIN_CC) -O2 -Iquadra -c $< -o $@
+	$(WCC) -O2 -Iquadra -c $< -o $@
 
 $(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a
 	@mkdir -p $(dir $@)
-	$(WIN_CC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
+	$(WCC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
 
 clean:
 	rm -rf build build-san build-fuzz

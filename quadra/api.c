@@ -129,6 +129,13 @@ static void audit(quadra_ctx *x, const qj *p, const char *action, const char *ta
   audit_d(x, p, action, target, result, error, rule, "");
 }
 
+static void audit_quiet(quadra_ctx *x, const qj *p, const char *action, const char *target, const char *result, const char *error, const char *rule) {
+  jmp_buf jb, *old = x->jb;
+  x->jb = &jb;
+  if (!setjmp(jb)) audit(x, p, action, target, result, error, rule);
+  x->jb = old;
+}
+
 static long long ver(call *c) {
   quadra_ctx *x = c->x;
   const char *v = qp(c, "version");
@@ -2811,10 +2818,7 @@ static void sparql_ep(call *c) {
     qj *extra = x->err.extra;
     int st = x->err.status >= 400 && x->err.status < 600 ? x->err.status : 400;
     quadra_rollback(x);
-    jmp_buf jb2;
-    x->jb = &jb2;
-    if (!setjmp(jb2)) audit(x, p, "sparql", "", "rejected", msg, 0);
-    x->jb = old;
+    audit_quiet(x, p, "sparql", "", "rejected", msg, 0);
     if (!c->r->started) send_err(c, st, msg, extra);
     return;
   }
@@ -2890,6 +2894,71 @@ static void serve_static(call *c, const char *name, int index) {
   quadra_resp_send(c->r, 200, mt ? mt : "application/octet-stream", index ? "Cache-Control: no-cache\r\n" : 0, a->data, a->len);
 }
 
+static const route *find_route(call *c, const char *path, int *partial) {
+  quadra_ctx *x = c->x;
+  quadra_req *r = c->r;
+  for (const route *rt = ROUTES; rt->method; rt++) {
+    call t = *c;
+    if (!match(rt->path, path, &t, A_)) continue;
+    *partial = 1;
+    if (strcmp(rt->method, r->method) && !(r->head_only && !strcmp(rt->method, "GET"))) continue;
+    *c = t;
+    return rt;
+  }
+  return 0;
+}
+
+static void run_route(call *c, const route *hit) {
+  quadra_ctx *x = c->x;
+  quadra_req *r = c->r;
+  qj *volatile p = 0;
+  jmp_buf jb;
+  x->jb = &jb;
+  if (setjmp(jb)) {
+    char msg[512];
+    snprintf(msg, sizeof msg, "%s", x->err.msg);
+    qj *extra = x->err.extra;
+    int st = x->err.status >= 400 && x->err.status < 600 ? x->err.status : 500;
+    if (x->holds_apply) {
+      x->holds_apply = 1;
+      quadra_unlock_apply(x);
+    }
+    quadra_rollback(x);
+    if (hit->action) {
+      const char *act, *t = audit_target(c, hit->action, &act);
+      const char *rule = 0;
+      qj *rl = qj_get(extra, "rules");
+      if (qj_len(rl)) {
+        quadra_buf rb = {0};
+        qj *v;
+        QJ_EACH(i, v, rl) quadra_buf_printf(&rb, "%s%s", i ? "," : "", qj_s(v));
+        rule = quadra_buf_take(&rb, A_);
+      }
+      audit_quiet(x, p, act, t, st >= 500 ? "error" : "rejected", msg, rule);
+    }
+    x->jb = 0;
+    if (!r->started) send_err(c, st, msg, extra);
+    return;
+  }
+  if (hit->auth) {
+    int ust;
+    p = who(x, r, &ust, &c->csrf);
+    if (!p) {
+      x->jb = 0;
+      send_err(c, ust, unauth_msg(ust), 0);
+      return;
+    }
+  }
+  c->p = p;
+  qj *out = hit->fn(c);
+  if (hit->action) {
+    const char *act, *t = audit_target(c, hit->action, &act);
+    audit_d(x, p, act, t, "ok", "", c->audit_rule, c->audit_detail);
+  }
+  x->jb = 0;
+  if (!r->started) send_json(c, c->status, out ? out : qj_null(A_));
+}
+
 void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
   (void)ctx;
   call c;
@@ -2927,17 +2996,8 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
     serve_static(&c, "web/index.html", 1);
     return;
   }
-  const route *hit = 0;
   int partial = 0;
-  for (const route *rt = ROUTES; rt->method; rt++) {
-    call t = c;
-    if (!match(rt->path, path, &t, A_)) continue;
-    partial = 1;
-    if (strcmp(rt->method, r->method) && !(r->head_only && !strcmp(rt->method, "GET"))) continue;
-    hit = rt;
-    c = t;
-    break;
-  }
+  const route *hit = find_route(&c, path, &partial);
   if (!hit) {
     qj *ex = obj(x);
     qj_set(ex, "path", qj_str(A_, path));
@@ -2947,52 +3007,5 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
     } else send_err(&c, 404, "not found", ex);
     return;
   }
-  qj *volatile p = 0;
-  jmp_buf jb;
-  x->jb = &jb;
-  if (setjmp(jb)) {
-    char msg[512];
-    snprintf(msg, sizeof msg, "%s", x->err.msg);
-    qj *extra = x->err.extra;
-    int st = x->err.status >= 400 && x->err.status < 600 ? x->err.status : 500;
-    if (x->holds_apply) {
-      x->holds_apply = 1;
-      quadra_unlock_apply(x);
-    }
-    quadra_rollback(x);
-    if (hit->action) {
-      const char *act, *t = audit_target(&c, hit->action, &act);
-      const char *rule = 0;
-      qj *rl = qj_get(extra, "rules");
-      if (qj_len(rl)) {
-        quadra_buf rb = {0};
-        qj *v;
-        QJ_EACH(i, v, rl) quadra_buf_printf(&rb, "%s%s", i ? "," : "", qj_s(v));
-        rule = quadra_buf_take(&rb, A_);
-      }
-      jmp_buf jb2;
-      x->jb = &jb2;
-      if (!setjmp(jb2)) audit(x, p, act, t, st >= 500 ? "error" : "rejected", msg, rule);
-    }
-    x->jb = 0;
-    if (!r->started) send_err(&c, st, msg, extra);
-    return;
-  }
-  if (hit->auth) {
-    int ust;
-    p = who(x, r, &ust, &c.csrf);
-    if (!p) {
-      x->jb = 0;
-      send_err(&c, ust, unauth_msg(ust), 0);
-      return;
-    }
-  }
-  c.p = p;
-  qj *out = hit->fn(&c);
-  if (hit->action) {
-    const char *act, *t = audit_target(&c, hit->action, &act);
-    audit_d(x, p, act, t, "ok", "", c.audit_rule, c.audit_detail);
-  }
-  x->jb = 0;
-  if (!r->started) send_json(&c, c.status, out ? out : qj_null(A_));
+  run_route(&c, hit);
 }
