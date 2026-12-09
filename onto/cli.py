@@ -41,7 +41,7 @@ def db_cmd(a):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="data-graph-server", description="Team data graph server: Git-pinned ontology, validated loads, change sets and approvals over Postgres, SPARQL 1.1 with SERVICE, quadra:similar() vector similarity and quadra:knn nearest-neighbour search on pgvector HNSW (PREFIX quadra: <urn:quadra:>; embeddings: in the config). Queries run as a read-only database role (ONTO_READ_PG_URL to supply your own).")
-    ap.add_argument("--config", default=os.environ.get("ONTO_CONFIG", os.path.join(ROOT, "examples", "two-teams", "firmware.yaml")), help="instance config YAML")
+    ap.add_argument("--config", default=os.environ.get("ONTO_CONFIG") or None, help="instance config YAML (none: empty instance, no sign-in)")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"), help="Postgres URL")
     ap.add_argument("--schema", default=os.environ.get("ONTO_SCHEMA", "onto"), help="dataset schema")
     ap.add_argument("--engine", default=default_path(), help="onto-engine binary")

@@ -7,6 +7,9 @@ instance:
   base_iri: "https://example.org/data/ce/"
   graph_pattern: "https://example.org/data/ce/graph/{key}"
 
+auth:
+  mode: users
+
 dev:
   fixture_logins: true
   reset: true

@@ -283,7 +283,7 @@ class Auth:
         return p, tok
 
     async def setup_open(self):
-        return self.mode == "users" and await self.admin_count() == 0
+        return self.mode == "users" and not self.fixtures and await self.admin_count() == 0
 
     async def setup(self, b, ip):
         if self.mode == "none":

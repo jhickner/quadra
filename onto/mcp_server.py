@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 
 
 def config_path():
-    return os.environ.get("ONTO_CONFIG", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples", "two-teams", "firmware.yaml"))
+    return os.environ.get("ONTO_CONFIG") or None
 
 
 class Client:

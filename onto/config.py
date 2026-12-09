@@ -260,5 +260,7 @@ class Config:
 
 
 def load(path):
+    if not path:
+        return Config("", None)
     with open(os.path.expanduser(path)) as f:
         return Config(f.read(), path)

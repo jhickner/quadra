@@ -25,7 +25,7 @@ static const char *USAGE =
     "Queries run as a read-only database role (ONTO_READ_PG_URL to supply your own).\n"
     "\n"
     "options:\n"
-    "  --config YAML   instance config (ONTO_CONFIG, default examples/two-teams/firmware.yaml)\n"
+    "  --config YAML   instance config (ONTO_CONFIG; none: empty instance, no sign-in)\n"
     "  --db URL        Postgres URL (ONTO_PG_URL)\n"
     "  --schema NAME   dataset schema (ONTO_SCHEMA, default onto)\n"
     "\n"
@@ -236,7 +236,7 @@ static int cmd_db(args *a) {
 }
 
 int main(int argc, char **argv) {
-  const char *config = env("ONTO_CONFIG", "examples/two-teams/firmware.yaml");
+  const char *config = env("ONTO_CONFIG", "");
   const char *db = env("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto");
   const char *schema = env("ONTO_SCHEMA", "onto");
   int i = 1;

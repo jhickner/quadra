@@ -5,6 +5,9 @@ instance:
   graph_pattern: "https://example.org/fw/graph/{key}"
   skolem_pattern: "https://example.org/fw/{module}/genid/{hash}"
 
+auth:
+  mode: users
+
 dev:
   fixture_logins: true
   reset: true

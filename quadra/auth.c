@@ -428,7 +428,7 @@ qj *quadra_auth_open_session(quadra_ctx *x, const qj *u, const char *ip, const c
   return p;
 }
 
-int quadra_auth_setup_open(quadra_ctx *x) { return !AU.none && quadra_auth_admin_count(x, 0) == 0; }
+int quadra_auth_setup_open(quadra_ctx *x) { return !AU.none && !fixtures(x) && quadra_auth_admin_count(x, 0) == 0; }
 
 qj *quadra_auth_setup(quadra_ctx *x, const qj *b, const char *ip, const char **tok) {
   if (AU.none) quadra_raise(x, 400, "sign-in is off: auth mode is none");

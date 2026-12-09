@@ -1299,7 +1299,7 @@ async def g_inst(browser, base):
     fac = (await api("/api/search?size=1"))["facets"]["type"]
     cls = fac[0]["value"]
     t = await api("/api/terms?iri=" + quote(cls, safe=""))
-    cnt = await pg.evaluate("(q) => fetch('/api/query', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({query: q})}).then((r) => r.json())",
+    cnt = await pg.evaluate("(q) => fetch('/api/session', {credentials: 'same-origin'}).then((r) => r.json()).then((s) => fetch('/api/query', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': s.csrf || ''}, body: JSON.stringify({query: q})})).then((r) => r.json())",
                             "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?i a <%s> } }" % cls)
     cn = int(cnt["rows"][0][0]["value"])
     qreqs.clear()
@@ -4715,7 +4715,7 @@ async def g_fresh(S, browser):
         s0 = await seq(pu)
         await pu.click(".login-form button[type=submit]")
         await wait_ready(pu, "login", s0)
-        check("wrong username or password" in await pu.inner_text("[data-autherr]"), "fresh: bad sign-in shows the server error")
+        check("wrong username or password" in (await pu.inner_text("[data-autherr]")).lower(), "fresh: bad sign-in shows the server error")
         await pu.fill("#lp", PW)
         await pu.click(".login-form button[type=submit]")
         await wait_ready(pu, "audit", -1)
@@ -4764,9 +4764,203 @@ async def run_auth(groups, db, port):
         S.close()
 
 
+EMPTY_GROUPS = ["empty"]
+EMPTY_NONE = "urn:quadra:pilot:none"
+EMPTY_SIZES = [(1440, 900), (1024, 768), (390, 844)]
+EMPTY_VIEWS = [("workbench", "/"), ("search", "/search"), ("search-q", "/search?q=rail"), ("term", "/term?iri=" + urllib.parse.quote(EMPTY_NONE)),
+               ("approvals", "/approvals"), ("changesets", "/changesets"), ("promotions", "/promotions"), ("query", "/query"),
+               ("query-run", "/query?" + urllib.parse.urlencode({"text": "SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 10", "run": "1"})), ("versions", "/versions"),
+               ("diff", "/versions?from=0&to=0"), ("rules", "/rules"), ("rule-new", "/rules?sel=new&edit=1"), ("workspaces", "/workspaces"),
+               ("deprecations", "/deprecations"), ("audit", "/audit")]
+EMPTY_EXPECTED_404 = ("/api/terms?iri=", "/api/terms/preview?iri=")
+
+
+class Empty:
+    def __init__(self, db, port):
+        self.db = db
+        self.port = free_port(port)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.dir = os.path.join(SHOTS, "empty")
+        self.env = {k: v for k, v in os.environ.items() if k != "ONTO_CONFIG" and not k.startswith("DGS_")}
+        self.env.update(ONTO_PG_URL=db, ONTO_SCHEMA="pilot_empty", PYTHONPATH=ROOT)
+        self.env.pop("QUADRA_EMBED_MODEL", None)
+        self.env.pop("QUADRA_AUTH", None)
+        self.proc = None
+
+    async def cli(self, *args):
+        return await asyncio.to_thread(subprocess.run, cli_cmd(*args), cwd=self.dir, env=self.env, capture_output=True, text=True)
+
+    async def start(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+        os.makedirs(self.dir)
+        r = await self.cli("init", "--reset")
+        check(r.returncode == 0, f"empty: init with no config and no --example {r.stderr[-300:]}")
+        self.proc = subprocess.Popen(cli_cmd("serve", "--port", str(self.port)), cwd=self.dir, env=self.env,
+                                     stdout=open(os.path.join(SHOTS, "server-empty.log"), "w"), stderr=subprocess.STDOUT)
+        if not await wait_http(self.base + "/api/session", self.proc):
+            raise RuntimeError("empty server did not start " + open(os.path.join(SHOTS, "server-empty.log")).read()[-500:])
+        self.A = Api(self.base)
+        self.c = httpx.AsyncClient(base_url=self.base, timeout=30)
+
+    async def close(self):
+        if getattr(self, "c", None):
+            await self.c.aclose()
+        if getattr(self, "A", None):
+            await self.A.close()
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+async def g_empty_api(E):
+    c = E.c
+    s = await j(await c.get("/api/session"))
+    check(s.get("person", {}).get("id") == "admin" and s.get("head") == 0, f"empty: session opens without sign-in at version 0 {str(s)[:200]}")
+    check(all(v in (0, False) for k, v in s.get("counts", {}).items() if k != "rules"), f"empty: session counts are zero {s.get('counts')}")
+    check(not s.get("instance", {}).get("namespaces") and not s.get("instance", {}).get("modules") and s.get("instance", {}).get("dev", {}).get("logins") == 0,
+          f"empty: no example namespaces, modules or fixture logins {str(s.get('instance'))[:200]}")
+    r = await c.post("/sparql", content="SELECT (COUNT(*) AS ?n) WHERE { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } }",
+                     headers={"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"})
+    check(r.status_code == 200 and r.json()["results"]["bindings"][0]["n"]["value"] == "0", f"empty: the store holds no triples {r.status_code} {r.text[:200]}")
+    gets = ["/api/versions?releases=1&size=20", "/api/versions?size=8", "/api/graphs", "/api/embeddings", "/api/search?q=rail", "/api/search?q=",
+            "/api/changesets", "/api/changesets?state=open", "/api/changesets/counts", "/api/changesets?action=promote", "/api/queries", "/api/queries?scope=team",
+            "/api/rules", "/api/workspaces?page=1", "/api/deprecations?page=1", "/api/audit", "/api/events", "/api/diff?from=0&to=0&size=200",
+            "/api/diff/count?from=0&to=0", "/api/ontology", "/api/catalog", "/api/config", f"/api/terms/count?iri={urllib.parse.quote(EMPTY_NONE)}&tab=facts",
+            f"/api/comments?limit=100&target={urllib.parse.quote(EMPTY_NONE)}", f"/api/terms/facts?iri={urllib.parse.quote(EMPTY_NONE)}&dir=out"]
+    res = await asyncio.gather(*[c.get(u) for u in gets])
+    bad = [(u, r.status_code, r.text[:120]) for u, r in zip(gets, res) if r.status_code != 200]
+    check(not bad, f"empty: every list endpoint answers 200 on an empty store {bad[:4]}")
+    lists = {u: r.json() for u, r in zip(gets, res) if r.status_code == 200}
+    v = lists.get("/api/versions?releases=1&size=20", {})
+    check(v.get("items") == [] and v.get("releases") == 0, f"empty: no releases {str(v)[:160]}")
+    cs = lists.get("/api/changesets", {})
+    check(cs.get("items") == [] and cs.get("total") == 0, f"empty: no change sets {str(cs)[:160]}")
+    check(lists.get("/api/graphs", {}).get("items") == [], f"empty: no graphs {str(lists.get('/api/graphs'))[:160]}")
+    e = lists.get("/api/embeddings", {})
+    check(e.get("models") == [], f"empty: no embedding models {str(e)[:160]}")
+    for q in ('PREFIX quadra: <urn:quadra:>\nSELECT ?node ?score WHERE { ?node quadra:similar ("rail" ?score) } ORDER BY DESC(?score) LIMIT 20',
+              "SELECT ?s ?p ?o WHERE { ?s ?p ?o } LIMIT 10"):
+        r = await c.post("/api/query", json={"query": q, "page": 1, "size": 20})
+        b = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        check(r.status_code == 200 and b.get("rows") == [] and b.get("total") == 0, f"empty: {q.split()[-6]} query returns zero rows {r.status_code} {r.text[:200]}")
+
+
+EMPTY_JS = r"""() => {
+  const over = document.scrollingElement.scrollWidth - innerWidth;
+  const clipped = [...document.querySelectorAll('button, a, input, select, .chip, .big, .wb-pill, .wb-ms')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > innerWidth + 1).map((e) => (e.id || e.className || e.tagName) + ':' + Math.round(e.getBoundingClientRect().right));
+  const text = document.body.innerText;
+  const bad = ['undefined', 'NaN', '[object Object]', 'null'].filter((w) => new RegExp('(^|\\W)' + w.replace(/[\[\]]/g, '\\$&') + '(\\W|$)').test(text));
+  return { over, clipped: clipped.slice(0, 6), bad, ready: document.documentElement.dataset.ready || '' };
+}"""
+
+
+async def g_empty_ui(browser, E, theme, w, h):
+    ctx = await browser.new_context(viewport={"width": w, "height": h})
+    ctx.set_default_timeout(8000)
+    await ctx.add_init_script(f"if (!sessionStorage.getItem('pilot-init')) {{ sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.theme', '{theme}'); }}")
+    pg = await ctx.new_page()
+    errs, http = [], []
+    pg.on("pageerror", lambda e: errs.append(str(e)[:200]))
+    pg.on("console", lambda m: errs.append(m.text[:200]) if m.type == "error" and "404" not in m.text else None)
+    async def body(r):
+        try:
+            http.append((r.status, r.url, (await r.text())[:160]))
+        except Exception as e:
+            http.append((r.status, r.url, str(e)[:80]))
+    pg.on("response", lambda r: asyncio.ensure_future(body(r)) if r.status >= 400 and not any(x in r.url for x in EMPTY_EXPECTED_404) else None)
+    tag = f"{theme} {w}"
+    try:
+        for name, path in EMPTY_VIEWS:
+            n0, h0 = len(errs), len(http)
+            s = await seq(pg)
+            await pg.goto(E.base + path)
+            try:
+                await pg.wait_for_function("([a]) => { const r = document.documentElement.dataset.ready || ''; return r && +r.split(':')[1] > a; }", arg=[-1 if s else 0])
+            except Exception as e:
+                check(False, f"empty {tag} {name}: view signals ready {str(e)[:80]}")
+                continue
+            if name == "workbench":
+                await pg.wait_for_function("() => document.querySelector('#wbout') && (document.querySelector('#wbcattotal').textContent !== '…' || document.querySelector('#wbcat .wb-err'))")
+                ce = await pg.evaluate("() => (document.querySelector('#wbcat .wb-err') || {}).textContent || ''")
+                check(not ce, f"empty {tag} wb: catalog loads {ce[:160]!r}")
+            r = await pg.evaluate(EMPTY_JS)
+            nm = r["ready"].split(":")[0]
+            check(nm == "notfound" if name == "term" else nm not in ("error", "unreachable", "login", "notfound"), f"empty {tag} {name}: renders its view, not {nm}")
+            check(r["over"] <= 0 and not r["clipped"], f"empty {tag} {name}: fits the viewport (overflow {r['over']}, clipped {r['clipped']})")
+            check(not r["bad"], f"empty {tag} {name}: no undefined/NaN/null text {r['bad']}")
+            await pg.screenshot(path=os.path.join(E.dir, f"{name}-{w}-{theme}.png"))
+            if name == "workbench":
+                cnt = (await pg.inner_text("#wbcnt")).strip()
+                stats = (await pg.inner_text("#wbstats")).strip()
+                total = (await pg.inner_text("#wbcattotal")).strip()
+                check(stats == "0 triples · 0 graphs" and total == "0", f"empty {tag} wb: header and catalog count zero {stats!r} {total!r}")
+                check(cnt in ("0 rows", ""), f"empty {tag} wb: default query shows 0 rows {cnt!r}")
+                for v in ("json", "graph", "table"):
+                    q0 = await pseq(pg, "query")
+                    await pg.click(f"#wbview [data-v={v}]")
+                    await wait_p(pg, "query", q0)
+                    if v != "table":
+                        await pg.screenshot(path=os.path.join(E.dir, f"workbench-{v}-{w}-{theme}.png"))
+                    r = await pg.evaluate(EMPTY_JS)
+                    check(r["over"] <= 0 and not r["bad"], f"empty {tag} wb {v}: renders with no rows {r}")
+                if w < 1240:
+                    await pg.click("#wbswitch [data-to=vector]")
+                v0 = await pseq(pg, "vector")
+                await pg.fill("#wbvq", "rail")
+                await pg.press("#wbvq", "Enter")
+                await wait_p(pg, "vector", v0)
+                vt = (await pg.inner_text("#wbmatches")).strip()
+                check(vt == "0 matches" and await pg.locator("#wbmatches .wb-err").count() == 0, f"empty {tag} wb: vector search with no embeddings returns 0 matches {vt[:120]!r}")
+                await pg.screenshot(path=os.path.join(E.dir, f"workbench-vector-{w}-{theme}.png"))
+                v0 = await pseq(pg, "vector")
+                await pg.click(".wb-vtabs [data-vt=indexes]")
+                await wait_p(pg, "vector", v0)
+                check(await pg.locator("#wbvindexes .wb-err").count() == 0, f"empty {tag} wb: Indexes tab renders")
+                await pg.click(".wb-vtabs [data-vt=search]")
+                await pg.fill("#wbvq", "")
+                await pg.press("#wbvq", "Enter")
+                if w < 1240:
+                    await pg.click("#wbswitch [data-to=catalog]")
+                    if await pg.locator("#wbswitch [data-to=query]").is_visible():
+                        await pg.click("#wbswitch [data-to=query]")
+            check(len(errs) == n0, f"empty {tag} {name}: no console or page errors {errs[n0:n0 + 3]}")
+            check(len(http) == h0, f"empty {tag} {name}: every request answers 2xx {http[h0:h0 + 3]}")
+    finally:
+        await ctx.close()
+
+
+async def run_empty(groups, db, port):
+    E = Empty(db, port)
+    try:
+        t = time.monotonic()
+        await E.start()
+        print(f"empty setup {time.monotonic() - t:.1f}s, server {E.base}", flush=True)
+        await g_empty_api(E)
+        from playwright.async_api import async_playwright
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            sem = asyncio.Semaphore(1)
+
+            async def one(th, w, h):
+                async with sem:
+                    await g_empty_ui(browser, E, th, w, h)
+            res = await asyncio.gather(*[one(th, w, h) for th in ("dark", "light") for (w, h) in EMPTY_SIZES], return_exceptions=True)
+            for r in res:
+                if isinstance(r, Exception):
+                    import traceback
+                    check(False, f"empty raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            await browser.close()
+        print(f"group empty {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await E.close()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + TEAM_GROUPS + EMPTY_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + TEAM_GROUPS + EMPTY_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -4837,131 +5031,125 @@ async def main():
     if subprocess.run(["pg_isready", "-d", a.db], capture_output=True).returncode != 0:
         subprocess.run(cli_cmd("db", "start"), cwd=ROOT, env=env, check=True)
     tgroups = [g for g in groups if g in TEAM_GROUPS]
-    seeded = await ensure_seed(env, a.db)
-    port = a.port
-    while not port_free(port):
-        port += 1
-    base = f"http://127.0.0.1:{port}"
-    srv = subprocess.Popen(cli_cmd("--schema", "pilot", "serve", "--port", str(port)), cwd=ROOT, env=env,
-                           stdout=open(os.path.join(SHOTS, "server.log"), "w"), stderr=subprocess.STDOUT)
-    A = Api(base)
-    try:
-        async with httpx.AsyncClient() as c:
-            for _ in range(400):
-                try:
-                    if (await c.get(base + "/api/login/fixtures")).status_code == 200:
-                        break
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.025)
-        tb = A.as_("dev-admin")
-        await tb.post("/api/admin/clock", json={"set": T0})
-        mk = await tb.post("/api/admin/reset", json={"mark": "seed"})
-        if mk.status_code == 404:
-            await tb.post("/api/admin/mark", json={"name": "seed"})
-        t_setup = time.monotonic() - t0
-        print(f"setup {t_setup:.1f}s{' (seeded)' if seeded else ''}, server {base}", flush=True)
-        for g in ("api", "rules", "reindex", "notfound"):
-            if g in groups:
+    seeded = await ensure_seed(env, a.db) if any(g not in EMPTY_GROUPS for g in groups) else False
+    if any(g in GROUPS for g in groups):
+        port = a.port
+        while not port_free(port):
+            port += 1
+        base = f"http://127.0.0.1:{port}"
+        srv = subprocess.Popen(cli_cmd("--schema", "pilot", "serve", "--port", str(port)), cwd=ROOT, env=env,
+                               stdout=open(os.path.join(SHOTS, "server.log"), "w"), stderr=subprocess.STDOUT)
+        A = Api(base)
+        try:
+            async with httpx.AsyncClient() as c:
+                for _ in range(400):
+                    try:
+                        if (await c.get(base + "/api/login/fixtures")).status_code == 200:
+                            break
+                    except httpx.HTTPError:
+                        pass
+                    await asyncio.sleep(0.025)
+            tb = A.as_("dev-admin")
+            await tb.post("/api/admin/clock", json={"set": T0})
+            mk = await tb.post("/api/admin/reset", json={"mark": "seed"})
+            if mk.status_code == 404:
+                await tb.post("/api/admin/mark", json={"name": "seed"})
+            t_setup = time.monotonic() - t0
+            print(f"setup {t_setup:.1f}s{' (seeded)' if seeded else ''}, server {base}", flush=True)
+            for g in ("api", "rules", "reindex", "notfound"):
+                if g in groups:
+                    t = time.monotonic()
+                    await (g_api(A, base) if g == "api" else g_rules(A, base) if g == "rules" else g_notfound(A, base) if g == "notfound" else g_reindex(A, a.db))
+                    print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+                    await tb.post("/api/admin/reset", json={"mark": "seed"})
+                    await tb.post("/api/admin/clock", json={"set": T0})
+            if "codelinks" in groups:
                 t = time.monotonic()
-                await (g_api(A, base) if g == "api" else g_rules(A, base) if g == "rules" else g_notfound(A, base) if g == "notfound" else g_reindex(A, a.db))
-                print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+                await g_codelinks(base)
+                print(f"group codelinks {time.monotonic() - t:.1f}s", flush=True)
+            if "approve" in groups:
+                t = time.monotonic()
+                await g_approve(A, base)
+                print(f"group approve {time.monotonic() - t:.1f}s", flush=True)
                 await tb.post("/api/admin/reset", json={"mark": "seed"})
                 await tb.post("/api/admin/clock", json={"set": T0})
-        if "codelinks" in groups:
-            t = time.monotonic()
-            await g_codelinks(base)
-            print(f"group codelinks {time.monotonic() - t:.1f}s", flush=True)
-        if "approve" in groups:
-            t = time.monotonic()
-            await g_approve(A, base)
-            print(f"group approve {time.monotonic() - t:.1f}s", flush=True)
-            await tb.post("/api/admin/reset", json={"mark": "seed"})
-            await tb.post("/api/admin/clock", json={"set": T0})
-        par = [g for g in groups if g in ("ui", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff")]
-        if par:
-            from playwright.async_api import async_playwright
-            t = time.monotonic()
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(headless=True)
-                jobs = []
-                if "ui" in par:
-                    jobs.append(g_ui(browser, base, A))
-                if "narrow" in par:
-                    jobs.append(g_narrow(browser, base, A))
-                if "mcp" in par:
-                    jobs.append(g_mcp(base))
-                if "busy" in par:
-                    jobs.append(g_busy(browser, base, A, a.db))
-                if "detail" in par:
-                    jobs.append(g_detail(browser, base, A))
-                if "offline" in par:
-                    jobs.append(g_offline(browser, base))
-                if "fmt" in par:
-                    jobs.append(g_fmt(browser, base, A))
-                if "qback" in par:
-                    jobs.append(g_qback(browser, base))
-                if "sclear" in par:
-                    jobs.append(g_sclear(browser, base))
-                if "inst" in par:
-                    jobs.append(g_inst(browser, base))
-                if "selects" in par:
-                    jobs.append(g_selects(browser, base))
-                if "termload" in par:
-                    jobs.append(g_termload(browser, base, A))
-                if "rowclick" in par:
-                    jobs.append(g_rowclick(browser, base))
-                if "vdiff" in par:
-                    jobs.append(g_vdiff(browser, base, A, a.db))
-                res = await asyncio.gather(*jobs, return_exceptions=True)
-                for g, r in zip(par, res):
-                    if isinstance(r, Exception):
-                        check(False, f"group {g} raised {type(r).__name__}: {str(r)[:300]} {[repr(x)[:300] for x in getattr(r, 'exceptions', [])]} at line {r.__traceback__ and __import__('traceback').extract_tb(r.__traceback__)[-1].lineno if False else [f.lineno for f in __import__('traceback').extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
-                await browser.close()
-            print(f"groups {','.join(par)} {time.monotonic() - t:.1f}s", flush=True)
-            await tb.post("/api/admin/reset", json={"mark": "seed"})
-    finally:
-        await A.close()
-        srv.terminate()
+            par = [g for g in groups if g in ("ui", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff")]
+            if par:
+                from playwright.async_api import async_playwright
+                t = time.monotonic()
+                async with async_playwright() as p:
+                    browser = await p.chromium.launch(headless=True)
+                    jobs = []
+                    if "ui" in par:
+                        jobs.append(g_ui(browser, base, A))
+                    if "narrow" in par:
+                        jobs.append(g_narrow(browser, base, A))
+                    if "mcp" in par:
+                        jobs.append(g_mcp(base))
+                    if "busy" in par:
+                        jobs.append(g_busy(browser, base, A, a.db))
+                    if "detail" in par:
+                        jobs.append(g_detail(browser, base, A))
+                    if "offline" in par:
+                        jobs.append(g_offline(browser, base))
+                    if "fmt" in par:
+                        jobs.append(g_fmt(browser, base, A))
+                    if "qback" in par:
+                        jobs.append(g_qback(browser, base))
+                    if "sclear" in par:
+                        jobs.append(g_sclear(browser, base))
+                    if "inst" in par:
+                        jobs.append(g_inst(browser, base))
+                    if "selects" in par:
+                        jobs.append(g_selects(browser, base))
+                    if "termload" in par:
+                        jobs.append(g_termload(browser, base, A))
+                    if "rowclick" in par:
+                        jobs.append(g_rowclick(browser, base))
+                    if "vdiff" in par:
+                        jobs.append(g_vdiff(browser, base, A, a.db))
+                    res = await asyncio.gather(*jobs, return_exceptions=True)
+                    for g, r in zip(par, res):
+                        if isinstance(r, Exception):
+                            check(False, f"group {g} raised {type(r).__name__}: {str(r)[:300]} {[repr(x)[:300] for x in getattr(r, 'exceptions', [])]} at line {r.__traceback__ and __import__('traceback').extract_tb(r.__traceback__)[-1].lineno if False else [f.lineno for f in __import__('traceback').extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+                    await browser.close()
+                print(f"groups {','.join(par)} {time.monotonic() - t:.1f}s", flush=True)
+                await tb.post("/api/admin/reset", json={"mark": "seed"})
+        finally:
+            await A.close()
+            srv.terminate()
+            try:
+                srv.wait(5)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+    async def guard(name, coro):
         try:
-            srv.wait(5)
-        except subprocess.TimeoutExpired:
-            srv.kill()
+            return await coro
+        except Exception as e:
+            check(False, f"{name} raised {type(e).__name__}: {str(e)[:400]}")
+    runners = []
     bgroups = [g for g in groups if g in BULK_GROUPS]
     if bgroups:
-        try:
-            await run_bulk(bgroups, a.db, a.port + 200)
-        except Exception as e:
-            check(False, f"bulk raised {type(e).__name__}: {str(e)[:400]}")
+        runners.append(guard("bulk", run_bulk(bgroups, a.db, a.port + 200)))
     vgroups = [g for g in groups if g in VEC_GROUPS]
     if vgroups:
-        try:
-            await run_vec(vgroups, a.db, a.port + 300)
-        except Exception as e:
-            check(False, f"vec raised {type(e).__name__}: {str(e)[:400]}")
+        runners.append(guard("vec", run_vec(vgroups, a.db, a.port + 300)))
     qgroups = [g for g in groups if g in QUERY_GROUPS]
     if qgroups:
-        try:
-            await run_query(qgroups, a.db, a.port + 400)
-        except Exception as e:
-            check(False, f"query raised {type(e).__name__}: {str(e)[:400]}")
+        runners.append(guard("query", run_query(qgroups, a.db, a.port + 400)))
     agroups = [g for g in groups if g in AUTH_GROUPS]
     if agroups:
-        try:
-            await run_auth(agroups, a.db, a.port + 600)
-        except Exception as e:
-            check(False, f"auth raised {type(e).__name__}: {str(e)[:400]}")
+        runners.append(guard("auth", run_auth(agroups, a.db, a.port + 700)))
     sgroups = [g for g in groups if g in SRV_GROUPS]
     if sgroups:
-        try:
-            await run_srv(sgroups, a.db, a.port + 500)
-        except Exception as e:
-            check(False, f"srv raised {type(e).__name__}: {str(e)[:400]}")
+        runners.append(guard("srv", run_srv(sgroups, a.db, a.port + 500)))
+    if "empty" in groups:
+        runners.append(guard("empty", run_empty(groups, a.db, a.port + 600)))
     if tgroups:
-        try:
-            seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded
-        except Exception as e:
-            check(False, f"teams raised {type(e).__name__}: {str(e)[:400]}")
+        runners.append(guard("teams", run_teams(tgroups, a.db, a.port + 100)))
+    res = await asyncio.gather(*runners)
+    if tgroups:
+        seeded = res[-1] or seeded
     if embed_task:
         await embed_task
     if tls_task:

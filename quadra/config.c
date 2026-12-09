@@ -680,6 +680,7 @@ quadra_config *quadra_config_parse(const char *text0, const char *path, quadra_e
 }
 
 quadra_config *quadra_config_load(const char *path, quadra_err *e) {
+  if (!path || !*path) return quadra_config_parse("", 0, e);
   quadra_arena t = {0};
   char *home = getenv("HOME");
   const char *p = path;

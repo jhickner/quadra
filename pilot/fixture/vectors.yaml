@@ -4,6 +4,9 @@ instance:
   base_iri: "https://example.org/vec/"
   graph_pattern: "https://example.org/vec/graph/{key}"
 
+auth:
+  mode: users
+
 dev:
   fixture_logins: true
 
