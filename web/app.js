@@ -473,7 +473,7 @@ async function vSearch(view, p) {
       <div class="l1"><span class="lbl ${it.status === 'deprecated' ? 'dep' : ''}">${esc(it.label)}</span>${it.types.slice(0, 1).map(typeChip).join('')}${statusChip(it.status, it.status_label)}<span class="grow"></span>${it.has_instances ? `<a class="btn sm inst" href="${instHref(it.iri, it.label)}" data-nav>Instances</a>` : ''}<span class="pfx wide">${esc(it.prefix ? it.prefix + ':' : '')}</span><span class="dot ${esc(it.status)} mdot hidden"></span></div>
       <div class="iri full">${esc(it.iri)}${it.replaced_by ? ' → ' + esc(it.replaced_by.split(/[#/:]/).pop()) : ''}</div>
       <div class="iri mshort hidden">${esc((it.qname || it.iri))} · ${esc((it.types[0] || {}).label || '')}</div>
-      <div class="def">${esc(it.definition || (it.replaced_by ? 'Replaced' : ''))}</div>
+      <div class="def">${esc(jiraPlain(it.definition) || (it.replaced_by ? 'Replaced' : ''))}</div>
     </div>`).join('');
   const html = `
     <div class="facets br scroll">${facet('prefix', 'Namespace', 0)}${facet('type', 'Type', 5)}${facet('status', 'Status', 0)}${facet('owner', 'Owner', 6)}</div>
@@ -545,11 +545,160 @@ async function preview(iri) {
     <div style="display:flex;gap:8px">${t.types.slice(0, 1).map(typeChip).join('')}${statusChip(t.status, t.status_label)}</div>
     <h2>${esc(t.label)}</h2>
     <div class="mono muted" style="font-size:12px">${esc(t.iri)}</div>
-    ${t.definition ? `<div style="font-size:13px;line-height:19px;color:var(--text-2)">${esc(t.definition)}</div>` : ''}
-    <div class="kv">${t.facts.map((f) => `<div class="r"><span class="k">${esc(f.p.label || (f.p.qname || '').split(':').pop())}</span><span class="v">${valueHtml(f.value)}</span></div>`).join('')}
+    ${t.definition ? textBlock(t.definition, 'pv') : ''}
+    <div class="kv">${plainFacts(t.facts).map((f) => `<div class="r"><span class="k">${esc(f.p.label || (f.p.qname || '').split(':').pop())}</span><span class="v">${valueHtml(f.value)}</span></div>`).join('')}
       <div class="r"><span class="k">Owner</span><span class="v">${esc(t.owner_label)}</span></div></div>
     <div class="pv-foot"><a class="btn dark grow" href="${termHref(t.iri)}" data-nav>Open term</a>${t.has_instances ? `<a class="btn" id="pvinst" href="${instHref(t.iri, t.label)}" data-nav>Instances</a>` : ''}<button class="btn" id="pvwatch">${t.watching ? 'Watching' : 'Watch'}</button></div>`;
+  bindFolds(el);
   $('#pvwatch', el).addEventListener('click', async () => { const w = await api('/api/watch', { body: { target: t.iri, on: !t.watching } }); t.watching = w.watching; $('#pvwatch', el).textContent = w.watching ? 'Watching' : 'Watch'; });
+}
+
+/* ---------- Text ---------- */
+const COMMENT_LINK = /[#/:](has_?)?comments?$/i;
+const TICKETISH = /issue|ticket|story|task|bug|epic|incident|defect/i;
+const isTextFact = (f) => f.value && f.value.kind === 'literal' && !(f.value.dt_short && f.value.dt_short !== 'xsd:string' && f.value.dt_short !== 'rdf:langString')
+  && ((S.inst.text_preds || []).includes(f.p.iri) || f.value.value.length > 200 || f.value.value.includes('\n'));
+const isCommentLink = (f) => f.value && f.value.kind === 'iri' && COMMENT_LINK.test(f.p.iri);
+const plainFacts = (items) => items.filter((f) => !isTextFact(f) && !isCommentLink(f));
+
+function jiraInline(raw) {
+  const toks = [];
+  const put = (h) => { toks.push(h); return `\u0000${toks.length - 1}\u0000`; };
+  const url = (u) => /^(https?:\/\/|mailto:)/i.test(u);
+  let s = raw.replace(/\{\{(.+?)\}\}/g, (_, c) => put(`<code>${esc(c)}</code>`))
+    .replace(/\[([^\]|]*)\|([^\]\s]+)\]/g, (m, t, u) => url(u) ? put(`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t || u)}</a>`) : put(esc(t || u)))
+    .replace(/\[~(?:accountid:)?([^\]]+)\]/g, (_, u) => put(`<span class="tmention">@${esc(u)}</span>`))
+    .replace(/\[((?:https?:\/\/|mailto:)[^\]\s]+)\]/g, (_, u) => put(`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`))
+    .replace(/(^|[\s(])((?:https?:\/\/)[^\s<>()]+[^\s<>().,;:!?'"])/g, (_, b, u) => b + put(`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`))
+    .replace(/!([^!\s|]+\.(?:png|jpe?g|gif|svg|webp))(?:\|[^!]*)?!/gi, (_, f) => put(`<span class="tfile">${esc(f)}</span>`))
+    .replace(/\{color(?::[^}]*)?\}/g, '');
+  s = esc(s)
+    .replace(/(^|[\s(>])\*(\S(?:[^*\n]*?\S)?)\*(?=$|[\s).,:;!?<])/g, '$1<strong>$2</strong>')
+    .replace(/(^|[\s(>])_(\S(?:[^_\n]*?\S)?)_(?=$|[\s).,:;!?<])/g, '$1<em>$2</em>')
+    .replace(/(^|[\s(>])\+(\S(?:[^+\n]*?\S)?)\+(?=$|[\s).,:;!?<])/g, '$1<u>$2</u>')
+    .replace(/(^|[\s(>])-(\S(?:[^-\n]*?\S)?)-(?=$|[\s).,:;!?<])/g, '$1<s>$2</s>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => toks[+i]);
+}
+
+function jiraHtml(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let para = [], lists = [], quote = false;
+  const flushP = () => { if (para.length) out.push(`<p>${para.map(jiraInline).join('<br>')}</p>`); para = []; };
+  const closeLists = (d = 0) => { while (lists.length > d) out.push(`</li></${lists.pop()}>`); };
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const blk = ln.match(/^\s*\{(code|noformat)(?::[^}]*)?\}(.*)$/);
+    if (blk) {
+      flushP(); closeLists();
+      const body = [];
+      let rest = blk[2];
+      const end = new RegExp(`\\{${blk[1]}\\}`);
+      while (true) {
+        const m = rest.match(end);
+        if (m) { body.push(rest.slice(0, m.index)); break; }
+        body.push(rest);
+        if (++i >= lines.length) break;
+        rest = lines[i];
+      }
+      while (body.length && !body[0].trim()) body.shift();
+      while (body.length && !body[body.length - 1].trim()) body.pop();
+      out.push(`<pre class="tcode">${esc(body.join('\n'))}</pre>`);
+      continue;
+    }
+    if (/^\s*\{quote\}\s*$/.test(ln)) { flushP(); closeLists(); out.push(quote ? '</blockquote>' : '<blockquote>'); quote = !quote; continue; }
+    const h = ln.match(/^\s*h([1-6])\.\s+(.*)$/);
+    if (h) { flushP(); closeLists(); out.push(`<div class="jh jh${Math.min(+h[1], 4)}">${jiraInline(h[2])}</div>`); continue; }
+    const li = ln.match(/^\s*([*#]+|-)\s+(.*)$/);
+    if (li) {
+      flushP();
+      const kinds = li[1] === '-' ? ['ul'] : [...li[1]].map((c) => (c === '#' ? 'ol' : 'ul'));
+      let d = 0;
+      while (d < lists.length && d < kinds.length && lists[d] === kinds[d]) d++;
+      if (d === kinds.length && d === lists.length) out.push('</li><li>');
+      else {
+        closeLists(Math.max(d, Math.min(lists.length, kinds.length - 1)));
+        if (lists.length === kinds.length) out.push('</li><li>');
+        while (lists.length < kinds.length) { const k = kinds[lists.length]; lists.push(k); out.push(`<${k}><li>`); }
+      }
+      out.push(jiraInline(li[2]));
+      continue;
+    }
+    if (/^\s*\|/.test(ln)) {
+      flushP(); closeLists();
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) {
+        const r = lines[i].trim();
+        const head = r.startsWith('||');
+        const cells = r.replace(/^\|\|?|\|\|?$/g, '').split(head ? '||' : '|');
+        rows.push(`<tr>${cells.map((c) => `<${head ? 'th' : 'td'}>${jiraInline(c.trim())}</${head ? 'th' : 'td'}>`).join('')}</tr>`);
+        i++;
+      }
+      i--;
+      out.push(`<div class="ttab"><table>${rows.join('')}</table></div>`);
+      continue;
+    }
+    if (/^\s*-{4,}\s*$/.test(ln)) { flushP(); closeLists(); out.push('<hr>'); continue; }
+    if (!ln.trim()) { flushP(); closeLists(); continue; }
+    if (lists.length) closeLists();
+    para.push(ln);
+  }
+  flushP(); closeLists();
+  if (quote) out.push('</blockquote>');
+  return out.join('');
+}
+
+function jiraPlain(text) {
+  return String(text || '').replace(/\{(code|noformat|quote)(?::[^}]*)?\}/g, ' ').replace(/\{color(?::[^}]*)?\}/g, '').replace(/^\s*h[1-6]\.\s+/gm, '')
+    .replace(/^\s*([*#]+|-)\s+/gm, '').replace(/\[([^\]|]*)\|[^\]]*\]/g, '$1').replace(/\[~(?:accountid:)?([^\]]+)\]/g, '@$1').replace(/\{\{(.+?)\}\}/g, '$1')
+    .replace(/(^|\s)[*_+]([^*_+\n]+)[*_+](?=\s|$|[.,;:!?])/g, '$1$2').replace(/\|\|?/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function textBlock(text, cls = '') { return `<div class="tx ${cls}"><div class="txb">${jiraHtml(text)}</div></div>`; }
+
+function bindFolds(el) {
+  $$('.tx', el).forEach((t) => {
+    if (t.dataset.fold) return;
+    t.dataset.fold = '1';
+    const b = $('.txb', t);
+    if (b.scrollHeight <= b.clientHeight + 2) { t.classList.add('short'); return; }
+    t.classList.add('folded');
+    t.insertAdjacentHTML('beforeend', '<button class="btn link txmore" type="button" aria-expanded="false">Show more</button>');
+    const btn = $('.txmore', t);
+    btn.addEventListener('click', () => { const open = t.classList.toggle('open'); btn.textContent = open ? 'Show less' : 'Show more'; btn.setAttribute('aria-expanded', open ? 'true' : 'false'); });
+  });
+}
+
+function stamp(s) {
+  if (!s) return '';
+  const t = new Date(s);
+  if (isNaN(t)) return s;
+  return t.toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+const commentItem = (c) => `<div class="tcm" data-cm="${esc(c.iri)}"><div class="tcmh"><span class="avatar sm">${esc(initials(c.author || '?'))}</span><b>${c.author_iri ? `<a href="${termHref(c.author_iri)}" data-nav>${esc(c.author)}</a>` : esc(c.author || '—')}</b><span class="mono faint">${esc(stamp(c.created))}</span><a class="faint tcml" href="${termHref(c.iri)}" data-nav aria-label="Open comment">${IC.arrow}</a></div>${textBlock(c.body, 'sm')}</div>`;
+
+async function textSections(main, t, facts) {
+  const texts = facts.filter(isTextFact);
+  const ticket = facts.some(isCommentLink) || (t.types || []).some((x) => TICKETISH.test(x.label || '') || TICKETISH.test(x.iri || ''));
+  const th = ticket ? await api(`/api/terms/thread?iri=${enc(t.iri)}&size=20`) : { items: [], total: 0, next: null };
+  if (!texts.length && !th.items.length) return;
+  const name = (f) => f.p.label || (f.p.qname || f.p.iri).split(/[:#/]/).pop();
+  const html = `${texts.length ? `<section class="tsec" data-sec="text"><div class="tsh">Text</div>${texts.map((f) => `<div class="titem" data-p="${esc(f.p.iri)}"><div class="tk">${esc(name(f))}</div>${textBlock(f.value.value)}</div>`).join('')}</section>` : ''}
+    ${th.items.length ? `<section class="tsec" data-sec="comments"><div class="tsh">Comments<span class="n">${n(th.total)}</span></div><div class="tcms">${th.items.map(commentItem).join('')}</div>${th.next ? '<button class="btn md" data-tcmore>More</button>' : ''}</section>` : ''}`;
+  main.insertAdjacentHTML('afterbegin', `<div class="tsecs">${html}</div>`);
+  bindFolds(main);
+  let next = th.next;
+  const more = $('[data-tcmore]', main);
+  if (more) more.addEventListener('click', async () => {
+    more.disabled = true;
+    const p2 = await api(`/api/terms/thread?iri=${enc(t.iri)}&size=20&after=${enc(next)}`);
+    $('.tcms', main).insertAdjacentHTML('beforeend', p2.items.map(commentItem).join(''));
+    bindFolds(main);
+    next = p2.next;
+    if (next) more.disabled = false; else more.remove();
+    ready('term-more');
+  });
 }
 
 /* ---------- Term (2A) ---------- */
@@ -560,7 +709,7 @@ function factRows(items, inc) {
 }
 
 const TAB_LIST = {
-  facts: { head: ['Property', 'Value', 'Source', 'Since'], url: (t, c) => `/api/terms/facts?iri=${enc(t.iri)}&dir=out${c ? '&after=' + enc(c) : ''}${vparam('&')}`, rows: (r) => factRows(r) },
+  facts: { head: ['Property', 'Value', 'Source', 'Since'], url: (t, c) => `/api/terms/facts?iri=${enc(t.iri)}&dir=out${c ? '&after=' + enc(c) : ''}${vparam('&')}`, rows: (r) => factRows(plainFacts(r)) },
   links: { head: ['Subject', 'Property', 'Source', 'Since'], url: (t, c) => `/api/terms/facts?iri=${enc(t.iri)}&dir=in${c ? '&after=' + enc(c) : ''}${vparam('&')}`, rows: (r) => factRows(r, true) },
   sources: { head: ['Property', 'Value', 'Source', 'Since'], url: (t, c) => `/api/terms/facts?iri=${enc(t.iri)}&set=sources${c ? '&after=' + enc(c) : ''}${vparam('&')}`, rows: (r) => factRows(r) },
   mappings: { head: ['Property', 'Value', 'Source', 'Since'], url: (t, c) => `/api/terms/facts?iri=${enc(t.iri)}&set=mappings${c ? '&after=' + enc(c) : ''}${vparam('&')}`, rows: (r) => factRows(r) },
@@ -594,6 +743,10 @@ async function tabList(main, t, kind, first, count) {
   let next = pg.next;
   const foot = () => { more.innerHTML = next ? '<button class="btn md" data-more>More</button>' : ''; };
   if (!pg.items.length && !next) { main.innerHTML = `${head}<div class="empty">None</div><div class="tmore"></div>`; return; }
+  if (kind === 'facts') {
+    if (!tb.children.length) $('table.facts', main).classList.add('hidden');
+    await textSections(main, t, pg.items);
+  }
   foot();
   more.addEventListener('click', async (e) => {
     if (!e.target.closest('[data-more]')) return;

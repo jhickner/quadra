@@ -254,6 +254,7 @@ class Config:
             "namespaces": [{"prefix": n["prefix"], "iri": n["iri"]} for n in self.namespaces],
             "actions": {k: {"label": v.get("label", k), "params": v.get("params", {}), "class": v.get("class", "additive")} for k, v in self.actions.items()},
             "origins": {k: {"label": v.get("label", k)} for k, v in self.origins.items()},
+            "text_preds": self.def_preds,
             "dev": {"fixture_logins": bool(self.dev.get("fixture_logins")),
                     "logins": sum(1 for p in self.people.values() if p.get("token") and self.kind_of(p) == "human") if self.dev.get("fixture_logins") else 0},
         }

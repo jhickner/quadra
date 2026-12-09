@@ -616,6 +616,59 @@ static qj *h_term_count(call *c) {
   return o;
 }
 
+#define THREAD_SQL \
+  "with c as (select distinct x.id from (" \
+  "  select q.o as id from quad_head q join term p on p.id = q.p join term o on o.id = q.o " \
+  "   where q.s = $1 and q.g = any($2::bigint[]) and o.kind = 1 and p.lex ~* '[#/:](has_?)?comments?$' " \
+  "  union all " \
+  "  select z.s from (select q.s from quad_head q where q.o = $1 and q.p <> $3 and q.g = any($2::bigint[]) limit 5000) z " \
+  "   where exists (select 1 from quad_head ty join term k on k.id = ty.o where ty.s = z.s and ty.p = $3 and k.lex ~* '[#/:][a-z_]*comment$')) x), " \
+  "d as (select n.lex as iri, " \
+  "  (select o.lex from quad_head q join term p on p.id = q.p join term o on o.id = q.o where q.s = c.id and o.kind = 3 and q.g = any($2::bigint[]) " \
+  "     and (q.p = any($4::bigint[]) or p.lex ~* '[#/:](body|text|content|description|comment|value)$') order by length(o.lex) desc, o.lex limit 1) as body, " \
+  "  (select array[o.kind::text, o.lex] from quad_head q join term p on p.id = q.p join term o on o.id = q.o where q.s = c.id and q.g = any($2::bigint[]) " \
+  "     and o.kind in (1, 3) and p.lex ~* '[#/:](author|creator|created_?by|reporter|user)$' order by o.kind, o.lex limit 1) as author, " \
+  "  (select o.lex from quad_head q join term p on p.id = q.p join term o on o.id = q.o where q.s = c.id and o.kind = 3 and q.g = any($2::bigint[]) " \
+  "     and p.lex ~* '[#/:](created|created_?at|date_?created|date|timestamp|issued)$' order by o.lex limit 1) as created " \
+  "  from c join term n on n.id = c.id) " \
+  "select iri, body, author, created, count(*) over () as total from d order by created nulls last, iri limit $5 offset $6"
+
+static qj *h_term_thread(call *c) {
+  quadra_ctx *x = c->x;
+  long long t = quadra_tid(x, term_iri(c)), size = qint(c, "size", 20), off = qint(c, "after", 0);
+  if (size < 1) size = 1;
+  if (size > 100) size = 100;
+  if (off < 0) off = 0;
+  qj *rows = t < 0 ? qj_arr(A_)
+                   : Q(x, THREAD_SQL, quadra_i(x, t), quadra_pg_int_array(A_, quadra_readable_gids(x, c->p)), quadra_i(x, quadra_tid(x, Q_RDF_TYPE)),
+                       quadra_pg_int_array(A_, quadra_tids_of(x, CFG->def_preds)), quadra_i(x, size), quadra_i(x, off));
+  qj *iris = qj_arr(A_), *r;
+  QJ_EACH(i, r, rows) {
+    qj *au = qj_get(r, "author");
+    if (qj_len(au) == 2 && !strcmp(qj_s(qj_at(au, 0)), "1")) qj_push(iris, qj_at(au, 1));
+  }
+  qj *lab = quadra_labels(x, iris), *items = qj_arr(A_);
+  long long total = 0;
+  QJ_EACH(i, r, rows) {
+    total = qj_gi(r, "total", 0);
+    qj *it = obj(x), *au = qj_get(r, "author");
+    int iri = qj_len(au) == 2 && !strcmp(qj_s(qj_at(au, 0)), "1");
+    const char *av = qj_len(au) == 2 ? qj_s(qj_at(au, 1)) : 0;
+    const char *al = iri ? (qj_gs(lab, av) ? qj_gs(lab, av) : quadra_local_name(A_, av)) : av;
+    qj_set(it, "iri", qj_get(r, "iri"));
+    qj_set(it, "body", qj_str(A_, qj_gs(r, "body") ? qj_gs(r, "body") : ""));
+    qj_set(it, "author", al ? qj_str(A_, al) : qj_null(A_));
+    qj_set(it, "author_iri", iri ? qj_str(A_, av) : qj_null(A_));
+    qj_set(it, "created", qj_get(r, "created") ? qj_get(r, "created") : qj_null(A_));
+    qj_push(items, it);
+  }
+  qj *o = obj(x);
+  qj_set(o, "items", items);
+  qj_set(o, "total", qj_int(A_, total));
+  qj_set(o, "next", off + rows->n < total ? qj_strf(A_, "%lld", off + rows->n) : qj_null(A_));
+  return o;
+}
+
 static qj *h_term_consumers(call *c) {
   quadra_ctx *x = c->x;
   const char *next;
@@ -2704,6 +2757,7 @@ static const route ROUTES[] = {
     {"GET", "/api/terms/preview", h_preview, 1, 0},
     {"GET", "/api/terms/changesets", h_term_changesets, 1, 0},
     {"GET", "/api/terms/consumers", h_term_consumers, 1, 0},
+    {"GET", "/api/terms/thread", h_term_thread, 1, 0},
     {"GET", "/api/terms/count", h_term_count, 1, 0},
     {"GET", "/api/resolve", h_resolve, 1, 0},
     {"GET", "/api/impact", h_impact, 1, 0},

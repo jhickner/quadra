@@ -1819,7 +1819,39 @@ async def g_termload(browser, base, A):
     check(not errs, f"termload: no page errors {errs[:2]}")
     await ctx.close()
 
-TERMS_NONE = "".join(f'<urn:pilot:none:{k}> <http://www.w3.org/2000/01/rdf-schema#label> "Unprefixed {k}" .\n' for k in ("alpha", "beta", "gamma"))
+TK9 = "urn:pilot:ticket:T-9001"
+JR = "urn:pilot:jira#"
+T9_DESC = ("h2. Summary\nRail sequencing hangs after *resume*.\nSecond line {{rail_ctrl}}\n\nh3. Steps\n# Suspend the board\n# Resume it\n## Watch the rail\n"
+           "* see [log|https://example.org/log/1]\n\n{code:c}\nwhile (!ready) {}\n{code}\n\n" + "\n".join(f"Observation {i}: rail held high for {i * 10} ms" for i in range(1, 25)))
+
+
+def nt_lit(v):
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+TERMS_NONE = "".join(f'<urn:pilot:none:{k}> <http://www.w3.org/2000/01/rdf-schema#label> "Unprefixed {k}" .\n' for k in ("alpha", "beta", "gamma")) + "".join(f"{s} {p} {o} .\n" for s, p, o in [
+    (f"<{TK9}>", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", "<https://example.org/lifecycle/JiraIssue>"),
+    (f"<{TK9}>", "<http://www.w3.org/2000/01/rdf-schema#label>", nt_lit("T-9001 Rail sequencing hangs")),
+    (f"<{TK9}>", "<https://example.org/lifecycle/description>", nt_lit(T9_DESC)),
+    (f"<{TK9}>", f"<{JR}environment>", nt_lit("Board: A0\nFirmware: 1.2.3")),
+    (f"<{TK9}>", f"<{JR}priority>", nt_lit("High")),
+    (f"<{TK9}>", f"<{JR}hasComment>", f"<{TK9}/c1>"),
+    (f"<{TK9}>", f"<{JR}hasComment>", f"<{TK9}/c2>"),
+    (f"<{TK9}/c1>", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", f"<{JR}Comment>"),
+    (f"<{TK9}/c1>", f"<{JR}body>", nt_lit("Reproduced on A0.\nLog attached.")),
+    (f"<{TK9}/c1>", f"<{JR}author>", nt_lit("Ana Diaz")),
+    (f"<{TK9}/c1>", f"<{JR}created>", nt_lit("2026-01-02T10:00:00Z")),
+    (f"<{TK9}/c2>", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", f"<{JR}Comment>"),
+    (f"<{TK9}/c2>", f"<{JR}body>", nt_lit("*Fixed* in build 7")),
+    (f"<{TK9}/c2>", f"<{JR}author>", "<urn:pilot:person:ben>"),
+    (f"<{TK9}/c2>", f"<{JR}created>", nt_lit("2026-01-03T09:30:00Z")),
+    ("<urn:pilot:person:ben>", "<http://www.w3.org/2000/01/rdf-schema#label>", nt_lit("Ben Ortiz")),
+    (f"<{TK9}/c3>", "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>", f"<{JR}Comment>"),
+    (f"<{TK9}/c3>", f"<{JR}issue>", f"<{TK9}>"),
+    (f"<{TK9}/c3>", f"<{JR}body>", nt_lit("First look: rail stays high")),
+    (f"<{TK9}/c3>", f"<{JR}author>", nt_lit("Cy")),
+    (f"<{TK9}/c3>", f"<{JR}created>", nt_lit("2026-01-01T08:00:00Z")),
+])
 
 
 def fsorted(lst):
@@ -1935,6 +1967,64 @@ async def g_terms(browser, base, A):
     for w, h in ((1440, 900), (390, 844)):
         for theme in ("dark", "light"):
             await terms_inst(browser, base, cls, label, w, h, theme)
+    th = await j(await c.get("/api/terms/thread", params={"iri": TK9}))
+    its = th.get("items") or []
+    check([i["iri"].rsplit("/", 1)[1] for i in its] == ["c3", "c1", "c2"] and th["total"] == 3 and th["next"] is None, f"terms text: thread lists comments by created date {[i.get('iri') for i in its]} {th.get('total')}")
+    check([i["author"] for i in its] == ["Cy", "Ana Diaz", "Ben Ortiz"] and its[2]["author_iri"] == "urn:pilot:person:ben" and "\n" in its[1]["body"] and its[0]["created"] == "2026-01-01T08:00:00Z",
+          f"terms text: comment author, body and date {its}")
+    p1 = await j(await c.get("/api/terms/thread", params={"iri": TK9, "size": 2}))
+    p2 = await j(await c.get("/api/terms/thread", params={"iri": TK9, "size": 2, "after": p1.get("next") or ""}))
+    check(len(p1["items"]) == 2 and p1["next"] == "2" and [i["iri"] for i in p2["items"]] == [its[2]["iri"]] and p2["next"] is None, f"terms text: thread pages {p1.get('next')} {len(p2.get('items', []))}")
+    plain = await j(await c.get("/api/terms/thread", params={"iri": "https://example.org/fw/moda/rail-up-gating"}))
+    check(plain["items"] == [] and plain["total"] == 0, "terms text: plain term has no thread")
+    sess = await j(await c.get("/api/session"))
+    check("https://example.org/lifecycle/description" in (sess["instance"].get("text_preds") or []), "terms text: text predicates come from config")
+    for w, h, theme in ((1440, 900, "dark"), (390, 844, "light")):
+        await terms_text(browser, base, w, h, theme)
+
+
+async def terms_text(browser, base, w, h, theme):
+    from urllib.parse import quote
+    tag = f"{w} {theme}"
+    ctx = await browser.new_context(viewport={"width": w, "height": h})
+    ctx.set_default_timeout(8000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    await ctx.add_init_script(f"try {{ localStorage.setItem('quadra.theme', '{theme}') }} catch (_) {{}}")
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await nav(pg, base, "/term?iri=" + quote(TK9, safe=""), "term")
+    keys = await pg.evaluate("[...document.querySelectorAll('.tsec[data-sec=text] .titem')].map((x) => x.dataset.p)")
+    check(sorted(keys) == sorted(["https://example.org/lifecycle/description", JR + "environment"]), f"terms text {tag}: Text section holds description and multi-line values {keys}")
+    d = '.titem[data-p="https://example.org/lifecycle/description"]'
+    st = await pg.evaluate("""(d) => { const e = document.querySelector(d); const b = e.querySelector('.txb');
+      return {h: e.querySelectorAll('.jh').length, li: e.querySelectorAll('ol li').length, code: (e.querySelector('pre.tcode') || {}).textContent || '', link: !!e.querySelector('a[href="https://example.org/log/1"]'),
+              strong: !!e.querySelector('strong'), raw: b.textContent.includes('h2.') || b.textContent.includes('{code'), folded: e.querySelector('.tx').classList.contains('folded'), clip: b.scrollHeight > b.clientHeight + 2,
+              more: !!e.querySelector('.txmore')}; }""", d)
+    check(st["h"] >= 2 and st["li"] >= 3 and "while (!ready)" in st["code"] and st["link"] and st["strong"] and not st["raw"], f"terms text {tag}: Jira markup rendered {st}")
+    check(st["folded"] and st["clip"] and st["more"], f"terms text {tag}: long text folds with a control {st}")
+    await pg.screenshot(path=os.path.join(SHOTS, f"terms-text-{w}-{theme}.png"))
+    await pg.click(d + " .txmore")
+    op = await pg.evaluate("(d) => { const e = document.querySelector(d); const b = e.querySelector('.txb'); return {open: e.querySelector('.tx').classList.contains('open'), clip: b.scrollHeight > b.clientHeight + 2, btn: e.querySelector('.txmore').textContent}; }", d)
+    check(op["open"] and not op["clip"] and op["btn"] == "Show less", f"terms text {tag}: expand shows the full text {op}")
+    env = await pg.evaluate(f"document.querySelector('.titem[data-p=\"{JR}environment\"] .txb').innerHTML")
+    check("<br>" in env and "Firmware: 1.2.3" in env, f"terms text {tag}: line breaks kept {env[:80]}")
+    cms = await pg.evaluate("[...document.querySelectorAll('.tsec[data-sec=comments] .tcm')].map((x) => [x.dataset.cm.split('/').pop(), x.querySelector('.tcmh b').textContent, x.querySelector('.txb').innerHTML])")
+    check([x[0] for x in cms] == ["c3", "c1", "c2"] and [x[1] for x in cms] == ["Cy", "Ana Diaz", "Ben Ortiz"] and "<br>" in cms[1][2] and "<strong>Fixed</strong>" in cms[2][2],
+          f"terms text {tag}: comments listed in order with author and body {cms}")
+    ps = await pg.evaluate("[...document.querySelectorAll('table[data-list=facts] tbody td.p')].map((x) => x.textContent)")
+    check(not any(("description" in x or "environment" in x or "hasComment" in x) for x in ps) and any("priority" in x for x in ps), f"terms text {tag}: text and comment links stay out of Facts rows {ps}")
+    ov = await pg.evaluate("[document.scrollingElement.scrollWidth, innerWidth, (() => { const p = document.querySelector('.page'); return p.scrollWidth - p.clientWidth; })()]")
+    check(ov[0] <= ov[1] and ov[2] <= 1, f"terms text {tag}: no horizontal overflow {ov}")
+    await pg.screenshot(path=os.path.join(SHOTS, f"terms-text-open-{w}-{theme}.png"), full_page=True)
+    if w >= 1240:
+        await nav(pg, base, "/search?q=" + quote("T-9001 Rail"), "search")
+        await pg.hover(f'.row[data-iri="{TK9}"]')
+        await pg.wait_for_selector("#preview .tx")
+        pv = await pg.evaluate("[document.querySelectorAll('#preview .tx .jh').length, [...document.querySelectorAll('#preview .kv .k')].map((x) => x.textContent), (document.querySelector(`.row[data-iri=\"%s\"] .def`) || {}).textContent || '']" % TK9)
+        check(pv[0] >= 1 and not any("description" in k.lower() or "environment" in k.lower() for k in pv[1]) and "h2." not in pv[2] and "{code" not in pv[2], f"terms text {tag}: preview renders the text once, row shows plain text {pv}")
+    check(not errs, f"terms text {tag}: no page errors {errs[:2]}")
+    await ctx.close()
 
 
 INST_STYLE = """(el) => { const b = document.createElement('button'); b.className = 'btn'; document.body.append(b); const ref = getComputedStyle(b).borderTopLeftRadius; b.remove();

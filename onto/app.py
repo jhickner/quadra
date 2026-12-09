@@ -1046,6 +1046,23 @@ def make(app: App):
             n, c = await app.store.tab_count(iri, p, tab, v, preds)
         return j({"tab": tab, "n": n, "capped": c, "cap": app.store.cap})
 
+    async def term_thread(req, p):
+        t = await app.store.tid(term_iri(req))
+        size = max(1, min(100, int(req.query_params.get("size") or 20)))
+        off = max(0, int(req.query_params.get("after") or 0))
+        rows = [] if t is None else await app.store.q(storemod.THREAD_SQL, {
+            "t": t, "g": await app.store.readable_gids(p), "ty": await app.store.tid(terms.RDF_TYPE) or -1,
+            "dp": [i for i in await app.store.tids(cfg.def_preds)], "n": size, "off": off})
+        lab = await app.store.labels([r["author"][1] for r in rows if r["author"] and r["author"][0] == "1"])
+        items = []
+        for r in rows:
+            au = r["author"]
+            iri = bool(au) and au[0] == "1"
+            items.append({"iri": r["iri"], "body": r["body"] or "", "author": (lab.get(au[1]) or terms.local_name(au[1])) if iri else (au[1] if au else None),
+                          "author_iri": au[1] if iri else None, "created": r["created"]})
+        total = rows[0]["total"] if rows else 0
+        return j({"items": items, "total": total, "next": str(off + len(rows)) if off + len(rows) < total else None})
+
     async def term_consumers(req, p):
         items, nxt = await consumers_page(term_iri(req), p, req.query_params.get("after"))
         return j({"items": items, "next": nxt})
@@ -2148,6 +2165,7 @@ def make(app: App):
         Route("/api/terms/preview", A(term_preview)),
         Route("/api/terms/changesets", A(term_changesets)),
         Route("/api/terms/consumers", A(term_consumers)),
+        Route("/api/terms/thread", A(term_thread)),
         Route("/api/terms/count", A(term_count)),
         Route("/api/resolve", A(resolve)),
         Route("/api/impact", A(impact)),

@@ -61,6 +61,25 @@ where exists (select 1 from quad_head q where q.s = t.id)
 
 
 
+THREAD_SQL = """
+with c as (select distinct x.id from (
+  select q.o as id from quad_head q join term p on p.id = q.p join term o on o.id = q.o
+   where q.s = %(t)s and q.g = any(%(g)s::bigint[]) and o.kind = 1 and p.lex ~* '[#/:](has_?)?comments?$'
+  union all
+  select z.s from (select q.s from quad_head q where q.o = %(t)s and q.p <> %(ty)s and q.g = any(%(g)s::bigint[]) limit 5000) z
+   where exists (select 1 from quad_head ty join term k on k.id = ty.o where ty.s = z.s and ty.p = %(ty)s and k.lex ~* '[#/:][a-z_]*comment$')) x),
+d as (select n.lex as iri,
+  (select o.lex from quad_head q join term p on p.id = q.p join term o on o.id = q.o where q.s = c.id and o.kind = 3 and q.g = any(%(g)s::bigint[])
+     and (q.p = any(%(dp)s::bigint[]) or p.lex ~* '[#/:](body|text|content|description|comment|value)$') order by length(o.lex) desc, o.lex limit 1) as body,
+  (select array[o.kind::text, o.lex] from quad_head q join term p on p.id = q.p join term o on o.id = q.o where q.s = c.id and q.g = any(%(g)s::bigint[])
+     and o.kind in (1, 3) and p.lex ~* '[#/:](author|creator|created_?by|reporter|user)$' order by o.kind, o.lex limit 1) as author,
+  (select o.lex from quad_head q join term p on p.id = q.p join term o on o.id = q.o where q.s = c.id and o.kind = 3 and q.g = any(%(g)s::bigint[])
+     and p.lex ~* '[#/:](created|created_?at|date_?created|date|timestamp|issued)$' order by o.lex limit 1) as created
+  from c join term n on n.id = c.id)
+select iri, body, author, created, count(*) over () as total from d order by created nulls last, iri limit %(n)s offset %(off)s
+"""
+
+
 def qsrc(v):
     if v is None:
         return "(select id, g, s, p, o, added_in from quad_head)"

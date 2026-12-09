@@ -446,6 +446,7 @@ qj *quadra_cfg_public(quadra_config *c, quadra_arena *a) {
     qj_set(org, c->origins->k[i], x);
   }
   qj_set(o, "origins", org);
+  qj_set(o, "text_preds", c->def_preds);
   qj *dev = qj_obj(a);
   int fl = qj_gb(c->dev, "fixture_logins"), nl = 0;
   for (int i = 0; fl && i < qj_len(c->people); i++)
