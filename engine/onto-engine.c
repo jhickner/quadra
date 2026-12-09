@@ -335,7 +335,7 @@ static int vis_prefix(ctx *c, const char *w, void *x) {
 static int set_vis(ctx *c, req *r) {
   if (!arg(r, "vis")) return 1;
   buf b = {0};
-  bput(&b, "select 0::bigint as id union all select m.gid from graph_meta m where m.marking in (''");
+  bput(&b, "select gr.id from graph gr where gr.id = 0 or exists (select 1 from graph_meta m where m.gid = gr.id and m.marking in (''");
   each_word(arg(r, "markings"), vis_word, c, &b);
   bput(&b, ")");
   const char *t = arg(r, "asof");
@@ -352,11 +352,12 @@ static int set_vis(ctx *c, req *r) {
     each_word(h, vis_word, c, &b);
     bput(&b, "]::text[])");
   }
+  bput(&b, ")");
   const char *pre = arg(r, "graph_prefixes");
   if (pre && *pre) {
-    bput(&b, " union all select gr.id from graph gr join term t on t.id = gr.id where t.kind = 1 and (false");
+    bput(&b, " or (not exists (select 1 from graph_meta m where m.gid = gr.id) and exists (select 1 from term t where t.id = gr.id and t.kind = 1 and (false");
     each_word(pre, vis_prefix, c, &b);
-    bput(&b, ") and not exists (select 1 from graph_meta m where m.gid = gr.id)");
+    bput(&b, ")))");
   }
   c->allow_sql = pbuf(c, &b);
   return 1;

@@ -46,7 +46,7 @@ function count(k) {
   if (k in R.extra) return R.extra[k];
   const v = { changesets: c.changesets, workspaces: c.workspaces, promotions: c.promotions, deprecations: c.deprecations, rules: c.rules }[k];
   if (v == null) return '';
-  return n(v) + (k === 'deprecations' && c.deprecations_capped ? '+' : '');
+  return n(v) + (c[k + '_capped'] ? '+' : '');
 }
 
 function pill(v, cls) { return v ? `<span class="${cls}">${n(v)}</span>` : ''; }

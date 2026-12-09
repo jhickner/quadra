@@ -281,7 +281,7 @@ int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
   out->form = q->form;
   if (o && o->allow_sql) {
     buf w = {0};
-    bprintf(&w, "with sp_acl as materialized (%s) select * from (%s) sp_w", o->allow_sql, p.sql);
+    bprintf(&w, "with sp_acl as not materialized (%s) select * from (%s) sp_w", o->allow_sql, p.sql);
     if (!w.p) {
       cerr(c, "out of memory");
       goto done;

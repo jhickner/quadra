@@ -500,15 +500,14 @@ def make(app: App):
 
     async def counts(p):
         f, fa = needs_me_sql(p)
-        r = await app.store.q1(f"""select count(*) filter (where {f}) as needs_me,
-                                   count(*) as changesets,
-                                   (select count(*) from workspace) as workspaces,
-                                   count(*) filter (where action = 'promote' and status in ('proposed', 'approved')) as promotions
-                                   from cs""", fa)
+        nm, nmc = await app.store.count_cap(f"select 1 from cs where status = 'proposed' and {f}", fa)
+        ncs, ncsc = await app.store.count_cap("select 1 from cs", None)
+        nws, nwsc = await app.store.count_cap("select 1 from workspace", None)
+        npr, nprc = await app.store.count_cap("select 1 from cs where status in ('proposed', 'approved') and action = 'promote'", None)
         dn, dcap = await app.store.count_cap("select 1 from ix where status = 'deprecated' and marking = any(%s)", (list(cfg.readable_markings(p)),))
         nr = await app.store.q1("select count(*) as n from approval_rule where active")
-        return {"rules": nr["n"], "needs_me": r["needs_me"], "changesets": r["changesets"], "workspaces": r["workspaces"], "promotions": r["promotions"],
-                "deprecations": dn, "deprecations_capped": dcap}
+        return {"rules": nr["n"], "needs_me": nm, "needs_me_capped": nmc, "changesets": ncs, "changesets_capped": ncsc, "workspaces": nws, "workspaces_capped": nwsc,
+                "promotions": npr, "promotions_capped": nprc, "deprecations": dn, "deprecations_capped": dcap}
 
     async def fixtures(req):
         if not cfg.dev.get("fixture_logins"):
@@ -896,8 +895,9 @@ def make(app: App):
         bad = await term_or_redirect(iri, t)
         if bad:
             return bad
-        oc = await app.store.q1("select id from cs where status in ('proposed', 'approved') and subjects @> array[%s] order by id desc limit 1", (iri,))
-        t["open_changeset"] = await app.changes.view(oc["id"], p, full=False) if oc else None
+        oc = await app.store.q1("""with m as materialized (select id, status from cs where subjects @> array[%s])
+                                   select id from m where status in ('proposed', 'approved') order by id desc limit 1""", (iri,))
+        t["open_changeset"] = await app.changes.card(oc["id"]) if oc else None
         t["watching"] = await watching(iri, p)
         t["link"] = (await app.links.resolve([iri], p, v)).get(iri)
         return j(t)
@@ -934,8 +934,9 @@ def make(app: App):
         iri = term_iri(req)
         size = min(200, int(req.query_params.get("size", "50")))
         before = req.query_params.get("before")
-        rows = await app.store.q("""select id, title, status, author, action, updated from cs where subjects @> array[%s] and id < %s
-                                    order by id desc limit %s""", (iri, int(before) if before else storemod.VMAX, size + 1))
+        rows = await app.store.q("""with m as materialized (select id from cs where subjects @> array[%s] and id < %s)
+                                    select c.id, c.title, c.status, c.author, c.action, c.updated from cs c join (select id from m order by id desc limit %s) z using (id)
+                                    order by c.id desc""", (iri, int(before) if before else storemod.VMAX, size + 1))
         nxt = rows[size - 1]["id"] if len(rows) > size else None
         return j({"items": [{"ref": ref(r["id"]), "id": r["id"], "title": r["title"], "status": r["status"], "action": r["action"],
                              "author": r["author"], "author_name": (cfg.people.get(r["author"]) or {}).get("name", r["author"]),
@@ -1094,7 +1095,9 @@ def make(app: App):
         t = await app.store.tid(iri)
         gids = await app.store.readable_gids(p)
         inc, inc_capped = await app.store.count_cap("select 1 from quad_head where o = %s and g = any(%s)", (t if t is not None else -1, gids))
-        open_cs = await app.store.q("select id, title, status from cs where status in ('proposed', 'approved') and subjects @> array[%s] order by id desc limit 50", (iri,))
+        open_cs = await app.store.q("""with m as materialized (select id, status from cs where subjects @> array[%s])
+                                       select c.id, c.title, c.status from cs c join (select id from m where status in ('proposed', 'approved') order by id desc limit 50) z using (id)
+                                       order by c.id desc""", (iri,))
         consumers, nxt = await consumers_page(iri, p, after)
         return {"iri": iri, "incoming": inc, "incoming_capped": inc_capped, "open_changesets": [{"ref": ref(r["id"]), "id": r["id"], "title": r["title"], "status": r["status"]} for r in open_cs],
                 "consumers": consumers, "next": nxt}

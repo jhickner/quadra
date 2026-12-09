@@ -1471,6 +1471,24 @@ static qj *origin_view(quadra_ctx *x, const qj *o) {
   return v;
 }
 
+qj *quadra_cs_card(quadra_ctx *x, long long cid) {
+  qj *c = Q1(x, "select id, title, status, author, required, edit_hash from cs where id = $1", quadra_i(x, cid));
+  if (!c) return 0;
+  int done;
+  qj *aps;
+  qj *reqs = approval_state(x, c, &done, &aps);
+  qj *o = qj_obj(A_);
+  qj_set(o, "id", qj_get(c, "id"));
+  qj_set(o, "ref", qj_str(A_, quadra_cs_ref(x, cid)));
+  qj_set(o, "title", qj_get(c, "title"));
+  qj_set(o, "status", qj_get(c, "status"));
+  qj_set(o, "author", qj_get(c, "author"));
+  qj_set(o, "author_name", qj_str(A_, quadra_cfg_person_name(CFG, S(c, "author"))));
+  qj_set(o, "required", reqs);
+  qj_set(o, "approved", qj_bool(A_, done));
+  return o;
+}
+
 qj *quadra_cs_view(quadra_ctx *x, long long cid, const qj *person, int full) {
   qj *c = quadra_cs_row(x, cid);
   if (!c) return 0;

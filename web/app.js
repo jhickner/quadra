@@ -696,13 +696,16 @@ const commentItem = (c) => `<div class="tcm" data-cm="${esc(c.iri)}"><div class=
 
 async function textSections(main, t, facts) {
   const texts = facts.filter(isTextFact);
-  const ticket = facts.some(isCommentLink) || (t.types || []).some((x) => TICKETISH.test(x.label || '') || TICKETISH.test(x.iri || ''));
-  const th = ticket ? await api(`/api/terms/thread?iri=${enc(t.iri)}&size=20`) : { items: [], total: 0, next: null };
-  if (!texts.length && !th.items.length) return;
   const name = (f) => f.p.label || (f.p.qname || f.p.iri).split(/[:#/]/).pop();
-  const html = `${texts.length ? `<section class="tsec" data-sec="text"><div class="tsh">Text</div>${texts.map((f) => `<div class="titem" data-p="${esc(f.p.iri)}"><div class="tk">${esc(name(f))}</div>${textBlock(f.value.value)}</div>`).join('')}</section>` : ''}
-    ${th.items.length ? `<section class="tsec" data-sec="comments"><div class="tsh">Comments<span class="n">${n(th.total)}</span></div><div class="tcms">${th.items.map(commentItem).join('')}</div>${th.next ? '<button class="btn md" data-tcmore>More</button>' : ''}</section>` : ''}`;
-  main.insertAdjacentHTML('afterbegin', `<div class="tsecs">${html}</div>`);
+  if (texts.length) {
+    main.insertAdjacentHTML('afterbegin', `<div class="tsecs"><section class="tsec" data-sec="text"><div class="tsh">Text</div>${texts.map((f) => `<div class="titem" data-p="${esc(f.p.iri)}"><div class="tk">${esc(name(f))}</div>${textBlock(f.value.value)}</div>`).join('')}</section></div>`);
+    bindFolds(main);
+  }
+  const ticket = facts.some(isCommentLink) || (t.types || []).some((x) => TICKETISH.test(x.label || '') || TICKETISH.test(x.iri || ''));
+  if (!ticket) return;
+  const th = await api(`/api/terms/thread?iri=${enc(t.iri)}&size=20`);
+  if (!th.items.length || !main.isConnected) return;
+  $('.tmore', main).insertAdjacentHTML('afterend', `<div class="tsecs after"><section class="tsec" data-sec="comments"><div class="tsh">Comments<span class="n">${n(th.total)}</span></div><div class="tcms">${th.items.map(commentItem).join('')}</div>${th.next ? '<button class="btn md" data-tcmore>More</button>' : ''}</section></div>`);
   bindFolds(main);
   let next = th.next;
   const more = $('[data-tcmore]', main);
@@ -739,30 +742,35 @@ const TAB_LIST = {
 
 const tabCount = (t, kind) => api(`/api/terms/count?iri=${enc(t.iri)}&tab=${kind}${vparam('&')}`);
 
-function showCount(view, kind, c) {
+const tabTitle = (kind) => (TERM_TABS.find(([k]) => k === kind) || [kind, kind])[1];
+const countHead = (kind) => `<div class="tph"><b>${esc(tabTitle(kind))}</b><span class="n"></span></div>`;
+
+function showCount(view, main, kind, c) {
+  if (!main.isConnected) return;
   const txt = nc(c.n, c.capped);
   const b = $(`.tabs [data-tab="${kind}"]`, view);
   const bn = b && $('.n', b);
   if (bn) bn.textContent = txt;
   else if (b) b.insertAdjacentHTML('beforeend', `<span class="n">${txt}</span>`);
-  return `<div class="tph"><b>${esc((TERM_TABS.find(([k]) => k === kind) || [kind, kind])[1])}</b><span class="n">${txt}</span></div>`;
+  const h = $('.tph .n', main);
+  if (h) h.textContent = txt;
 }
 
 async function tabList(main, t, kind, first, count) {
   const L = TAB_LIST[kind];
-  const [pg, c] = await Promise.all([first || api(L.url(t, null)), count]);
-  const head = showCount(main.closest('.page'), kind, c);
+  const page = main.closest('.page');
+  const pg = await (first || api(L.url(t, null)));
+  const head = countHead(kind);
   const cls = (i) => (i === 2 ? 'src' : i === 3 ? 'r' : '');
+  const filled = count.then((c) => showCount(page, main, kind, c));
+  if (!pg.items.length && !pg.next) { main.innerHTML = `${head}<div class="empty">None</div><div class="tmore"></div>`; await filled; return; }
   main.innerHTML = `${head}<table class="facts" data-list="${kind}"><thead><tr>${L.head.map((h, i) => `<th class="${cls(i)}">${h}</th>`).join('')}</tr></thead><tbody>${L.rows(pg.items)}</tbody></table><div class="tmore"></div>`;
   const tb = $('tbody', main);
   const more = $('.tmore', main);
   let next = pg.next;
   const foot = () => { more.innerHTML = next ? '<button class="btn md" data-more>More</button>' : ''; };
-  if (!pg.items.length && !next) { main.innerHTML = `${head}<div class="empty">None</div><div class="tmore"></div>`; return; }
-  if (kind === 'facts') {
-    if (!tb.children.length) $('table.facts', main).classList.add('hidden');
-    await textSections(main, t, pg.items);
-  }
+  if (kind === 'facts' && !tb.children.length) $('table.facts', main).classList.add('hidden');
+  const extra = kind === 'facts' ? textSections(main, t, pg.items) : null;
   foot();
   more.addEventListener('click', async (e) => {
     if (!e.target.closest('[data-more]')) return;
@@ -773,13 +781,15 @@ async function tabList(main, t, kind, first, count) {
     foot();
     ready('term-more');
   });
+  await Promise.all([filled, extra]);
 }
 
 async function termTab(view, t, tab, first) {
   const main = $('#tmain', view);
   if (tab === 'comments') {
-    const [cm, cc] = await Promise.all([api('/api/comments?limit=100&target=' + enc(t.iri)), tabCount(t, 'comments')]);
-    main.innerHTML = `${showCount(view, 'comments', cc)}<div class="stack">${cm.length >= 100 ? `<button class="btn md" id="cmore">Older</button>` : ''}<div class="stack" id="clist">${cm.map(commentHtml).join('')}</div><div class="det-f" style="padding:0;border:0"><input id="cmt" placeholder="Comment"><button class="btn md" id="cmtgo">Comment</button></div></div>`;
+    const cc = tabCount(t, 'comments');
+    const cm = await api('/api/comments?limit=100&target=' + enc(t.iri));
+    main.innerHTML = `${countHead('comments')}<div class="stack">${cm.length >= 100 ? `<button class="btn md" id="cmore">Older</button>` : ''}<div class="stack" id="clist">${cm.map(commentHtml).join('')}</div><div class="det-f" style="padding:0;border:0"><input id="cmt" placeholder="Comment"><button class="btn md" id="cmtgo">Comment</button></div></div>`;
     let oldest = cm.length ? cm[0].id : null;
     if ($('#cmore', main)) $('#cmore', main).addEventListener('click', async (e) => {
       const older = await api(`/api/comments?limit=100&before=${oldest}&target=` + enc(t.iri));
@@ -788,6 +798,7 @@ async function termTab(view, t, tab, first) {
       if (older.length < 100) e.target.remove();
     });
     $('#cmtgo', main).addEventListener('click', async () => { const v = $('#cmt', main).value.trim(); if (!v) return; await api('/api/comments', { body: { target: t.iri, body: v } }); route(); });
+    showCount(view, main, 'comments', await cc);
   } else {
     await tabList(main, t, tab, first, tabCount(t, tab));
   }
