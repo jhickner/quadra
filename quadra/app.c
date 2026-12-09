@@ -1,0 +1,443 @@
+#include "app.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include "assets.h"
+#include "catalog.h"
+#include "ix.h"
+#include "ontology.h"
+#include "rules.h"
+#include "vectors.h"
+
+const quadra_asset *quadra_asset_get(const char *name) {
+  for (const quadra_asset *a = quadra_assets; a->name; a++)
+    if (!strcmp(a->name, name)) return a;
+  return 0;
+}
+
+typedef struct qc_ent {
+  char *key, *json;
+  struct qc_ent *next;
+} qc_ent;
+
+struct quadra_qcache {
+  pthread_mutex_t mu;
+  qc_ent *head;
+  int n;
+};
+
+quadra_qcache *quadra_qcache_new(void) {
+  quadra_qcache *q = calloc(1, sizeof *q);
+  if (!q) abort();
+  pthread_mutex_init(&q->mu, 0);
+  return q;
+}
+
+void quadra_qcache_clear(quadra_app *app) {
+  quadra_qcache *q = app->qcache;
+  pthread_mutex_lock(&q->mu);
+  while (q->head) {
+    qc_ent *n = q->head->next;
+    free(q->head->key);
+    free(q->head->json);
+    free(q->head);
+    q->head = n;
+  }
+  q->n = 0;
+  pthread_mutex_unlock(&q->mu);
+}
+
+qj *quadra_qcache_get(quadra_app *app, const char *key, quadra_arena *a) {
+  quadra_qcache *q = app->qcache;
+  qj *v = 0;
+  pthread_mutex_lock(&q->mu);
+  for (qc_ent *e = q->head; e; e = e->next)
+    if (!strcmp(e->key, key)) {
+      quadra_err er;
+      v = qj_parse(a, e->json, strlen(e->json), &er);
+      break;
+    }
+  pthread_mutex_unlock(&q->mu);
+  return v;
+}
+
+void quadra_qcache_put(quadra_app *app, const char *key, const qj *v) {
+  quadra_qcache *q = app->qcache;
+  quadra_arena t = {0};
+  char *j = qj_text(&t, v);
+  if (strlen(j) > (4 << 20)) {
+    quadra_arena_reset(&t);
+    return;
+  }
+  qc_ent *e = calloc(1, sizeof *e);
+  if (!e) abort();
+  e->key = strdup(key);
+  e->json = strdup(j);
+  quadra_arena_reset(&t);
+  pthread_mutex_lock(&q->mu);
+  if (q->n >= 256) {
+    qc_ent **pp = &q->head;
+    while (*pp && (*pp)->next) pp = &(*pp)->next;
+    if (*pp) {
+      free((*pp)->key);
+      free((*pp)->json);
+      free(*pp);
+      *pp = 0;
+      q->n--;
+    }
+  }
+  e->next = q->head;
+  q->head = e;
+  q->n++;
+  pthread_mutex_unlock(&q->mu);
+}
+
+_Noreturn void quadra_reraise(quadra_ctx *x) {
+  if (!x->jb) {
+    fprintf(stderr, "%s\n", x->err.msg);
+    exit(1);
+  }
+  longjmp(*x->jb, 1);
+}
+
+_Noreturn void quadra_raise(quadra_ctx *x, int status, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(x->err.msg, sizeof x->err.msg, fmt, ap);
+  va_end(ap);
+  x->err.status = status;
+  x->err.extra = 0;
+  quadra_reraise(x);
+}
+
+_Noreturn void quadra_raise_extra(quadra_ctx *x, int status, qj *extra, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(x->err.msg, sizeof x->err.msg, fmt, ap);
+  va_end(ap);
+  x->err.status = status;
+  x->err.extra = extra;
+  quadra_reraise(x);
+}
+
+const char *quadra_i(quadra_ctx *x, long long v) { return quadra_printf(&x->a, "%lld", v); }
+
+const char *quadra_param(quadra_params *p, const char *v) {
+  if (p->n >= 256) abort();
+  p->v[p->n++] = v;
+  return quadra_printf(p->a, "$%d", p->n);
+}
+
+qj *quadra_qp(quadra_ctx *x, const char *sql, const quadra_params *p) { return quadra_q(x, sql, p->n, p->v); }
+
+static const char *ro_opts(quadra_app *app) { return app->read_opts; }
+
+static quadra_conn *open_conn(quadra_ctx *x, int ro) {
+  quadra_app *app = x->app;
+  quadra_conn_opts o = {ro ? app->read_url : app->db_url, 0, ro ? ro_opts(app) : 0, ro};
+  quadra_err e = {0};
+  quadra_conn *c = quadra_conn_open(&o, 0, &e);
+  if (!c) quadra_raise(x, 503, "%s", e.msg);
+  if (quadra_conn_use(c, app->schema, app->fns, app->knn_sql ? "urn:quadra:knn" : 0, app->knn_sql, &e)) {
+    quadra_conn_close(c);
+    quadra_raise(x, 503, "%s", e.msg);
+  }
+  return c;
+}
+
+quadra_conn *quadra_wr(quadra_ctx *x) {
+  if (x->wr && !quadra_conn_ok(x->wr)) {
+    quadra_conn_close(x->wr);
+    x->wr = 0;
+  }
+  if (!x->wr) x->wr = open_conn(x, 0);
+  else if (x->app->fns && x->wr->fns != x->app->fns) {
+    quadra_err e = {0};
+    if (quadra_conn_use(x->wr, x->app->schema, x->app->fns, x->app->knn_sql ? "urn:quadra:knn" : 0, x->app->knn_sql, &e)) quadra_raise(x, 503, "%s", e.msg);
+  }
+  return x->wr;
+}
+
+quadra_conn *quadra_ro(quadra_ctx *x) {
+  if (x->ro && !quadra_conn_ok(x->ro)) {
+    quadra_conn_close(x->ro);
+    x->ro = 0;
+  }
+  if (!x->ro) x->ro = open_conn(x, 1);
+  else if (x->app->fns && x->ro->fns != x->app->fns) {
+    quadra_err e = {0};
+    if (quadra_conn_use(x->ro, x->app->schema, x->app->fns, x->app->knn_sql ? "urn:quadra:knn" : 0, x->app->knn_sql, &e)) quadra_raise(x, 503, "%s", e.msg);
+  }
+  return x->ro;
+}
+
+qj *quadra_q(quadra_ctx *x, const char *sql, int n, const char *const *params) {
+  quadra_conn *c = quadra_wr(x);
+  quadra_err e = {0};
+  qj *r = quadra_exec(&x->a, c->pg, sql, n, params, &e);
+  if (!r) {
+    if (PQstatus(c->pg) != CONNECTION_OK) {
+      quadra_conn_close(x->wr);
+      x->wr = 0;
+    }
+    quadra_raise(x, 500, "%s", e.msg);
+  }
+  return r;
+}
+
+qj *quadra_q1(quadra_ctx *x, const char *sql, int n, const char *const *params) { return qj_at(quadra_q(x, sql, n, params), 0); }
+
+long long quadra_x(quadra_ctx *x, const char *sql, int n, const char *const *params) {
+  quadra_conn *c = quadra_wr(x);
+  quadra_err e = {0};
+  long long rows = 0;
+  if (quadra_exec_cmd(c->pg, sql, n, params, &rows, &e)) quadra_raise(x, 500, "%s", e.msg);
+  return rows;
+}
+
+void quadra_begin(quadra_ctx *x) { X0(x, "begin"); }
+void quadra_commit(quadra_ctx *x) { X0(x, "commit"); }
+void quadra_rollback(quadra_ctx *x) {
+  if (x->wr && PQtransactionStatus(x->wr->pg) != PQTRANS_IDLE) PQclear(PQexec(x->wr->pg, "rollback"));
+}
+
+void quadra_lock_apply(quadra_ctx *x) {
+  if (x->holds_apply++) return;
+  pthread_mutex_lock(&x->app->apply_mu);
+}
+
+void quadra_unlock_apply(quadra_ctx *x) {
+  if (x->holds_apply <= 0) return;
+  if (--x->holds_apply == 0) pthread_mutex_unlock(&x->app->apply_mu);
+}
+
+long long quadra_head(quadra_ctx *x) { return qj_gi(Q10(x, "select coalesce(max(id), 0) as v from version"), "v", 0); }
+
+long long quadra_tid(quadra_ctx *x, const char *iri) {
+  if (!iri) return -1;
+  long long id;
+  if (quadra_tids_get(x->app->tids, iri, &id)) return id;
+  qj *r = Q1(x, "select id from term where h = sp_hash(1, $1, '', '')", iri);
+  if (!r) return -1;
+  id = qj_gi(r, "id", -1);
+  quadra_tids_put(x->app->tids, iri, id);
+  return id;
+}
+
+qj *quadra_tids_of(quadra_ctx *x, const qj *iris) {
+  qj *out = qj_arr(A_), *i;
+  QJ_EACH(k, i, iris) qj_push(out, qj_int(A_, quadra_tid(x, qj_s(i))));
+  return out;
+}
+
+long long quadra_now_us(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  long long v = app->clock_us;
+  pthread_mutex_unlock(&app->mu);
+  return v ? v : quadra_wall_us();
+}
+
+const char *quadra_now(quadra_ctx *x) { return quadra_iso_us(&x->a, quadra_now_us(x->app)); }
+
+void quadra_clock_set(quadra_app *app, long long us) {
+  pthread_mutex_lock(&app->mu);
+  app->clock_us = us;
+  pthread_mutex_unlock(&app->mu);
+}
+
+void quadra_clock_advance(quadra_app *app, long long ms) {
+  pthread_mutex_lock(&app->mu);
+  if (!app->clock_us) app->clock_us = quadra_wall_us();
+  app->clock_us += ms * 1000;
+  pthread_mutex_unlock(&app->mu);
+}
+
+void quadra_notify(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  app->ev_seq++;
+  pthread_cond_broadcast(&app->cv);
+  pthread_mutex_unlock(&app->mu);
+}
+
+void quadra_head_changed(quadra_app *app) {
+  quadra_qcache_clear(app);
+  pthread_mutex_lock(&app->mu);
+  app->head_seq++;
+  pthread_cond_broadcast(&app->cv);
+  pthread_mutex_unlock(&app->mu);
+}
+
+int quadra_wait_seq(quadra_app *app, long long *seq, int head, double timeout_ms) {
+  struct timeval now;
+  gettimeofday(&now, 0);
+  long long ns = (long long)now.tv_usec * 1000 + (long long)(timeout_ms * 1e6);
+  struct timespec until = {now.tv_sec + (time_t)(ns / 1000000000LL), (long)(ns % 1000000000LL)};
+  pthread_mutex_lock(&app->mu);
+  long long *ctr = head ? &app->head_seq : &app->ev_seq;
+  if (*seq < 0) *seq = *ctr;
+  int got = 0;
+  while (*ctr <= *seq && !app->stopping)
+    if (pthread_cond_timedwait(&app->cv, &app->mu, &until)) break;
+  got = *ctr > *seq;
+  *seq = *ctr;
+  pthread_mutex_unlock(&app->mu);
+  return got;
+}
+
+static const char *SNAP[] = {"cs", "cs_approval", "comment", "cs_check", "watch", "workspace", "release", "saved_query", "event", "audit", "data_graph", 0};
+
+qj *quadra_mark(quadra_ctx *x, const char *name) {
+  quadra_buf b = {0};
+  quadra_buf_put(&b, "insert into admin_mark (name, version, data, at) select $1, (select coalesce(max(id), 0) from version), jsonb_build_object(");
+  for (int i = 0; SNAP[i]; i++) {
+    if (i) quadra_buf_put(&b, ", ");
+    if (!strcmp(SNAP[i], "event") || !strcmp(SNAP[i], "audit")) quadra_buf_printf(&b, "'%s', (select coalesce(max(id), 0) from %s)", SNAP[i], SNAP[i]);
+    else quadra_buf_printf(&b, "'%s', (select coalesce(jsonb_agg(to_jsonb(t)), '[]') from %s t)", SNAP[i], SNAP[i]);
+  }
+  quadra_buf_put(&b, "), $2::timestamptz on conflict (name) do update set version = excluded.version, data = excluded.data, at = excluded.at returning version");
+  qj *r = Q1(x, quadra_buf_take(&b, A_), name, quadra_now(x));
+  return qj_get(r, "version");
+}
+
+void quadra_ctx_init(quadra_ctx *x, quadra_app *app) {
+  memset(x, 0, sizeof *x);
+  x->app = app;
+}
+
+void quadra_ctx_reset(quadra_ctx *x) {
+  if (x->holds_apply) {
+    x->holds_apply = 1;
+    quadra_unlock_apply(x);
+  }
+  for (int i = 0; i < 2; i++) {
+    quadra_conn *c = i ? x->ro : x->wr;
+    if (!c) continue;
+    if (PQtransactionStatus(c->pg) != PQTRANS_IDLE) PQclear(PQexec(c->pg, "rollback"));
+    spg_reset(c->g);
+  }
+  quadra_arena_reset(&x->a);
+  quadra_err_clear(&x->err);
+  x->vis_asof = 0;
+  x->vis_hide = 0;
+  x->vis_bad = 0;
+  x->jb = 0;
+}
+
+void quadra_ctx_free(quadra_ctx *x) {
+  quadra_ctx_reset(x);
+  quadra_conn_close(x->wr);
+  quadra_conn_close(x->ro);
+  x->wr = x->ro = 0;
+}
+
+quadra_app *quadra_app_new(const quadra_app_opts *o, quadra_err *e) {
+  quadra_config *cfg = quadra_config_load(o->config, e);
+  if (!cfg) return 0;
+  quadra_app *app = calloc(1, sizeof *app);
+  if (!app) abort();
+  app->cfg = cfg;
+  quadra_arena *a = &app->perm;
+  app->db_url = quadra_strdup(a, o->db);
+  app->read_url = quadra_strdup(a, o->read_db && *o->read_db ? o->read_db : o->db);
+  app->schema = quadra_strdup(a, o->schema);
+  app->root = quadra_strdup(a, o->root ? o->root : ".");
+  app->do_register = o->do_register;
+  app->pin_sync = o->pin_sync;
+  app->force_pin = o->force_pin;
+  pthread_mutex_init(&app->mu, 0);
+  pthread_mutex_init(&app->apply_mu, 0);
+  pthread_cond_init(&app->cv, 0);
+  app->tids = quadra_tids_new();
+  app->qcache = quadra_qcache_new();
+  app->validator = quadra_validator_default();
+  const char *ap = qj_gs(cfg->artifacts, "path");
+  if (!ap) ap = "var/artifacts";
+  char *home = getenv("HOME");
+  if (ap[0] == '~' && home) ap = quadra_printf(a, "%s%s", home, ap + 1);
+  if (ap[0] != '/') {
+    char cwd[4096];
+    if (getcwd(cwd, sizeof cwd)) ap = quadra_printf(a, "%s/%s", cwd, ap);
+  }
+  app->adir = quadra_strdup(a, ap);
+  quadra_mkdirs(app->adir);
+  app->meta_n = -1;
+  return app;
+}
+
+static int start_reader(quadra_ctx *x) {
+  quadra_app *app = x->app;
+  const char *url = getenv("ONTO_READ_PG_URL");
+  const char *role = 0;
+  if (!url || !*url) {
+    role = quadra_printf(&app->perm, "%s_reader", app->schema);
+    quadra_conn *c = quadra_wr(x);
+    quadra_err e = {0};
+    const char *sql = quadra_printf(A_,
+                                    "do $$ begin if not exists (select 1 from pg_roles where rolname = '%s') then create role %s nologin; end if; end $$;"
+                                    "grant usage on schema %s, %s, public to %s; grant select on all tables in schema %s to %s;"
+                                    "alter default privileges in schema %s grant select on tables to %s",
+                                    role, role, app->schema, app->lib, role, app->schema, role, app->schema, role);
+    if (quadra_exec_cmd(c->pg, sql, 0, 0, 0, &e)) {
+      quadra_log(QUADRA_WARN, "read-only role %s: %s; queries run in read-only transactions as the main user", role, e.msg);
+      role = 0;
+    } else quadra_exec_cmd(c->pg, quadra_printf(A_, "grant %s to current_user", role), 0, 0, 0, &e);
+  } else app->read_url = quadra_strdup(&app->perm, url);
+  app->reader_role = role;
+  app->read_opts = role ? quadra_printf(&app->perm, "-c role=%s -c default_transaction_read_only=on", role) : "-c default_transaction_read_only=on";
+  return 0;
+}
+
+int quadra_app_start(quadra_app *app, quadra_ctx *x) {
+  quadra_config *cfg = app->cfg;
+  quadra_conn_opts o = {app->db_url, 0, 0, 0};
+  quadra_err e = {0};
+  const char *lib = 0;
+  quadra_conn *c = quadra_conn_open(&o, &lib, &e);
+  if (!c) quadra_raise(x, 503, "%s", e.msg);
+  app->lib = quadra_strdup(&app->perm, lib);
+  int ex = 0;
+  if (!spg_store_exists(c->g, app->schema, &ex) || (!ex && !spg_store_create(c->g, app->schema)) || !spg_store_use(c->g, app->schema)) {
+    quadra_conn_fail(c, &e);
+    quadra_conn_close(c);
+    quadra_raise(x, 500, "%s", e.msg);
+  }
+  qj *t;
+  QJ_EACH(i, t, cfg->transitive) if (!spg_register_closure(c->g, qj_s(t))) {
+    quadra_conn_fail(c, &e);
+    quadra_conn_close(c);
+    quadra_raise(x, 500, "%s", e.msg);
+  }
+  const quadra_asset *sch = quadra_asset_get("schema.sql");
+  if (quadra_exec_cmd(c->pg, (const char *)sch->data, 0, 0, 0, &e)) {
+    quadra_conn_close(c);
+    quadra_raise(x, 500, "%s", e.msg);
+  }
+  quadra_conn_close(c);
+  qj *have = Q10(x, "select hash from app_config order by id desc limit 1");
+  if (!have || strcmp(qj_gs(have, "hash") ? qj_gs(have, "hash") : "", cfg->hash))
+    X(x, "insert into app_config (yaml, hash, by, at) values ($1, $2, 'onto-api', $3::timestamptz)", cfg->text, cfg->hash, quadra_now(x));
+  start_reader(x);
+  if (!Q10(x, "select 1 as x from approval_rule limit 1")) quadra_rules_seed(x);
+  quadra_ix_catch_up(x);
+  quadra_vectors_start(x);
+  quadra_onto_start(x);
+  app->graphs_v = quadra_head(x);
+  quadra_catalog_start(x);
+  return 0;
+}
+
+void quadra_app_free(quadra_app *app) {
+  if (!app) return;
+  pthread_mutex_lock(&app->mu);
+  app->stopping = 1;
+  pthread_cond_broadcast(&app->cv);
+  pthread_mutex_unlock(&app->mu);
+  quadra_catalog_stop(app);
+  quadra_vectors_stop(app);
+  quadra_embedder_free(app->embedder);
+  if (app->validator.free) app->validator.free(app->validator.self);
+}

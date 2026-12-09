@@ -15,6 +15,23 @@ import httpx
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(ROOT, ".venv", "bin", "python")
+MODE = {"server": os.environ.get("PILOT_SERVER", "c"), "san": False}
+
+
+def quadra_bin():
+    return os.path.join(ROOT, "build-san" if MODE["san"] else "build", "bin", "quadra")
+
+
+def cli_cmd(*args):
+    return [quadra_bin(), *args] if MODE["server"] == "c" else cli_cmd(*args)
+
+
+def mcp_cmd():
+    return (quadra_bin(), ["mcp"]) if MODE["server"] == "c" else (PY, ["-m", "onto.mcp_server"])
+
+
+def engine_app():
+    return "quadra-%%" if MODE["server"] == "c" else "onto-engine-%%"
 SHOTS = os.path.join(ROOT, "var", "pilot")
 T0 = "2026-11-11T16:00:00+00:00"
 GROUPS = ["api", "rules", "reindex", "notfound", "ui", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks"]
@@ -73,7 +90,11 @@ def seed_hash(schema="pilot"):
     cfg, ex = SEEDS[schema]
     h = hashlib.sha256()
     extra = ["onto/ontology.py", "onto/catalog.py"] if schema != "pilot" else []
-    for rel in [cfg, ex + "/seed.yaml", "onto/schema.sql", "onto/seed.py", "onto/changes.py", "onto/rules.py", "onto/config.py", "build/bin/onto-engine"] + extra:
+    srcs = ["onto/seed.py", "onto/changes.py", "onto/rules.py", "onto/config.py", "build/bin/onto-engine"] if MODE["server"] != "c" else \
+        ["quadra/" + n for n in ("changes.c", "seed.c", "rules.c", "config.c", "update.c", "load.c", "ix.c", "ontology.c", "catalog.c", "validate.c", "terms.c", "yaml.c")]
+    extra = extra if MODE["server"] != "c" else []
+    h.update(MODE["server"].encode())
+    for rel in [cfg, ex + "/seed.yaml", "onto/schema.sql"] + srcs + extra:
         with open(os.path.join(ROOT, rel), "rb") as f:
             h.update(f.read())
     for sub in ("data", "files"):
@@ -106,7 +127,7 @@ async def ensure_seed(env, db, schema="pilot"):
     if have == want:
         return False
     print(f"seeding {schema} schema", flush=True)
-    await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", schema, "--config", cfg, "init", "--reset", "--example", ex], cwd=ROOT, env=env,
+    await asyncio.to_thread(subprocess.run, cli_cmd("--schema", schema, "--config", cfg, "init", "--reset", "--example", ex), cwd=ROOT, env=env,
                             check=True, stdout=subprocess.DEVNULL)
     with psycopg.connect(db, autocommit=True) as c:
         c.execute(f"insert into {schema}.meta values ('pilot_seed', %s) on conflict (key) do update set val = excluded.val", (want,))
@@ -1677,7 +1698,7 @@ async def g_busy(browser, base, A, db):
     seen = False
     while time.monotonic() - t0 < 5 and not seen:
         with psycopg.connect(db, autocommit=True) as c:
-            seen = bool(c.execute("select 1 from pg_stat_activity where application_name like 'onto-engine-%%' and state = 'active' and query not like '%%pg_stat_activity%%'").fetchone())
+            seen = bool(c.execute("select 1 from pg_stat_activity where application_name like '" + engine_app() + "' and state = 'active' and query not like '%%pg_stat_activity%%'").fetchone())
         if not seen:
             await asyncio.sleep(0.02)
     check(seen, "busy: slow query reaches Postgres")
@@ -1828,7 +1849,7 @@ async def g_mcp(base):
 
     async def tools_for(token, **env):
         e = dict(os.environ, ONTO_URL=base, ONTO_TOKEN=token, **env)
-        params = StdioServerParameters(command=PY, args=["-m", "onto.mcp_server"], env=e, cwd=ROOT)
+        params = StdioServerParameters(command=mcp_cmd()[0], args=mcp_cmd()[1], env=e, cwd=ROOT)
         return params
 
     params = await tools_for("dev-admin")
@@ -1938,7 +1959,7 @@ async def g_codelinks(base):
     env = dict(os.environ, ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
 
     def cli(*a):
-        r = subprocess.run([PY, "-m", "onto.cli", "code", *a, "--repo", "pilot-fw", "--work", work], cwd=ROOT, env=env, capture_output=True, text=True)
+        r = subprocess.run(cli_cmd("code", *a, "--repo", "pilot-fw", "--work", work), cwd=ROOT, env=env, capture_output=True, text=True)
         try:
             return r.returncode, json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -1975,7 +1996,7 @@ async def g_codelinks(base):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     for tok, who in (("dev-admin", "steward"), ("dev-moda-fw-agent", "agent")):
-        params = StdioServerParameters(command=PY, args=["-m", "onto.mcp_server"], env=dict(env, ONTO_URL=base, ONTO_TOKEN=tok), cwd=ROOT)
+        params = StdioServerParameters(command=mcp_cmd()[0], args=mcp_cmd()[1], env=dict(env, ONTO_URL=base, ONTO_TOKEN=tok), cwd=ROOT)
         async with stdio_client(params) as (r, w):
             async with ClientSession(r, w) as s:
                 await s.initialize()
@@ -1983,7 +2004,7 @@ async def g_codelinks(base):
                 check({"onto_code_lint", "onto_code_link"} <= names, f"codelinks: {who} MCP lists onto_code_lint and onto_code_link")
                 res = json.loads((await s.call_tool("onto_code_lint", {"repo": "pilot-fw", "work": work, "base": os.path.join(work, "base")})).content[0].text)
                 check(res.get("failures") == [] and "summary" in res, f"codelinks: {who} MCP onto_code_lint matches the CLI ({res.get('summary') or res.get('error')})")
-    params = StdioServerParameters(command=PY, args=["-m", "onto.mcp_server"], env=dict(env, ONTO_URL=base, ONTO_TOKEN="dev-admin"), cwd=ROOT)
+    params = StdioServerParameters(command=mcp_cmd()[0], args=mcp_cmd()[1], env=dict(env, ONTO_URL=base, ONTO_TOKEN="dev-admin"), cwd=ROOT)
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as s:
             await s.initialize()
@@ -2036,11 +2057,11 @@ class Teams:
                         DGS_FIRMWARE_URL=self.fw, DGS_CE_URL=self.ce)
 
     async def cli(self, *args, env=None):
-        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", *args], cwd=ROOT, env=env or self.env, capture_output=True, text=True)
+        return await asyncio.to_thread(subprocess.run, cli_cmd(*args), cwd=ROOT, env=env or self.env, capture_output=True, text=True)
 
     def spawn(self, name, args, env=None):
         log = open(os.path.join(SHOTS, f"server-{name}.log"), "w")
-        self.procs[name] = subprocess.Popen([PY, "-m", "onto.cli", *args], cwd=ROOT, env=env or self.env, stdout=log, stderr=subprocess.STDOUT)
+        self.procs[name] = subprocess.Popen(cli_cmd(*args), cwd=ROOT, env=env or self.env, stdout=log, stderr=subprocess.STDOUT)
         return self.procs[name]
 
     def stop(self, name):
@@ -2285,7 +2306,7 @@ async def g_teammcp(T):
     for tok, want, deny in (("dev-ce-lead", {"onto_ontology", "onto_ontology_check", "onto_graphs", "onto_catalog", "onto_sparql"}, set()),
                             ("dev-peer", {"onto_sparql", "onto_ontology", "onto_graphs"}, {"onto_propose", "onto_catalog"})):
         e = dict(os.environ, ONTO_URL=T.ce, ONTO_TOKEN=tok, ONTO_CONFIG=os.path.join(ROOT, "examples/two-teams/ce.yaml"))
-        async with stdio_client(StdioServerParameters(command=PY, args=["-m", "onto.mcp_server"], env=e, cwd=ROOT)) as (r, w):
+        async with stdio_client(StdioServerParameters(command=mcp_cmd()[0], args=mcp_cmd()[1], env=e, cwd=ROOT)) as (r, w):
             async with ClientSession(r, w) as s:
                 await s.initialize()
                 names = {t.name for t in (await s.list_tools()).tools}
@@ -2334,7 +2355,7 @@ async def g_pin(T):
 
 
 async def g_deploy(T):
-    r = subprocess.run([PY, "-m", "onto.cli", "--help"], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(cli_cmd("--help"), cwd=ROOT, capture_output=True, text=True)
     check(all(x in r.stdout for x in ("serve", "init", "ontology", "catalog", "example-repos")), "deploy: --help lists the commands")
     if not shutil.which("docker"):
         check(False, "deploy: docker CLI available for compose config")
@@ -2397,10 +2418,14 @@ async def g_vector(T):
         got, r = await rows('SELECT ?s WHERE { BIND("x" AS ?q) BIND(quadra:similar(t:T-1001, ?q) AS ?s) }')
         check(not r.get("error") and got == [[None]], f"vector: a text without an embedding leaves the score unbound {got} {r.get('error')}")
         q = SIM_PFX + 'SELECT ?t WHERE { ?t a ce:Ticket ; ce:severity ?v . FILTER(quadra:similar(?t, "rail") > 0.1) }'
-        line = "\t".join(["query", "schema=dgs_ce", "sql=1", "union_default=1", "fns=urn:quadra:similar=quadra_similar", f"parts={len(q.encode())}"]) + "\n"
-        pr = subprocess.run([os.path.join(ROOT, "build", "bin", "onto-engine"), "--db", T.db], input=line.encode() + q.encode(), capture_output=True)
-        head, _, rest = pr.stdout.partition(b"\n")
-        sql = json.loads(rest or b"{}").get("sql", "")
+        if MODE["server"] == "c":
+            pr = subprocess.run([quadra_bin(), "--db", T.db, "--schema", "dgs_ce", "--config", os.path.join(ROOT, "examples/two-teams/ce.yaml"), "sql", q], capture_output=True, env=T.env)
+            head, sql = (b"0 " if pr.returncode == 0 else b"1 "), pr.stdout.decode()
+        else:
+            line = "\t".join(["query", "schema=dgs_ce", "sql=1", "union_default=1", "fns=urn:quadra:similar=quadra_similar", f"parts={len(q.encode())}"]) + "\n"
+            pr = subprocess.run([os.path.join(ROOT, "build", "bin", "onto-engine"), "--db", T.db], input=line.encode() + q.encode(), capture_output=True)
+            head, _, rest = pr.stdout.partition(b"\n")
+            sql = json.loads(rest or b"{}").get("sql", "")
         check(head.startswith(b"0 ") and "quadra_similar(" in sql and "quad" in sql and ";" not in sql.strip().rstrip(";"),
               f"vector: the translation emits one SQL statement joining quads with quadra_similar() {head} {sql[:200]}")
         before = (await j(await ce.get("/api/embeddings"))).get("terms", 0)
@@ -2518,14 +2543,14 @@ class Bulk:
         self.proc = None
 
     async def cli(self, *args):
-        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", "pilot_bulk", *args], cwd=ROOT, env=self.env,
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_bulk", *args), cwd=ROOT, env=self.env,
                                        capture_output=True, text=True)
 
     async def start(self):
         self.nt = await asyncio.to_thread(bulk_data, self.dir)
         r = await self.cli("init", "--reset")
         check(r.returncode == 0, f"bulk: init scratch schema {r.stderr[-300:]}")
-        self.proc = subprocess.Popen([PY, "-m", "onto.cli", "--schema", "pilot_bulk", "serve", "--port", str(self.port)], cwd=ROOT, env=self.env,
+        self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_bulk", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
                                      stdout=open(os.path.join(SHOTS, "server-bulk.log"), "w"), stderr=subprocess.STDOUT)
         if not await wait_http(self.base + "/api/login/fixtures", self.proc):
             raise RuntimeError("bulk server did not start " + open(os.path.join(SHOTS, "server-bulk.log")).read()[-500:])
@@ -2806,7 +2831,7 @@ class Vec:
         self.proc = self.emb = None
 
     async def cli(self, *args):
-        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", "pilot_vec", *args], cwd=ROOT, env=self.env,
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_vec", *args), cwd=ROOT, env=self.env,
                                        capture_output=True, text=True)
 
     async def start(self):
@@ -2814,7 +2839,7 @@ class Vec:
         self.emb = start_embedder(self.eport)
         r = await self.cli("init", "--reset")
         check(r.returncode == 0, f"vec: init scratch schema {r.stderr[-300:]}")
-        self.proc = subprocess.Popen([PY, "-m", "onto.cli", "--schema", "pilot_vec", "serve", "--port", str(self.port)], cwd=ROOT, env=self.env,
+        self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_vec", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
                                      stdout=open(os.path.join(SHOTS, "server-vec.log"), "w"), stderr=subprocess.STDOUT)
         if not await wait_http(self.base + "/api/login/fixtures", self.proc):
             raise RuntimeError("vec server did not start " + open(os.path.join(SHOTS, "server-vec.log")).read()[-500:])
@@ -3020,7 +3045,10 @@ async def main():
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
     ap.add_argument("--scale-rows", type=int, default=1000000, help="subjects in the scratch onto_scale DB for the scale group")
+    ap.add_argument("--server", choices=["c", "py"], default=MODE["server"], help="server under test: the quadra C binary (default) or the Python server")
+    ap.add_argument("--san", action="store_true", help="run the ASan+UBSan build of quadra; any sanitizer report fails the run")
     a = ap.parse_args()
+    MODE["server"], MODE["san"] = a.server, a.san
     groups = [g for g in a.groups.split(",") if g]
     if "scale" in groups:
         t = time.monotonic()
@@ -3033,16 +3061,23 @@ async def main():
     t0 = time.monotonic()
     os.makedirs(SHOTS, exist_ok=True)
     subprocess.run(["make", "-s"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    if MODE["san"]:
+        subprocess.run(["make", "-s", "SAN=1", "quadra"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+        sdir = os.path.join(SHOTS, "san")
+        shutil.rmtree(sdir, ignore_errors=True)
+        os.makedirs(sdir)
+        os.environ["ASAN_OPTIONS"] = f"halt_on_error=1:abort_on_error=0:detect_leaks=0:log_path={sdir}/asan"
+        os.environ["UBSAN_OPTIONS"] = f"halt_on_error=1:print_stacktrace=1:log_path={sdir}/ubsan"
     env = dict(os.environ, ONTO_PG_URL=a.db, ONTO_SCHEMA="pilot", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
     if subprocess.run(["pg_isready", "-d", a.db], capture_output=True).returncode != 0:
-        subprocess.run([PY, "-m", "onto.cli", "db", "start"], cwd=ROOT, env=env, check=True)
+        subprocess.run(cli_cmd("db", "start"), cwd=ROOT, env=env, check=True)
     tgroups = [g for g in groups if g in TEAM_GROUPS]
     seeded = await ensure_seed(env, a.db)
     port = a.port
     while not port_free(port):
         port += 1
     base = f"http://127.0.0.1:{port}"
-    srv = subprocess.Popen([PY, "-m", "onto.cli", "--schema", "pilot", "serve", "--port", str(port)], cwd=ROOT, env=env,
+    srv = subprocess.Popen(cli_cmd("--schema", "pilot", "serve", "--port", str(port)), cwd=ROOT, env=env,
                            stdout=open(os.path.join(SHOTS, "server.log"), "w"), stderr=subprocess.STDOUT)
     A = Api(base)
     try:
@@ -3144,8 +3179,14 @@ async def main():
             seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded
         except Exception as e:
             check(False, f"teams raised {type(e).__name__}: {str(e)[:400]}")
+    if MODE["san"]:
+        sdir = os.path.join(SHOTS, "san")
+        reports = sorted(os.listdir(sdir)) if os.path.isdir(sdir) else []
+        check(not reports, f"san: no sanitizer reports ({', '.join(reports)[:300]})")
+        for n in reports[:3]:
+            print(open(os.path.join(sdir, n)).read()[-2000:])
     dt = time.monotonic() - t0
-    budget = a.budget + (60 if seeded else 0)
+    budget = a.budget + (60 if seeded else 0) + (120 if MODE["san"] else 0)
     print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {budget:.0f}s)")
     if dt > budget:
         print("FAIL over budget")

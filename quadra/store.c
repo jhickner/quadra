@@ -1,0 +1,353 @@
+#include "store.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static char *with_opts(quadra_arena *a, const char *url, const char *options) {
+  if (!options || !*options) return (char *)url;
+  if (strstr(url, "://")) return quadra_printf(a, "%s%soptions=%s", url, strchr(url, '?') ? "&" : "?", quadra_urlenc(a, options));
+  quadra_buf b = {0};
+  quadra_buf_put(&b, url);
+  quadra_buf_put(&b, " options='");
+  for (const char *p = options; *p; p++) {
+    if (*p == '\'' || *p == '\\') quadra_buf_putc(&b, '\\');
+    quadra_buf_putc(&b, *p);
+  }
+  quadra_buf_putc(&b, '\'');
+  return quadra_buf_take(&b, a);
+}
+
+int quadra_conn_fail(quadra_conn *c, quadra_err *e) {
+  const char *m = c && c->g ? spg_errmsg(c->g) : 0;
+  if (!m && c && c->pg) m = PQerrorMessage(c->pg);
+  quadra_fail(e, 400, "%s", m && *m ? m : "database error");
+  if (c && c->g) spg_reset(c->g);
+  if (c && c->pg && PQtransactionStatus(c->pg) == PQTRANS_INERROR) PQclear(PQexec(c->pg, "rollback"));
+  return -1;
+}
+
+quadra_conn *quadra_conn_open(const quadra_conn_opts *o, const char **lib, quadra_err *e) {
+  quadra_arena a = {0};
+  quadra_conn *c = calloc(1, sizeof *c);
+  if (!c) abort();
+  c->read_only = o->read_only;
+  c->pg = PQconnectdb(with_opts(&a, o->url, o->options));
+  quadra_arena_reset(&a);
+  if (PQstatus(c->pg) != CONNECTION_OK) {
+    quadra_fail(e, 503, "postgres: cannot connect: %s", PQerrorMessage(c->pg));
+    quadra_conn_close(c);
+    return 0;
+  }
+  PQclear(PQexec(c->pg, o->read_only ? "set client_min_messages = warning; set timezone = 'UTC'; set application_name = 'quadra-ro'"
+                                      : "set client_min_messages = warning; set timezone = 'UTC'; set application_name = 'quadra-rw'"));
+  c->g = spg_open(c->pg);
+  const char *l = 0;
+  if (!c->g || !spg_install(c->g, &l)) {
+    quadra_conn_fail(c, e);
+    quadra_conn_close(c);
+    return 0;
+  }
+  if (lib) *lib = l;
+  if (o->schema) {
+    int ex = 0;
+    if (!spg_store_exists(c->g, o->schema, &ex)) {
+      quadra_conn_fail(c, e);
+      quadra_conn_close(c);
+      return 0;
+    }
+    if (ex && !spg_store_use(c->g, o->schema)) {
+      quadra_conn_fail(c, e);
+      quadra_conn_close(c);
+      return 0;
+    }
+  }
+  return c;
+}
+
+int quadra_conn_use(quadra_conn *c, const char *schema, const char *fns, const char *knn_iri, const char *knn_sql, quadra_err *e) {
+  if (!spg_store_use(c->g, schema)) return quadra_conn_fail(c, e);
+  if (fns && *fns && (!c->fns || strcmp(c->fns, fns))) {
+    const char *eq = strrchr(fns, '=');
+    char iri[1024];
+    snprintf(iri, sizeof iri, "%.*s", (int)(eq - fns), fns);
+    if (!spg_register_function(c->g, iri, eq + 1, -1)) return quadra_conn_fail(c, e);
+    c->fns = fns;
+  }
+  if (knn_iri && knn_sql && (!c->knn_sql || strcmp(c->knn_sql, knn_sql))) {
+    if (!spg_register_knn(c->g, knn_iri, knn_sql)) return quadra_conn_fail(c, e);
+    c->knn_iri = knn_iri;
+    c->knn_sql = knn_sql;
+  }
+  if (c->read_only && !c->ro_ready) {
+    PGresult *r = PQexec(c->pg, "begin read write; select sp_ro_session(); commit");
+    int ok = PQresultStatus(r) == PGRES_COMMAND_OK || PQresultStatus(r) == PGRES_TUPLES_OK;
+    PQclear(r);
+    if (!ok) return quadra_conn_fail(c, e);
+    c->ro_ready = 1;
+  }
+  return 0;
+}
+
+int quadra_conn_ok(quadra_conn *c) { return c && c->pg && PQstatus(c->pg) == CONNECTION_OK; }
+
+void quadra_conn_close(quadra_conn *c) {
+  if (!c) return;
+  if (c->g) spg_close(c->g);
+  if (c->pg) PQfinish(c->pg);
+  free(c);
+}
+
+static qj *pg_array(quadra_arena *a, const char *s, int elem) {
+  qj *out = qj_arr(a);
+  if (*s != '{') return out;
+  s++;
+  while (*s && *s != '}') {
+    quadra_buf b = {0};
+    int quoted = 0;
+    if (*s == '"') {
+      quoted = 1;
+      s++;
+      while (*s && *s != '"') {
+        if (*s == '\\' && s[1]) s++;
+        quadra_buf_putc(&b, *s++);
+      }
+      if (*s) s++;
+    } else {
+      while (*s && *s != ',' && *s != '}') quadra_buf_putc(&b, *s++);
+    }
+    const char *t = b.p ? b.p : "";
+    if (!quoted && !strcmp(t, "NULL")) qj_push(out, qj_null(a));
+    else if (elem == 1) qj_push(out, qj_int(a, atoll(t)));
+    else if (elem == 2) qj_push(out, qj_bool(a, t[0] == 't'));
+    else if (elem == 3) qj_push(out, qj_num(a, atof(t)));
+    else qj_push(out, qj_strn(a, t, b.n));
+    quadra_buf_free(&b);
+    if (*s == ',') s++;
+  }
+  return out;
+}
+
+static char *pg_ts(quadra_arena *a, const char *s) {
+  long long us;
+  char t[64];
+  snprintf(t, sizeof t, "%s", s);
+  size_t n = strlen(t);
+  if (n >= 3 && (t[n - 3] == '+' || t[n - 3] == '-') && t[n - 2] >= '0') {
+    if (n + 3 < sizeof t) {
+      t[n] = ':';
+      t[n + 1] = '0';
+      t[n + 2] = '0';
+      t[n + 3] = 0;
+    }
+  }
+  if (quadra_parse_iso(t, &us) == 0) return quadra_iso_us(a, us);
+  return quadra_strdup(a, s);
+}
+
+qj *quadra_pg_value(quadra_arena *a, PGresult *r, int i, int j) {
+  if (PQgetisnull(r, i, j)) return qj_null(a);
+  const char *v = PQgetvalue(r, i, j);
+  switch (PQftype(r, j)) {
+    case 16: return qj_bool(a, v[0] == 't');
+    case 20:
+    case 21:
+    case 23:
+    case 26: return qj_int(a, atoll(v));
+    case 700:
+    case 701: return qj_num(a, atof(v));
+    case 1700: return strchr(v, '.') ? qj_num(a, atof(v)) : qj_int(a, atoll(v));
+    case 114:
+    case 3802: {
+      quadra_err e;
+      qj *x = qj_parse(a, v, strlen(v), &e);
+      return x ? x : qj_str(a, v);
+    }
+    case 1184:
+    case 1114: return qj_str(a, pg_ts(a, v));
+    case 1000: return pg_array(a, v, 2);
+    case 1005:
+    case 1007:
+    case 1016: return pg_array(a, v, 1);
+    case 1021:
+    case 1022: return pg_array(a, v, 3);
+    case 1009:
+    case 1015:
+    case 1014: return pg_array(a, v, 0);
+    case 199:
+    case 3807: {
+      qj *out = qj_arr(a);
+      qj *x = pg_array(a, v, 0), *el;
+      QJ_EACH(k, el, x) {
+        quadra_err e;
+        qj *p = qj_s(el) ? qj_parse(a, qj_s(el), strlen(qj_s(el)), &e) : 0;
+        qj_push(out, p ? p : el);
+      }
+      return out;
+    }
+  }
+  return qj_strn(a, v, (size_t)PQgetlength(r, i, j));
+}
+
+qj *quadra_pg_rows(quadra_arena *a, PGresult *r) {
+  qj *out = qj_arr(a);
+  int nr = PQntuples(r), nf = PQnfields(r);
+  for (int i = 0; i < nr; i++) {
+    qj *row = qj_obj(a);
+    for (int j = 0; j < nf; j++) qj_set(row, PQfname(r, j), quadra_pg_value(a, r, i, j));
+    qj_push(out, row);
+  }
+  return out;
+}
+
+qj *quadra_exec(quadra_arena *a, PGconn *c, const char *sql, int n, const char *const *params, quadra_err *e) {
+  PGresult *r = n ? PQexecParams(c, sql, n, 0, params, 0, 0, 0) : PQexec(c, sql);
+  ExecStatusType st = PQresultStatus(r);
+  if (st != PGRES_TUPLES_OK && st != PGRES_COMMAND_OK) {
+    quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
+    PQclear(r);
+    return 0;
+  }
+  qj *out = quadra_pg_rows(a, r);
+  PQclear(r);
+  return out;
+}
+
+int quadra_exec_cmd(PGconn *c, const char *sql, int n, const char *const *params, long long *rows, quadra_err *e) {
+  PGresult *r = n ? PQexecParams(c, sql, n, 0, params, 0, 0, 0) : PQexec(c, sql);
+  ExecStatusType st = PQresultStatus(r);
+  if (st != PGRES_TUPLES_OK && st != PGRES_COMMAND_OK) {
+    quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
+    PQclear(r);
+    return -1;
+  }
+  if (rows) *rows = atoll(PQcmdTuples(r));
+  PQclear(r);
+  return 0;
+}
+
+char *quadra_pg_array(quadra_arena *a, const qj *arr) {
+  quadra_buf b = {0};
+  quadra_buf_putc(&b, '{');
+  for (int i = 0; i < qj_len(arr); i++) {
+    if (i) quadra_buf_putc(&b, ',');
+    qj *v = arr->v[i];
+    if (!v || v->t == QJ_NULL) {
+      quadra_buf_put(&b, "NULL");
+      continue;
+    }
+    const char *s = qj_s(v);
+    char tmp[64];
+    if (!s) s = v->t == QJ_INT ? (snprintf(tmp, sizeof tmp, "%lld", v->i), tmp) : qj_text(a, v);
+    quadra_buf_putc(&b, '"');
+    for (; *s; s++) {
+      if (*s == '"' || *s == '\\') quadra_buf_putc(&b, '\\');
+      quadra_buf_putc(&b, *s);
+    }
+    quadra_buf_putc(&b, '"');
+  }
+  quadra_buf_putc(&b, '}');
+  return quadra_buf_take(&b, a);
+}
+
+char *quadra_pg_int_array(quadra_arena *a, const qj *arr) {
+  quadra_buf b = {0};
+  quadra_buf_putc(&b, '{');
+  for (int i = 0; i < qj_len(arr); i++) quadra_buf_printf(&b, "%s%lld", i ? "," : "", qj_i(arr->v[i]));
+  quadra_buf_putc(&b, '}');
+  return quadra_buf_take(&b, a);
+}
+
+typedef struct tid_ent {
+  char *iri;
+  long long id;
+  struct tid_ent *next;
+} tid_ent;
+
+struct quadra_tids {
+  pthread_mutex_t mu;
+  tid_ent *b[4096];
+  int n;
+};
+
+quadra_tids *quadra_tids_new(void) {
+  quadra_tids *t = calloc(1, sizeof *t);
+  if (!t) abort();
+  pthread_mutex_init(&t->mu, 0);
+  return t;
+}
+
+static unsigned hstr(const char *s) {
+  unsigned h = 2166136261u;
+  while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+  return h;
+}
+
+void quadra_tids_clear(quadra_tids *t) {
+  pthread_mutex_lock(&t->mu);
+  for (int i = 0; i < 4096; i++) {
+    tid_ent *e = t->b[i];
+    while (e) {
+      tid_ent *n = e->next;
+      free(e->iri);
+      free(e);
+      e = n;
+    }
+    t->b[i] = 0;
+  }
+  t->n = 0;
+  pthread_mutex_unlock(&t->mu);
+}
+
+int quadra_tids_get(quadra_tids *t, const char *iri, long long *id) {
+  pthread_mutex_lock(&t->mu);
+  for (tid_ent *e = t->b[hstr(iri) & 4095]; e; e = e->next)
+    if (!strcmp(e->iri, iri)) {
+      *id = e->id;
+      pthread_mutex_unlock(&t->mu);
+      return 1;
+    }
+  pthread_mutex_unlock(&t->mu);
+  return 0;
+}
+
+void quadra_tids_put(quadra_tids *t, const char *iri, long long id) {
+  if (t->n > 200000) quadra_tids_clear(t);
+  pthread_mutex_lock(&t->mu);
+  tid_ent *e = malloc(sizeof *e);
+  if (!e) abort();
+  e->iri = strdup(iri);
+  e->id = id;
+  unsigned h = hstr(iri) & 4095;
+  e->next = t->b[h];
+  t->b[h] = e;
+  t->n++;
+  pthread_mutex_unlock(&t->mu);
+}
+
+static size_t u8len(const char *s, size_t n) {
+  size_t c = 0;
+  for (size_t i = 0; i < n; i++)
+    if (((unsigned char)s[i] & 0xC0) != 0x80) c++;
+  return c;
+}
+
+void quadra_term_hash(int k, const char *v, size_t vn, const char *dt, const char *lang, unsigned char out[32]) {
+  quadra_sha256 s;
+  char t[64];
+  quadra_sha256_init(&s);
+  int n = snprintf(t, sizeof t, "%d:%zu:", k, u8len(v, vn));
+  quadra_sha256_add(&s, t, (size_t)n);
+  quadra_sha256_add(&s, v, vn);
+  size_t dn = strlen(dt);
+  n = snprintf(t, sizeof t, "%zu:", u8len(dt, dn));
+  quadra_sha256_add(&s, t, (size_t)n);
+  quadra_sha256_add(&s, dt, dn);
+  quadra_sha256_add(&s, "@", 1);
+  for (const char *p = lang; *p; p++) {
+    char ch = (*p >= 'A' && *p <= 'Z') ? (char)(*p + 32) : *p;
+    quadra_sha256_add(&s, &ch, 1);
+  }
+  quadra_sha256_end(&s, out);
+}

@@ -1,0 +1,222 @@
+#include "query.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void quadra_query_opts_init(quadra_query_opts *o) {
+  memset(o, 0, sizeof *o);
+  o->as_of = -1;
+}
+
+const char *quadra_form_name(int form) {
+  return form == SP_Q_ASK ? "ask" : form == SP_Q_SELECT ? "select" : form == SP_Q_DESCRIBE ? "describe" : "construct";
+}
+
+static int pgx(quadra_conn *c, const char *sql, quadra_err *e) { return quadra_exec_cmd(c->pg, sql, 0, 0, 0, e); }
+
+static int count_pat(const sp_node *n, const sp_node *parent, int depth, void *x) {
+  (void)parent, (void)depth;
+  if (n->type == SP_N_TRIPLE || n->type == SP_A_PATH) (*(int *)x)++;
+  return 0;
+}
+
+static void abort_txn(quadra_conn *c) {
+  if (PQtransactionStatus(c->pg) != PQTRANS_IDLE) PQclear(PQexec(c->pg, "rollback"));
+}
+
+void quadra_query_end(quadra_conn *c) { abort_txn(c); }
+
+int quadra_plan_compile(quadra_conn *c, const void *qv, const quadra_query_opts *o, quadra_arena *a, quadra_plan *p, quadra_err *e) {
+  const sp_query *q = qv;
+  memset(p, 0, sizeof *p);
+  if (o->max_patterns) {
+    int np = 0;
+    sp_walk(q->algebra, count_pat, 0, &np);
+    if (np > o->max_patterns) return quadra_fail(e, 400, "query has %d triple patterns; the limit is %d", np, o->max_patterns);
+  }
+  spg_opts so;
+  spg_opts_init(&so);
+  so.as_of = o->as_of;
+  so.fixed_order = 1;
+  so.base = o->base && *o->base ? o->base : 0;
+  so.union_default = o->union_default;
+  if (o->acl_on) {
+    so.allow = o->acl;
+    so.nallow = o->nacl;
+  }
+  spg_plan sp;
+  if (!spg_compile(c->g, q, &so, &sp)) return quadra_conn_fail(c, e);
+  p->form = sp.form;
+  p->sql = quadra_strdup(a, sp.decode_sql);
+  p->nvars = sp.form == SP_Q_SELECT ? sp.nvars : 3;
+  p->vars = quadra_alloc(a, sizeof *p->vars * (size_t)(p->nvars + 1));
+  static const char *spo[] = {"subject", "predicate", "object"};
+  for (int i = 0; i < p->nvars; i++) p->vars[i] = quadra_strdup(a, sp.form == SP_Q_SELECT ? sp.vars[i] : spo[i]);
+  spg_plan_free(&sp);
+  return 0;
+}
+
+int quadra_query_plan(quadra_conn *c, const char *text, size_t n, const quadra_query_opts *o, quadra_arena *a, quadra_plan *p, quadra_err *e) {
+  spg_reset(c->g);
+  if (c->read_only && pgx(c, "delete from pg_temp.sp_qterm", e)) return -1;
+  sp_options so = {0};
+  so.base = o->base && *o->base ? (char *)o->base : 0;
+  so.accept = SP_ACCEPT_QUERY;
+  sp_request *q = 0;
+  sp_error pe;
+  memset(&pe, 0, sizeof pe);
+  int rc = sp_parse(text, (int)n, &so, &q, &pe);
+  if (rc != SP_OK) {
+    quadra_fail(e, 400, "%s", rc == SP_NOMEM ? "out of memory" : pe.msg);
+    e->extra = qj_obj(a);
+    qj_set(e->extra, "line", qj_int(a, pe.line));
+    qj_set(e->extra, "col", qj_int(a, pe.col));
+    return -1;
+  }
+  int r = quadra_plan_compile(c, q->query, o, a, p, e);
+  sp_request_free(q);
+  if (r) return -1;
+  if (!o->no_txn && pgx(c, "begin", e)) return -1;
+  if (pgx(c, "set local join_collapse_limit = 1", e)) goto bad;
+  for (int i = 0; i < o->nsettings; i++) {
+    const char *vals[2] = {o->settings[2 * i], o->settings[2 * i + 1]};
+    if (quadra_exec_cmd(c->pg, "select set_config($1, $2, true)", 2, vals, 0, e)) goto bad;
+  }
+  if (o->timeout_ms) {
+    char t[64];
+    snprintf(t, sizeof t, "set local statement_timeout = %d", o->timeout_ms);
+    if (pgx(c, t, e)) goto bad;
+  }
+  qj *ex = quadra_exec(a, c->pg, quadra_printf(a, "explain (format json) %s", p->sql), 0, 0, e);
+  if (!ex) goto bad;
+  qj *plan = qj_at(ex, 0);
+  const char *txt = plan && plan->n ? qj_s(plan->v[0]) : 0;
+  if (!txt && plan && plan->n) txt = qj_text(a, plan->v[0]);
+  const char *tc = txt ? strstr(txt, "\"Total Cost\":") : 0;
+  p->cost = tc ? atof(tc + 13) : 0;
+  if (o->max_cost > 0 && p->cost > o->max_cost) {
+    quadra_fail(e, 400, "estimated cost %.0f is over the limit %.0f", p->cost, o->max_cost);
+    e->extra = qj_obj(a);
+    qj_set(e->extra, "cost", qj_num(a, (double)(long long)(p->cost * 10) / 10));
+    goto bad;
+  }
+  return 0;
+bad:
+  if (!o->no_txn) abort_txn(c);
+  return -1;
+}
+
+int quadra_query_rows(quadra_conn *c, const quadra_plan *p, long long limit, int batch, quadra_row_fn fn, void *ctx, quadra_err *e) {
+  if (p->form == SP_Q_ASK) {
+    PGresult *r = PQexec(c->pg, p->sql);
+    if (PQresultStatus(r) != PGRES_TUPLES_OK) {
+      quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
+      PQclear(r);
+      return -1;
+    }
+    const char *v = PQntuples(r) && PQgetvalue(r, 0, 0)[0] == 't' ? "true" : "false";
+    PQclear(r);
+    return fn(ctx, &v, 1) < 0 ? -1 : 0;
+  }
+  quadra_buf b = {0};
+  quadra_buf_put(&b, "declare quadra_rows no scroll cursor for ");
+  quadra_buf_put(&b, p->sql);
+  if (limit > 0) quadra_buf_printf(&b, " limit %lld", limit);
+  PGresult *r = PQexec(c->pg, b.p);
+  quadra_buf_free(&b);
+  if (PQresultStatus(r) != PGRES_COMMAND_OK) {
+    quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
+    PQclear(r);
+    return -1;
+  }
+  PQclear(r);
+  char fetch[64];
+  snprintf(fetch, sizeof fetch, "fetch %d from quadra_rows", batch > 0 ? batch : 2000);
+  const char **vals = malloc(sizeof *vals * (size_t)(p->nvars + 1));
+  if (!vals) abort();
+  int rc = 0;
+  for (;;) {
+    r = PQexec(c->pg, fetch);
+    if (PQresultStatus(r) != PGRES_TUPLES_OK) {
+      quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
+      PQclear(r);
+      rc = -1;
+      break;
+    }
+    int nr = PQntuples(r), nf = PQnfields(r);
+    for (int i = 0; i < nr && !rc; i++) {
+      for (int j = 0; j < p->nvars; j++) vals[j] = j < nf && !PQgetisnull(r, i, j) ? PQgetvalue(r, i, j) : 0;
+      if (fn(ctx, vals, p->nvars) < 0) rc = -2;
+    }
+    PQclear(r);
+    if (rc || !nr) break;
+  }
+  free(vals);
+  PQclear(PQexec(c->pg, "close quadra_rows"));
+  if (rc == -2) return quadra_fail(e, 499, "client went away");
+  return rc;
+}
+
+typedef struct {
+  quadra_arena *a;
+  qj *rows;
+  long long limit;
+  int truncated;
+  int boolean;
+  int form;
+} collect;
+
+static int collect_row(void *ctx, const char *const *vals, int n) {
+  collect *k = ctx;
+  if (k->form == SP_Q_ASK) {
+    k->boolean = !strcmp(vals[0], "true");
+    return 0;
+  }
+  if (k->limit > 0 && qj_len(k->rows) >= k->limit) {
+    k->truncated = 1;
+    return 0;
+  }
+  qj *row = qj_arr(k->a);
+  for (int i = 0; i < n; i++) qj_push(row, vals[i] ? qj_str(k->a, vals[i]) : qj_null(k->a));
+  qj_push(k->rows, row);
+  return 0;
+}
+
+qj *quadra_plan_result(quadra_conn *c, const quadra_plan *p, long long limit, quadra_arena *a, quadra_err *e) {
+  collect k = {a, qj_arr(a), limit, 0, 0, p->form};
+  if (quadra_query_rows(c, p, limit > 0 ? limit + 1 : 0, 5000, collect_row, &k, e)) return 0;
+  qj *o = qj_obj(a);
+  qj_set(o, "form", qj_str(a, quadra_form_name(p->form)));
+  double cost = (double)(long long)(p->cost * 10 + 0.5) / 10;
+  if (p->form == SP_Q_ASK) {
+    qj_set(o, "boolean", qj_bool(a, k.boolean));
+    qj_set(o, "cost", qj_num(a, cost));
+    return o;
+  }
+  if (p->form == SP_Q_SELECT) {
+    qj *vs = qj_arr(a);
+    for (int i = 0; i < p->nvars; i++) qj_push(vs, qj_str(a, p->vars[i]));
+    qj_set(o, "vars", vs);
+    qj_set(o, "rows", k.rows);
+  } else qj_set(o, "triples", k.rows);
+  qj_set(o, "truncated", qj_bool(a, k.truncated));
+  qj_set(o, "cost", qj_num(a, cost));
+  return o;
+}
+
+qj *quadra_query_json(quadra_conn *c, const char *text, size_t n, const quadra_query_opts *o, quadra_arena *a, quadra_err *e) {
+  quadra_plan p;
+  if (quadra_query_plan(c, text, n, o, a, &p, e)) return 0;
+  qj *r = quadra_plan_result(c, &p, o->limit, a, e);
+  if (!o->no_txn) abort_txn(c);
+  return r;
+}
+
+qj *quadra_query_explain(quadra_conn *c, const quadra_plan *p, int analyze, quadra_arena *a, quadra_err *e) {
+  qj *rows = quadra_exec(a, c->pg, quadra_printf(a, "%s%s", analyze ? "explain (analyze, buffers) " : "explain ", p->sql), 0, 0, e);
+  if (!rows) return 0;
+  qj *lines = qj_arr(a), *r;
+  QJ_EACH(i, r, rows) qj_push(lines, qj_at(r, 0));
+  return lines;
+}

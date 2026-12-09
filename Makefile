@@ -1,16 +1,42 @@
 SPARQL_C ?= $(abspath ../sparql-c)
 SPARQL_C_REV ?= main
-B := $(abspath build)
-SRC := $(abspath $(or $(SPARQL_C_SRC),vendor/sparql-c))
-SB := $(B)/sparql-c
+QUADRA_SHACL ?= $(abspath ../quadra-shacl)
+QEMBED ?=
+UNAME := $(shell uname)
+RELRO := -Wl,-z,relro,-z,now
 PG_INC := $(shell pg_config --includedir)
 PG_LIB := $(shell pg_config --libdir)
 PG_SHARE := $(shell pg_config --sharedir)
 PGVECTOR_REV ?= v0.8.1
+EMBED ?= $(if $(QEMBED),1,0)
 
-.PHONY: all engine pgvector vendor clean
+ifeq ($(SAN),1)
+B := $(abspath build-san)
+OPT := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
+LDOPT := -fsanitize=address,undefined
+else
+B := $(abspath build)
+OPT := -O2 -g -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE
+LDOPT := $(if $(filter Linux,$(UNAME)),-pie $(RELRO))
+endif
 
-all: engine pgvector
+SRC := $(abspath vendor/sparql-c)
+SB := $(B)/sparql-c
+QS := vendor/quadra-shacl
+WARN := -std=c11 -Wall -Wextra -Wpedantic -Werror
+DEFS := -D_GNU_SOURCE -D_DARWIN_C_SOURCE -DQUADRA_SHACL $(if $(filter 1,$(EMBED)),-DQUADRA_EMBED)
+INC := -Iquadra -I$(B)/gen -I$(SRC)/lib/include -I$(SRC)/core/include -I$(SRC)/dialects/pg -I$(SRC)/mappings/quad -I$(SRC)/mappings/quad/pg \
+       -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -I$(QS)/include $(if $(filter 1,$(EMBED)),-I$(QEMBED)/embed)
+QSRC := $(wildcard quadra/*.c)
+QOBJ := $(QSRC:quadra/%.c=$(B)/obj/quadra/%.o)
+WEB := $(wildcard web/*)
+EMBED_LIBS := $(if $(filter 1,$(EMBED)),$(shell $(MAKE) -s -C $(QEMBED)/embed ldflags 2>/dev/null))
+
+.PHONY: all quadra engine pgvector vendor vendor-shacl fuzz clean FORCE
+
+all: quadra engine pgvector
+
+quadra: $(B)/bin/quadra
 
 engine: $(B)/bin/onto-engine
 
@@ -27,15 +53,44 @@ vendor:
 	git -C $(SPARQL_C) archive $$rev Makefile lib core dialects mappings | tar -x -C vendor/sparql-c && \
 	echo $$rev > vendor/sparql-c/REVISION && echo "vendor/sparql-c at $$rev"
 
+vendor-shacl:
+	@rev=$$(git -C $(QUADRA_SHACL) rev-parse --short HEAD); \
+	rm -rf $(QS) && mkdir -p $(QS) && git -C $(QUADRA_SHACL) archive $$rev src include | tar -x -C $(QS) && \
+	echo $$rev > $(QS)/REVISION && echo "$(QS) at $$rev"
+
 $(SB)/lib/libsparql_pg.a: FORCE
-	$(MAKE) -C $(SRC) B=$(SB) $(SB)/lib/libsparql_pg.a
+	@$(MAKE) -s -C $(SRC) B=$(SB) OPT="$(OPT)" $(SB)/lib/libsparql_pg.a
 	@touch $@
+
+$(B)/bin/embed-assets: quadra/tools/embed.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -o $@ $<
+
+$(B)/gen/assets.c: $(B)/bin/embed-assets $(WEB) onto/schema.sql
+	@mkdir -p $(dir $@)
+	$(B)/bin/embed-assets $@ schema.sql=onto/schema.sql $(foreach f,$(WEB),$(f)=$(f))
+
+$(B)/obj/quadra/%.o: quadra/%.c quadra/*.h
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(WARN) $(DEFS) $(INC) -c $< -o $@
+
+$(B)/obj/qshacl.o: $(QS)/src/*.c $(QS)/src/*.h $(QS)/include/*.h
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -std=c11 -Wall -Wextra -Werror -I$(QS)/src $(INC) -c $(QS)/src/qshacl.c -o $@
+
+$(B)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -Iquadra -c $< -o $@
+
+$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql_pg.a
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
 
 $(B)/bin/onto-engine: engine/onto-engine.c $(SB)/lib/libsparql_pg.a
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -g -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm
 
 clean:
-	rm -rf $(B)
+	rm -rf build build-san
 
 FORCE:
