@@ -8,13 +8,16 @@ PG_LIB := $(shell pg_config --libdir)
 PG_SHARE := $(shell pg_config --sharedir)
 PGVECTOR_REV ?= v0.8.1
 
-.PHONY: all engine pgvector vendor clean
+.PHONY: all engine pgvector embed vendor clean
 
 all: engine pgvector
 
 engine: $(B)/bin/onto-engine
 
 pgvector: $(PG_SHARE)/extension/vector.control
+
+embed:
+	$(MAKE) -C embed B=$(B)
 
 $(PG_SHARE)/extension/vector.control:
 	@test -d $(B)/pgvector || git clone -q --depth 1 --branch $(PGVECTOR_REV) https://github.com/pgvector/pgvector.git $(B)/pgvector
