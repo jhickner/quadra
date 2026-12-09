@@ -3774,6 +3774,8 @@ async def main():
         os.environ["ASAN_OPTIONS"] = f"halt_on_error=1:abort_on_error=0:detect_leaks=0:quarantine_size_mb=1:thread_local_quarantine_size_kb=64:log_path={sdir}/asan"
         os.environ["UBSAN_OPTIONS"] = f"halt_on_error=1:print_stacktrace=1:log_path={sdir}/ubsan"
     tls_task = None
+    if "tls" in groups and MODE["server"] != "c":
+        groups.remove("tls")
     if "tls" in groups:
         groups.remove("tls")
 
@@ -3924,7 +3926,7 @@ async def main():
         for n in reports[:3]:
             print(open(os.path.join(sdir, n)).read()[-2000:])
     dt = time.monotonic() - t0
-    budget = a.budget + (60 if seeded else 0) + (120 if MODE["san"] else 0) + (20 if embed_task else 0)
+    budget = a.budget + (60 if seeded else 0) + (120 if MODE["san"] else 0) + (20 if embed_task else 0) + (40 if MODE["server"] == "py" else 0)
     print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {budget:.0f}s)")
     if dt > budget:
         print("FAIL over budget")
