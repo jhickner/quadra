@@ -29,6 +29,7 @@ typedef struct {
   int fixed_order;
   const char *const *allow;
   int nallow;
+  const char *allow_sql;
   int union_default;
   const char *base;
 } spg_opts;

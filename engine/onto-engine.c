@@ -26,8 +26,9 @@ static const char *usage =
     "\n"
     "  init    schema= [reset=1] [closures=IRI ...]   install the runtime, create the dataset schema\n"
     "  whoami  schema=                                 the database user and whether the session is read-only\n"
-    "  query   schema= [as_of=N] [acl=IRI ...] [limit=N] [timeout_ms=N] [max_cost=X] [max_patterns=N] [base=IRI] [sql=1] [plan=1] [fns=IRI=SQLFN ...]\n"
+    "  query   schema= [as_of=N] [acl=IRI ...] [vis=1 [markings=M ...] [asof=TIME] [hide=KEY ...]] [limit=N] [timeout_ms=N] [max_cost=X] [max_patterns=N] [base=IRI] [sql=1] [plan=1] [fns=IRI=SQLFN ...]\n"
     "          [knn=IRI knn_sql=TEMPLATE] [settings=K]\n"
+    "          vis=1: graph_meta rows with a readable marking, valid at asof and without a hidden key, plus the default graph\n"
     "          part 0: SPARQL query; plan=1 answers the decoding SQL, vars and cost without running it;\n"
     "          settings=K: parts 1..2K are name and value pairs set with set_config for the query's transaction;\n"
     "          knn: triple patterns ?x <IRI> (\"text\"|<node> k \"exact\" \"model=ID\") run TEMPLATE as a subquery with column s,\n"
@@ -117,6 +118,7 @@ typedef struct {
   spg *g;
   const char **allow;
   int nallow, allow_on;
+  const char *allow_sql;
   char err[1024];
   void *pool[256];
   int npool;
@@ -134,6 +136,7 @@ static void ctx_reset(ctx *c) {
   c->err[0] = 0;
   c->allow = 0;
   c->nallow = c->allow_on = 0;
+  c->allow_sql = 0;
   spg_reset(c->g);
 }
 
@@ -309,6 +312,37 @@ static int set_acl(ctx *c, req *r) {
   return each_word(a, add_acl, c, 0);
 }
 
+static int vis_word(ctx *c, const char *w, void *x) {
+  (void)c;
+  bput(x, ", ");
+  bsqlstr(x, w);
+  return 1;
+}
+
+static int set_vis(ctx *c, req *r) {
+  if (!arg(r, "vis")) return 1;
+  buf b = {0};
+  bput(&b, "select 0::bigint as id union all select m.gid from graph_meta m where m.marking in (''");
+  each_word(arg(r, "markings"), vis_word, c, &b);
+  bput(&b, ")");
+  const char *t = arg(r, "asof");
+  if (t && *t) {
+    bput(&b, " and (m.valid_from is null or m.valid_from <= ");
+    bsqlstr(&b, t);
+    bput(&b, "::timestamptz) and (m.valid_to is null or m.valid_to > ");
+    bsqlstr(&b, t);
+    bput(&b, "::timestamptz)");
+  }
+  const char *h = arg(r, "hide");
+  if (h && *h) {
+    bput(&b, " and not (m.keys && array[''");
+    each_word(h, vis_word, c, &b);
+    bput(&b, "]::text[])");
+  }
+  c->allow_sql = pbuf(c, &b);
+  return 1;
+}
+
 static void opts_for(ctx *c, req *r, spg_opts *o) {
   spg_opts_init(o);
   const char *as_of = arg(r, "as_of");
@@ -320,6 +354,7 @@ static void opts_for(ctx *c, req *r, spg_opts *o) {
     o->allow = c->allow;
     o->nallow = c->nallow;
   }
+  o->allow_sql = c->allow_sql;
 }
 
 static int count_pat(const sp_node *n, const sp_node *parent, int depth, void *x) {
@@ -467,7 +502,7 @@ static int cmd_query(ctx *c, req *r, buf *out) {
   memset(&pe, 0, sizeof pe);
   int rc = sp_parse(r->nparts ? r->part[0] : "", r->nparts ? (int)r->partn[0] : 0, &so, &q, &pe);
   if (rc != SP_OK) return parse_err(out, &pe, rc);
-  int ok = set_acl(c, r) ? run_select(c, r, q->query, 0, out) : 0;
+  int ok = set_acl(c, r) && set_vis(c, r) ? run_select(c, r, q->query, 0, out) : 0;
   sp_request_free(q);
   if (ok == 2) return 1;
   return ok ? 0 : fail(c, out);

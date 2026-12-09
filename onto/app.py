@@ -1,6 +1,7 @@
 import re
 import asyncio
 import base64
+import contextvars
 import csv
 import datetime as dt
 import hashlib
@@ -223,6 +224,13 @@ class App:
         r = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, settings=n)
         return [{v: row[i] for i, v in enumerate(r["vars"]) if row[i] is not None} for row in r["rows"]]
 
+    def vis_args(self, person):
+        asof, hide = VIS.get()
+        if isinstance(asof, Exception):
+            raise asof
+        ms = sorted(m for m in self.cfg.readable_markings(person) if m)
+        return {"vis": "1", "markings": " ".join(ms), "asof": asof, "hide": " ".join(hide)}
+
     async def query(self, text, person, version=None, limit=None, run=None):
         lim = self.cfg.limits_for(person)
         fed = None
@@ -236,13 +244,14 @@ class App:
             version_cache = False
         else:
             version_cache = True
-        acl = " ".join(["default"] + self.store.readable_graphs(person))
-        key = hashlib.sha256(f"{text}\0{version}\0{acl}\0{limit}".encode()).hexdigest()
+        vis = self.vis_args(person)
+        key = hashlib.sha256(f"{text}\0{version}\0{json.dumps(vis, sort_keys=True)}\0{limit}".encode()).hexdigest()
         if version is not None and version_cache and key in self.cache:
             return self.cache[key]
+        await self.store.sync_graph_meta()
         sp, n = await self.settings(text)
         t0 = time.perf_counter()
-        r = await self.reader.call("query", [text] + sp, run=run, schema=self.schema, union_default="1", acl=acl, as_of=version, settings=n,
+        r = await self.reader.call("query", [text] + sp, run=run, schema=self.schema, union_default="1", as_of=version, settings=n, **vis,
                                    limit=limit or lim["page_rows"], timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"],
                                    max_cost=lim.get("max_cost") or None, base=self.cfg.instance.get("base_iri", ""))
         r["ms"] = round((time.perf_counter() - t0) * 1000)
@@ -265,9 +274,10 @@ class App:
     async def stream(self, text, person, version=None, batch=2000):
         lim = self.cfg.limits_for(person)
         text, _ = await self.rewrite(text, lim)
-        acl = " ".join(["default"] + self.store.readable_graphs(person))
+        vis = self.vis_args(person)
+        await self.store.sync_graph_meta()
         sp, n = await self.settings(text)
-        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", acl=acl, as_of=version, plan="1", settings=n,
+        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, plan="1", settings=n, **vis,
                                       timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], max_cost=lim.get("max_cost") or None,
                                       base=self.cfg.instance.get("base_iri", ""))
 
@@ -303,9 +313,10 @@ class App:
     async def explain(self, text, person, version=None, analyze=False):
         lim = self.cfg.limits_for(person)
         text, _ = await self.rewrite(text, lim)
-        acl = " ".join(["default"] + self.store.readable_graphs(person))
+        vis = self.vis_args(person)
+        await self.store.sync_graph_meta()
         sp, n = await self.settings(text)
-        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", acl=acl, as_of=version, plan="1", settings=n,
+        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, plan="1", settings=n, **vis,
                                       timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], base=self.cfg.instance.get("base_iri", ""))
         async with self.rpool.connection() as c:
             async with c.transaction():
@@ -316,6 +327,34 @@ class App:
                 lines = [r["QUERY PLAN"] for r in await cur.fetchall()]
                 who = await (await c.execute("select current_user as user, current_setting('transaction_read_only') = 'on' as read_only")).fetchone()
         return {"sql": plan["sql"], "plan": lines, "cost": plan.get("cost"), "user": who["user"], "read_only": who["read_only"]}
+
+
+VIS = contextvars.ContextVar("vis", default=(None, ()))
+VIS_KEY = re.compile(r"[^\s,]+")
+
+
+def vis_time(v):
+    v = (v or "").strip()
+    if not v:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        raise Rejected(f"asof must be an ISO 8601 date or time, not {v[:60]}")
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return t.isoformat()
+
+
+def vis_keys(v):
+    return tuple(VIS_KEY.findall(v or ""))
+
+
+def request_vis(headers, params=None):
+    params = params or {}
+    asof = vis_time(headers.get("x-quadra-asof")) or vis_time(params.get("asof"))
+    hide = tuple(sorted(set(vis_keys(headers.get("x-quadra-hide")) + vis_keys(params.get("hide")))))
+    return asof, hide
 
 
 def j(data, status=200, headers=None):
@@ -338,6 +377,10 @@ def make(app: App):
         p = cfg.tokens.get(tok) if tok else None
         if not p:
             return None
+        try:
+            VIS.set(request_vis(req.headers, req.query_params if req.url.path == "/sparql" else None))
+        except Rejected as e:
+            VIS.set((e, ()))
         p = dict(p)
         if cfg.kind_of(p) == "agent":
             p["_model"] = req.headers.get("x-onto-model")
@@ -1204,6 +1247,38 @@ def make(app: App):
             raise Rejected("board only", 403)
         return j(await app.whoami())
 
+    def validity_graph(x):
+        g = cfg.graphs.get(x) or cfg.graph_by_iri.get(x)
+        if not g:
+            raise Rejected(f"unknown graph {str(x)[:200]}", 404)
+        return g["iri"]
+
+    async def graph_validity(req, p):
+        if req.method == "GET":
+            gs = req.query_params.getlist("graph")
+            if not gs:
+                return err("graph required")
+            return j({"items": await app.store.graph_validity([validity_graph(x) for x in gs[:1000]])})
+        if not (cfg.board in p.get("groups", []) or cfg.kind_of(p) == "service"):
+            raise Rejected("graph validity needs the ontology board", 403)
+        b = await body(req)
+        items = []
+        for x in b.get("graphs") or []:
+            if not isinstance(x, dict) or not x.get("graph"):
+                raise Rejected("each entry needs graph")
+            keys = x.get("keys") or []
+            if not isinstance(keys, list) or any(not isinstance(k, str) or not VIS_KEY.fullmatch(k) for k in keys):
+                raise Rejected("keys must be a list of strings without spaces or commas")
+            f, t = vis_time(x.get("valid_from")), vis_time(x.get("valid_to"))
+            if f and t and dt.datetime.fromisoformat(f) >= dt.datetime.fromisoformat(t):
+                raise Rejected(f"valid_from must be before valid_to for {x['graph']}")
+            items.append({"iri": validity_graph(x["graph"]), "valid_from": f, "valid_to": t, "keys": sorted(set(keys))})
+        if not items:
+            return err("graphs required")
+        n = await app.store.set_graph_validity(items)
+        app.cache.clear()
+        return j({"updated": n})
+
     async def artifact_get(req, p):
         path = app.changes.artifact_path(req.path_params["sha"])
         name = os.path.basename(req.query_params.get("name", "")).replace('"', "")
@@ -1720,6 +1795,8 @@ def make(app: App):
         Route("/api/ontology", A(ontology_ep)),
         Route("/api/ontology/check", A(ontology_check, "ontology.check"), methods=["POST"]),
         Route("/api/graphs", A(graphs_ep)),
+        Route("/api/graphs/validity", A(graph_validity)),
+        Route("/api/graphs/validity", A(graph_validity, "graph.validity"), methods=["POST"]),
         Route("/api/catalog", A(catalog_ep)),
         Route("/api/comments", A(comments), methods=["GET", "POST"]),
         Route("/api/watch", A(watch), methods=["POST"]),
