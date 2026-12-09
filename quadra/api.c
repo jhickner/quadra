@@ -106,6 +106,7 @@ static qj *who(quadra_ctx *x, quadra_req *r) {
     }
   }
   qj *pp = tok && *tok ? qj_get(CFG->tokens, tok) : 0;
+  if (!pp) pp = CFG->open_person;
   if (!pp) return 0;
   set_vis(x, r);
   qj *p = qj_copy(A_, pp);

@@ -682,7 +682,7 @@ int quadra_mcp_main(int argc, char **argv) {
   m.prompt_hash = getenv("ONTO_PROMPT_HASH");
   m.asof = getenv("ONTO_ASOF");
   m.hide = getenv("ONTO_HIDE");
-  m.config = getenv("ONTO_CONFIG") ? getenv("ONTO_CONFIG") : "examples/two-teams/firmware.yaml";
+  m.config = getenv("ONTO_CONFIG") ? getenv("ONTO_CONFIG") : "";
   int list = 0;
   for (int i = 0; i < argc; i++) {
     if (!strcmp(argv[i], "--url") && i + 1 < argc) m.url = argv[++i];

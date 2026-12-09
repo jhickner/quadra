@@ -346,6 +346,11 @@ async function route() {
     S.nav = null;
     return window.QuadraWorkbench.mount($('#app'), WB);
   }
+  if (path === '/graph') {
+    if (S.nav) S.nav.abort();
+    S.nav = null;
+    return window.QuadraGraphView.mount($('#app'), WB);
+  }
   if (!$('#view')) shell();
   const view = $('#view');
   if (!view) return;
@@ -402,6 +407,7 @@ async function routeInner(path, p, view) {
   } catch (e) {
     if (e.name === 'AbortError') throw e;
     if (e.status === 401) return;
+    if (e.status === 404) { view.innerHTML = '<div class="empty">Not found</div>'; ready('notfound'); return; }
     view.innerHTML = errHtml(e);
     bindRetry(view, () => route());
     ready(e.status === 0 ? 'unreachable' : 'error');
@@ -1251,7 +1257,7 @@ async function boot() {
     const s = await api('/api/session');
     S.me = s.person; S.inst = s.instance; S.head = s.head; S.counts = s.counts; S.now = new Date(s.now);
     document.title = S.inst.name;
-    if (location.pathname !== '/') shell();
+    if (location.pathname !== '/' && location.pathname !== '/graph') shell();
     await route();
   } catch (e) { if (e.status !== 401) { $('#app').innerHTML = errHtml(e); bindRetry($('#app'), () => boot()); ready(e.status === 0 ? 'unreachable' : 'error'); } }
 }

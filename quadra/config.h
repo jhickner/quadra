@@ -18,7 +18,7 @@ typedef struct {
   qj *raw, *instance, *dev, *modules, *kinds, *teams, *namespaces, *ns_sorted, *groups, *markings, *roles, *people, *tokens;
   qj *approval_rules, *standing_rules, *required_checks, *transitive, *label_preds, *def_preds, *actions, *load_allowlist;
   qj *consumers, *origins, *mcp, *limits, *artifacts, *catalog, *ontology, *statuses, *policies, *derived;
-  qj *graph_prefixes, *prefix_of, *default_role;
+  qj *graph_prefixes, *prefix_of, *default_role, *open_person;
   const char *name, *board, *server_id, *graph_pattern, *default_rule_name, *base_iri;
   long long cap;
   quadra_reg *reg;

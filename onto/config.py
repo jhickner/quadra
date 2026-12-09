@@ -39,6 +39,11 @@ class Config:
         self.roles = c.get("roles", {}) or {}
         self.people = {p["id"]: p for p in c.get("people", []) or []}
         self.tokens = {p["token"]: p for p in self.people.values() if p.get("token")}
+        self.open_person = None
+        if not self.tokens:
+            self.open_person = {"id": "admin", "name": "Admin", "role": "admin", "groups": [self.board]}
+            self.roles.setdefault("admin", {"kind": "human", "can": ["propose", "approve", "comment", "release", "attach", "checks"]})
+            self.people.setdefault("admin", self.open_person)
         self.approval_rules = c.get("approval_rules", []) or []
         self.standing_rules = c.get("standing_rules", {}) or {}
         self.required_checks = c.get("required_checks", []) or []
@@ -256,5 +261,7 @@ class Config:
 
 
 def load(path):
+    if not path:
+        return Config("", None)
     with open(os.path.expanduser(path)) as f:
         return Config(f.read(), path)
