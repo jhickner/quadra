@@ -94,14 +94,6 @@ document.addEventListener('keydown', (e) => {
   if (A.drawer && A.closeDrawer) A.closeDrawer();
 });
 
-function modePill() {
-  const inner = `${SVG.lock}<span>No sign-in</span>`;
-  return C.me && C.me.admin ? `<a class="au-nosign" href="/settings/access" data-nav data-nosign aria-label="No sign-in">${inner}</a>` : `<span class="au-nosign" data-nosign>${inner}</span>`;
-}
-function acctBtn(me) {
-  const role = me.admin ? 'admin' : (me.roles || [])[0] || '';
-  return `<button class="au-acct" type="button" data-acct aria-label="Account"><span class="au-av sm">${esc(initials(me.name))}</span><span class="au-acct-name">${esc(me.name)}</span>${role ? `<span class="au-acct-role mono">${esc(role)}</span>` : ''}${SVG.chev}</button>`;
-}
 function acctMenu(anchor) {
   closeMenu();
   const me = C.me;
@@ -116,8 +108,8 @@ function acctMenu(anchor) {
     <button type="button" data-signout role="menuitem">Sign out</button>`;
   document.body.appendChild(m);
   const r = anchor.getBoundingClientRect();
-  m.style.top = r.bottom + 6 + 'px';
-  m.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
+  if (r.left < innerWidth / 2 && r.top > innerHeight / 2) { m.style.left = r.right + 8 + 'px'; m.style.bottom = Math.max(8, innerHeight - r.bottom) + 'px'; }
+  else { m.style.top = r.bottom + 6 + 'px'; m.style.right = Math.max(8, innerWidth - r.right) + 'px'; }
   A.menu = m;
   m.addEventListener('click', async (e) => {
     if (e.target.closest('a')) { closeMenu(); return; }
@@ -132,47 +124,14 @@ async function signOut() {
   C.signedOut();
 }
 
-function chrome(root, ctx) {
-  C = ctx;
-  const mode = C.auth;
-  const ms = root.querySelector('#wbmode');
-  if (ms) ms.innerHTML = mode === 'none' ? modePill() : '';
-  const st = root.querySelector('#wbsettings');
-  if (st) st.classList.toggle('hidden', !(C.me && C.me.admin));
-  const ac = root.querySelector('#wbacct');
-  if (ac) {
-    ac.innerHTML = mode === 'users' && C.me ? acctBtn(C.me) : '';
-    const b = ac.querySelector('[data-acct]');
-    if (b) b.addEventListener('click', (e) => { e.stopPropagation(); if (A.menu) closeMenu(); else acctMenu(b); });
-  }
-}
-
-function topbar(active) {
+function topbar() {
   const inst = C.inst || {};
-  const me = C.me || {};
   return `<header class="au-top">
     <div class="au-tl">
-      <a class="au-brand" href="/" data-nav>${SVG.logo}<span>Quadra</span></a>
+      <h1 class="au-title">${SVG.logo}<span>${esc(window.QuadraRail ? window.QuadraRail.title() : '')}</span></h1>
       <span class="au-ds"><i></i><span class="mono">${esc(inst.server || inst.id || inst.name || '')}</span><span class="mono at">@ v${esc(C.head)}</span></span>
-      ${C.auth === 'none' ? modePill() : ''}
-    </div>
-    <nav class="au-tabs" aria-label="Sections">
-      <a href="/" data-nav>Workbench</a>
-      <a href="/graph" data-nav>Graph</a>
-      <a href="/changesets" data-nav>Changes</a>
-      ${me.admin ? `<a href="/settings/users" data-nav class="${active === 'settings' ? 'on' : ''}">Settings</a>` : ''}
-    </nav>
-    <div class="au-tr">
-      <button class="au-icon" type="button" data-theme aria-label="Theme">${C.themeIcon()}</button>
-      ${C.auth === 'users' && C.me ? acctBtn(me) : ''}
     </div>
   </header>`;
-}
-function bindTop(root) {
-  const t = root.querySelector('[data-theme]');
-  if (t) t.addEventListener('click', () => { C.toggleTheme(); t.innerHTML = C.themeIcon(); });
-  const b = root.querySelector('.au-top [data-acct]');
-  if (b) b.addEventListener('click', (e) => { e.stopPropagation(); if (A.menu) closeMenu(); else acctMenu(b); });
 }
 
 function pagerHtml(total, page, size) {
@@ -305,15 +264,13 @@ async function mount(el, ctx, path, params) {
   if (path === '/account') return account(el, params);
   const sec = (path.split('/')[2] || '').replace(/\/$/, '');
   if (!C.me || !C.me.admin) {
-    el.innerHTML = `<div class="au">${topbar('settings')}<div class="au-empty">Not found</div></div>`;
-    bindTop(el);
+    el.innerHTML = `<div class="au">${topbar()}<div class="au-empty">Not found</div></div>`;
     ready('notfound');
     return;
   }
   if (!sec) { history.replaceState({}, '', '/settings/' + (C.auth === 'users' ? 'users' : 'access')); return mount(el, ctx, location.pathname, params); }
   if (!SECTIONS.find(([k]) => k === sec)) {
-    el.innerHTML = `<div class="au">${topbar('settings')}<div class="au-empty">Not found</div></div>`;
-    bindTop(el);
+    el.innerHTML = `<div class="au">${topbar()}<div class="au-empty">Not found</div></div>`;
     ready('notfound');
     return;
   }
@@ -321,8 +278,7 @@ async function mount(el, ctx, path, params) {
   const key = `${C.auth}|${C.me.id}`;
   const keep = el.querySelector('.au[data-console]');
   if (!keep || keep.dataset.console !== key) {
-    el.innerHTML = `<div class="au" data-console="${esc(key)}">${topbar('settings')}<div class="au-console"><nav class="au-side" id="ausnav"></nav><main class="au-main" id="aumain"></main></div></div>`;
-    bindTop(el);
+    el.innerHTML = `<div class="au" data-console="${esc(key)}">${topbar()}<div class="au-console"><main class="au-main" id="aumain"></main></div></div>`;
   }
   const main = $('#aumain');
   let info;
@@ -341,10 +297,11 @@ async function mount(el, ctx, path, params) {
 }
 
 function sideNav(sec, info) {
-  const counts = { access: info.mode === 'none' ? 'no sign-in' : 'accounts', users: n(info.users || 0), roles: n((A.roles || []).length) };
-  const item = ([k, l]) => `<a href="/settings/${k}" data-nav class="${sec === k ? 'on' : ''}" data-sec="${k}"><span>${l}</span><span class="mono">${esc(counts[k])}</span></a>`;
-  $('#ausnav').innerHTML = `<div class="au-side-h">Instance</div>${item(SECTIONS[0])}<div class="au-side-h">People</div>${item(SECTIONS[1])}${item(SECTIONS[2])}`;
+  const t = el0().querySelector('.au-title span');
+  if (t) t.textContent = window.QuadraRail.title();
+  window.QuadraRail.counts({ access: info.mode === 'none' ? 'no sign-in' : 'accounts', users: n(info.users || 0), roles: n((A.roles || []).length) });
 }
+function el0() { return A.el || document; }
 
 function access(main, info) {
   const pol = info.policy || {};
@@ -762,8 +719,7 @@ async function account(el, params) {
     history.replaceState({}, '', C.me && C.me.admin ? '/settings/access' : '/');
     return C.reroute();
   }
-  el.innerHTML = `<div class="au">${topbar('account')}<main class="au-acct-page" data-view="account"></main></div>`;
-  bindTop(el);
+  el.innerHTML = `<div class="au">${topbar()}<main class="au-acct-page" data-view="account"></main></div>`;
   const pg = el.querySelector('.au-acct-page');
   const me = C.me;
   let toks, sess;
@@ -854,5 +810,5 @@ async function account(el, params) {
   ready('account');
 }
 
-window.QuadraAuth = { chrome, signIn, mount, closeMenu, get state() { return A; } };
+window.QuadraAuth = { signIn, mount, closeMenu, acctMenu, signOut, get state() { return A; } };
 })();

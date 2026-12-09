@@ -17,7 +17,6 @@ const SPAGE = 5;
 
 const IC = {
   search: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M9.2 9.2L12.5 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
-  menu: '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5h12M3 9h12M3 13h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
   a: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.4" fill="currentColor"/><circle cx="3" cy="3.5" r="1.6" fill="currentColor"/><circle cx="13" cy="4" r="1.6" fill="currentColor"/><circle cx="12.5" cy="12.5" r="1.6" fill="currentColor"/><path d="M8 8L3 3.5M8 8L13 4M8 8l4.5 4.5" stroke="currentColor" stroke-width="1.1"/></svg>',
   b: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="1.5 1.5"/></svg>',
   c: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="6.3" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="11.1" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
@@ -39,38 +38,7 @@ const compact = (x) => x >= HOP_CAP ? Math.floor(x / 1000) + 'k+' : x >= 100000 
 function readJ(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (_) { return null; } }
 function writeJ(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} }
 
-const NAV = [['workbench', 'Workbench', '/'], ['graph', 'Graph', '/graph'], ['changes', 'Changes', '/changesets']];
-const Nav = {
-  html(active) { return `<nav class="gv-nav" aria-label="Views">${NAV.map(([k, l, h]) => `<a href="${h}" data-nav data-k="${k}"${k === active ? ' class="on" aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`; },
-  btn() { return `<button class="wb-icon gv-burger" type="button" aria-label="Menu" data-burger>${IC.menu}</button>`; },
-  bind(root, ctx, extra) {
-    const b = root.querySelector('[data-burger]');
-    if (!b) return;
-    b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const old = document.querySelector('.gv-pop');
-      if (old) { old.remove(); return; }
-      const m = document.createElement('div');
-      m.className = 'wb-menu gv-pop';
-      m.innerHTML = `<div class="wb-ml">${NAV.map(([k, l, h]) => `<a class="gv-mi${location.pathname === h ? ' on' : ''}" href="${h}" data-nav>${l}</a>`).join('')}${(extra || []).map(([k, l]) => `<button class="gv-mi" data-x="${k}">${l}</button>`).join('')}<button class="gv-mi" data-x="theme">${ctx.theme() === 'dark' ? 'Light theme' : 'Dark theme'}</button></div>`;
-      document.body.appendChild(m);
-      const r = b.getBoundingClientRect();
-      m.style.top = r.bottom + 6 + 'px';
-      m.style.left = Math.max(8, r.right - m.offsetWidth) + 'px';
-      const close = (ev) => { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('click', close, true); } };
-      document.addEventListener('click', close, true);
-      m.addEventListener('click', (ev) => {
-        const x = ev.target.closest('[data-x]');
-        if (ev.target.closest('a')) { m.remove(); return; }
-        if (!x) return;
-        m.remove();
-        if (x.dataset.x === 'theme') { ctx.toggleTheme(); const t = root.querySelector('#wbtheme, #gvtheme'); if (t) t.innerHTML = ctx.themeIcon(); }
-        else if (b.__extra) b.__extra(x.dataset.x);
-      });
-    });
-  },
-};
-window.QuadraNav = Nav;
+
 
 function wbState() { return readJ(WBKEY) || {}; }
 function ver() { return wbState().ver || null; }
@@ -323,18 +291,13 @@ function shellHtml() {
   return `<div class="wb gv" data-mode="${V.S.mode}">
   <header class="wb-top gv-top">
     <div class="wb-tl">
-      <a class="wb-brand" href="/" data-nav><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="9" height="9" rx="2" style="fill:var(--accent)"/><rect x="13" y="2" width="9" height="9" rx="2" fill="none" style="stroke:var(--accent)" stroke-width="2"/><rect x="2" y="13" width="9" height="9" rx="2" fill="none" style="stroke:var(--accent)" stroke-width="2"/><rect x="13" y="13" width="9" height="9" rx="2" style="fill:var(--accent)"/></svg><span class="gv-bq">Quadra</span><span class="gv-bg">Graph</span></a>
+      <h1 class="wb-title"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="9" height="9" rx="2" style="fill:var(--accent)"/><rect x="13" y="2" width="9" height="9" rx="2" fill="none" style="stroke:var(--accent)" stroke-width="2"/><rect x="2" y="13" width="9" height="9" rx="2" fill="none" style="stroke:var(--accent)" stroke-width="2"/><rect x="13" y="13" width="9" height="9" rx="2" style="fill:var(--accent)"/></svg><span>Graph</span></h1>
       <button class="wb-ds" id="gvds" type="button"><i class="wb-dot"></i><span class="id mono">${esc(inst.server || inst.name || '')}</span><span class="at mono" id="gvat"></span></button>
-      <span id="wbmode"></span>
       <span class="wb-stats mono" id="gvstats"></span>
     </div>
-    ${Nav.html('graph')}
     <div class="wb-tr">
       <div class="gv-modes" role="tablist" aria-label="Layout">${MODES.map(([k, l]) => `<button type="button" role="tab" data-mode="${k}" aria-label="${l}" title="${l}">${IC[k]}<span>${l}</span></button>`).join('')}</div>
-      <button class="wb-icon" id="gvtheme" type="button" aria-label="Theme"></button>
       <button class="wb-primary" id="gvnew" type="button">New query</button>
-      <span class="wb-acct" id="wbacct"></span>
-      ${Nav.btn()}
     </div>
   </header>
   <div class="gv-body" id="gvbody"></div>
@@ -350,9 +313,7 @@ function mount(el, ctx) {
   if (want && want !== V.S.focus) setFocus(want, true);
   el.innerHTML = shellHtml();
   document.title = 'Quadra · Graph';
-  $('#gvtheme').innerHTML = C.themeIcon();
   bindTop();
-  if (window.QuadraAuth) window.QuadraAuth.chrome(el, C);
   return start();
 }
 
@@ -374,15 +335,13 @@ async function start() {
 }
 
 function bindTop() {
-  $('#gvtheme').addEventListener('click', () => { C.toggleTheme(); $('#gvtheme').innerHTML = C.themeIcon(); if (V.qg) V.qg.draw(); });
   $('#gvnew').addEventListener('click', () => toWorkbench('', 'SELECT ?s ?p ?o\nWHERE {\n  ?s ?p ?o .\n}\nLIMIT 100'));
   $('.gv-modes').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) setMode(b.dataset.mode); });
   $('#gvds').addEventListener('click', (e) => { e.stopPropagation(); versionMenu(e.currentTarget); });
-  Nav.bind($('.gv-top'), C, [['new', 'New query']]);
-  $('[data-burger]').__extra = (k) => { if (k === 'new') $('#gvnew').click(); };
   modeTabs();
   if (!window.__gvBound) {
     window.__gvBound = true;
+    document.addEventListener('quadra:theme', () => { if (V && V.qg && document.body.contains(V.el.querySelector('.gv'))) V.qg.draw(); });
     document.addEventListener('keydown', (e) => {
       if (!V || !document.body.contains(V.el.querySelector('.gv'))) return;
       if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
@@ -885,7 +844,7 @@ function drawA(m) {
     onOpen: (id) => { if (!id.startsWith('chip:')) setFocus(id); },
   });
   V.view = null;
-  const drawn = d.nodes.filter((x) => !x.chip).length;
+  const drawn = d.nodes.filter((x) => !x.chip && x.id !== V.S.focus).length;
   V.drawn = drawn;
   countText();
 }
@@ -938,7 +897,7 @@ function drawB(m) {
   pos.set(S.focus, [0, 0, 0]);
   let a = -Math.PI / 2 - (items[0] ? (items[0].k / T) * Math.PI : 0);
   parts.push(`<circle class="gv-r2" r="${R2}"/><circle class="gv-r1" r="${R1}"/>`);
-  let drawn = 1;
+  let drawn = 0;
   for (const it of items) {
     const g = it.g;
     const span = (it.k / T) * Math.PI * 2 - gap;

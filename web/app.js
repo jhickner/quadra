@@ -161,24 +161,17 @@ function valueHtml(v) {
 }
 
 function shell() {
-  const app = $('#app');
+  const app = $('#qpage');
   app.innerHTML = `
-  <aside class="side">
-    <div class="brand"><div class="logo">${IC.logo}</div><div><div class="brand-name">${esc(S.inst.name)}</div><div class="brand-sub">${esc(S.inst.subtitle)}</div></div></div>
-    <nav class="nav" id="nav"></nav>
-    <button class="me" id="me"></button>
-  </aside>
   <div class="main">
     <header class="top">
-      <div class="top-brand"><div class="logo">${IC.logo}</div><div class="brand-name">${esc(S.inst.name)}</div><span class="vchip" id="vchip"></span></div>
+      <div class="top-brand">${window.QuadraRail.icons.logo}<h1 class="top-title" id="toptitle"></h1><span class="vchip" id="vchip"></span></div>
       <label class="sbox">${IC.search('var(--accent)')}<input id="q" placeholder="Search terms, IRIs, labels" autocomplete="off"><button class="sclear hidden" id="qclear" type="button" aria-label="Clear search">${IC.x}</button><span class="kbd">/</span></label>
       <div class="vpick" id="vpick" tabindex="0"><span class="l">Version</span><span class="v" id="vlabel"></span>${IC.chev}</div>
-      <button class="btn lg themebtn" id="theme" type="button" aria-label="Theme">${themeIcon()}</button>
       <button class="btn lg primary propose" id="propose">${IC.plus}Propose</button>
     </header>
     <div class="navbusy hidden" id="navbusy"></div>
     <div class="body" id="view"></div>
-    <nav class="tabbar" id="tabbar"></nav>
   </div>`;
   const clearQ = () => {
     const q = $('#q');
@@ -199,8 +192,6 @@ function shell() {
   });
   $('#vpick').addEventListener('click', versionMenu);
   $('#propose').addEventListener('click', () => proposeSheet({}));
-  $('#theme').addEventListener('click', () => { toggleTheme(); $('#theme').innerHTML = themeIcon(); });
-  $('#me').addEventListener('click', meMenu);
   if (!S.slashBound) {
     S.slashBound = true;
     document.addEventListener('keydown', (e) => {
@@ -216,31 +207,18 @@ function toggleTheme() {
   const t = theme() === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem('quadra.theme', t); } catch (_) {}
+  if (window.QuadraRail) window.QuadraRail.refresh();
+  document.dispatchEvent(new CustomEvent('quadra:theme'));
 }
 
 function syncClear() { const q = $('#q'); if (q) $('#qclear').classList.toggle('hidden', !q.value); }
 
 function drawChrome() {
   const route = location.pathname.split('/')[1] || 'search';
-  const active = route === 'term' ? 'search' : route;
-  const c = S.counts || {};
-  const cnt = { approvals: c.needs_me, changesets: c.changesets, workspaces: c.workspaces, promotions: c.promotions, deprecations: c.deprecations, rules: c.rules };
-  const capd = { deprecations: c.deprecations_capped };
-  $('#nav').innerHTML = NAV.map(([k, label, href]) => {
-    const on = active === k;
-    const v = cnt[k];
-    const badge = k === 'approvals' ? (v ? `<span class="pill">${n(v)}</span>` : '') : (v ? `<span class="n">${nc(v, capd[k])}</span>` : '');
-    return `<a href="${href}" data-nav class="${on ? 'on' : ''}" data-k="${k}">${IC[k](on ? 'var(--accent)' : 'var(--muted)')}<span class="t">${label}</span>${badge}</a>`;
-  }).join('');
-  const me = S.me;
-  $('#me').innerHTML = `<div class="avatar ${me.kind === 'agent' ? 'agent' : ''}">${esc(initials(me.name))}</div><div class="grow"><div class="me-name">${esc(me.name)}</div>${me.title && me.title !== me.name ? `<div class="me-sub">${esc(me.title)}</div>` : ''}</div>`;
+  $('#toptitle').textContent = window.QuadraRail.title();
   const v = curV();
   $('#vlabel').textContent = v ? (/^\d+$/.test(v) ? 'v' + v : v) : `Latest · v${S.head}`;
   $('#vchip').textContent = v ? (/^\d+$/.test(v) ? 'v' + v : v) : 'v' + S.head;
-  const tabs = [['search', 'Search', '/search'], ['approvals', 'Approvals', '/approvals'], ['query', 'Query', '/query'], ['versions', 'Versions', '/versions'], ['more', 'More', '#more']];
-  $('#tabbar').innerHTML = tabs.map(([k, l, h]) => `<a href="${h}" ${h.startsWith('/') ? 'data-nav' : 'data-more'} class="${active === k ? 'on' : ''}">${IC[k](active === k ? 'var(--accent)' : 'var(--muted)')}${k === 'approvals' && c.needs_me ? `<span class="pill">${n(c.needs_me)}</span>` : ''}${l}</a>`).join('');
-  const more = $('[data-more]', $('#tabbar'));
-  if (more) more.addEventListener('click', (e) => { e.preventDefault(); moreMenu(more); });
   const q = $('#q');
   if (route === 'search' && (document.activeElement !== q || S.popped)) q.value = new URLSearchParams(location.search).get('q') || '';
   S.popped = false;
@@ -248,7 +226,7 @@ function drawChrome() {
 }
 
 function closeMenu() { if (S.menu) { S.menu.remove(); S.menu = null; } }
-document.addEventListener('click', (e) => { if (S.menu && !S.menu.contains(e.target) && !e.target.closest('#vpick, #me, [data-more]')) closeMenu(); });
+document.addEventListener('click', (e) => { if (S.menu && !S.menu.contains(e.target) && !e.target.closest('#vpick, #me, [data-qrmore]')) closeMenu(); });
 
 async function versionMenu(e) {
   e.stopPropagation();
@@ -272,19 +250,22 @@ async function versionMenu(e) {
   });
 }
 
-async function meMenu(e) {
-  e.stopPropagation();
+async function personMenu(anchor) {
   if (S.menu) return closeMenu();
   const m = document.createElement('div');
-  m.className = 'menu';
+  m.className = 'menu qr-menu';
   let fx = [];
   if (S.inst.dev.logins > 1) { try { fx = await api('/api/login/fixtures'); } catch (_) { fx = []; } }
   m.innerHTML = fx.filter((p) => p.id !== S.me.id && p.kind === 'human').map((p) => `<button data-id="${esc(p.id)}"><span class="avatar sm">${esc(initials(p.name))}</span>${esc(p.name)}<span class="faint">${esc(p.title || p.kind)}</span></button>`).join('')
     + (S.auth === 'users' && S.me.id !== 'admin' ? '<a href="/account" data-nav>My account</a>' : '') + (S.me.admin ? '<a href="/settings" data-nav>Settings</a>' : '')
     + (S.auth === 'none' ? '' : '<button data-out>Sign out</button>');
   if (!m.innerHTML) return;
-  $('#me').appendChild(m);
+  document.body.appendChild(m);
+  const r = anchor.getBoundingClientRect();
+  if (r.left < innerWidth / 2 && r.top > innerHeight / 2 && innerWidth > 760) { m.style.left = r.right + 8 + 'px'; m.style.bottom = Math.max(8, innerHeight - r.bottom) + 'px'; }
+  else { m.style.right = '8px'; m.style.bottom = Math.max(8, innerHeight - r.top + 8) + 'px'; }
   S.menu = m;
+  ready('person-menu');
   m.addEventListener('click', async (ev) => {
     ev.stopPropagation();
     if (ev.target.closest('a[data-nav]')) { ev.preventDefault(); closeMenu(); go(ev.target.closest('a').getAttribute('href')); return; }
@@ -294,21 +275,6 @@ async function meMenu(e) {
     await api('/api/login', { body: { id: b.dataset.id } });
     closeMenu();
     await boot();
-  });
-}
-
-function moreMenu(anchor) {
-  if (S.menu) return closeMenu();
-  const m = document.createElement('div');
-  m.className = 'menu';
-  m.style.position = 'fixed'; m.style.right = '8px'; m.style.bottom = '72px';
-  m.innerHTML = NAV.filter(([k]) => !['search', 'approvals', 'query', 'versions'].includes(k)).map(([k, l, h]) => `<a href="${h}" data-nav>${IC[k]()}${l}</a>`).join('') + `<button data-theme>${themeIcon()}${theme() === 'dark' ? 'Light mode' : 'Dark mode'}</button>` + (S.me.admin ? '<a href="/settings" data-nav>Settings</a>' : '') + (S.inst.dev.logins > 1 ? '<button data-me>Switch person</button>' : S.auth === 'none' ? '' : '<a href="/account" data-nav>My account</a><button data-out>Sign out</button>');
-  document.body.appendChild(m);
-  S.menu = m;
-  m.addEventListener('click', async (ev) => {
-    if (ev.target.closest('[data-out]')) { closeMenu(); await api('/api/logout', { body: {} }); location.reload(); return; }
-    if (ev.target.closest('[data-theme]')) { closeMenu(); toggleTheme(); const tb = $('#theme'); if (tb) tb.innerHTML = themeIcon(); return; }
-    if (ev.target.closest('[data-me]')) { closeMenu(); meMenu(ev); } else closeMenu();
   });
 }
 
@@ -336,28 +302,30 @@ async function refreshCounts() {
   try {
     const s = await api('/api/session');
     S.head = s.head; S.counts = s.counts; S.me = s.person; S.inst = s.instance; S.now = new Date(s.now); S.csrf = s.csrf || null; S.auth = s.auth;
+    window.QuadraRail.refresh();
   } catch (_) { /* shown on next route */ }
 }
 
 async function route() {
   const path = location.pathname;
   const p = new URLSearchParams(location.search);
+  const page = window.QuadraRail.frame($('#app'), WB, path);
   if (path === '/') {
     if (S.nav) S.nav.abort();
     S.nav = null;
-    return window.QuadraWorkbench.mount($('#app'), WB);
+    return window.QuadraWorkbench.mount(page, WB);
   }
   if (path === '/graph') {
     if (S.nav) S.nav.abort();
     S.nav = null;
-    return window.QuadraGraphView.mount($('#app'), WB);
+    return window.QuadraGraphView.mount(page, WB);
   }
   if (path === '/account' || path === '/settings' || path.startsWith('/settings/')) {
     if (S.nav) S.nav.abort();
     S.nav = null;
-    return window.QuadraAuth.mount($('#app'), WB, path, p);
+    return window.QuadraAuth.mount(page, WB, path, p);
   }
-  if (!$('#view')) shell();
+  if (!$('#view', page)) shell();
   const view = $('#view');
   if (!view) return;
   drawChrome();
@@ -1258,7 +1226,8 @@ async function vAudit(view, p) {
 
 const WB = {
   api, esc, get csrf() { return S.csrf; }, n, ready, go, theme, toggleTheme, themeIcon, termHref,
-  get inst() { return S.inst; }, get me() { return S.me; }, get head() { return S.head; }, get auth() { return S.auth; }, get now() { return S.now; },
+  get inst() { return S.inst; }, get me() { return S.me; }, get head() { return S.head; }, get auth() { return S.auth; }, get now() { return S.now; }, get counts() { return S.counts; },
+  personMenu,
   boot: () => { S.logins = 0; return boot(); },
   reroute: () => route(),
   signedIn: (r) => { S.csrf = (r && r.csrf) || null; S.signedIn = true; return boot(); },
@@ -1271,7 +1240,6 @@ async function boot() {
     const s = await api('/api/session');
     S.me = s.person; S.inst = s.instance; S.head = s.head; S.counts = s.counts; S.now = new Date(s.now); S.csrf = s.csrf || null; S.auth = s.auth; S.logins = 0;
     document.title = S.inst.name;
-    if (location.pathname !== '/' && location.pathname !== '/graph' && location.pathname !== '/account' && !location.pathname.startsWith('/settings')) shell();
     await route();
   } catch (e) { if (e.status !== 401) { $('#app').innerHTML = errHtml(e); bindRetry($('#app'), () => boot()); ready(e.status === 0 ? 'unreachable' : 'error'); } }
 }

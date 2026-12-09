@@ -36,7 +36,7 @@ def engine_app(run):
     return "quadra-run:%" + run if MODE["server"] == "c" else "onto-engine-%" + str(MODE["srv_pid"]) + "-%"
 SHOTS = os.path.join(ROOT, "var", "pilot")
 T0 = "2026-11-11T16:00:00+00:00"
-GROUPS = ["api", "rules", "reindex", "notfound", "ui", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks"]
+GROUPS = ["api", "rules", "reindex", "notfound", "ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks"]
 
 FAILS = []
 PASSES = [0]
@@ -972,9 +972,9 @@ async def g_ui(browser, base, A):
     s = await seq(pg)
     await pg.click(".login .who:has-text('Admin')")
     await wait_ready(pg, "search", s)
-    check("Example Firmware" in await pg.inner_text(".side .brand"), "ui: instance name from config")
-    card = (await pg.inner_text("#me .grow")).split()
-    check(card == ["Admin"] and await pg.locator("#me .me-sub").count() == 0, f"ui: user card shows name once {card!r}")
+    check("Example Firmware" in await pg.title(), "ui: instance name from config")
+    card = await pg.get_attribute("#me", "aria-label")
+    check(card == "Admin" and (await pg.inner_text("#me .qr-av")).strip() == "A", f"ui: rail account button names the person {card!r}")
     await pg.fill("#q", "rail")
     s = await seq(pg)
     await pg.press("#q", "Enter")
@@ -1096,11 +1096,11 @@ async def g_ui(browser, base, A):
     check("No review" in await pg.inner_text("#rdet") and await pg.locator("#rdet .irow").count() >= 1, "ui 6A: drawer shows rule and applied sets")
     await pg.screenshot(path=os.path.join(SHOTS, "6A.png"))
     await pg.click("#me")
-    await pg.wait_for_selector(".me .menu")
+    await pg.wait_for_selector(".qr-menu")
     s = await seq(pg)
-    await pg.click(".me .menu button:has-text('Second steward')")
+    await pg.click(".qr-menu button:has-text('Second steward')")
     await wait_ready(pg, "rules", s)
-    check("Second steward" in await pg.inner_text("#me"), "ui: switch fixture person")
+    check(await pg.get_attribute("#me", "aria-label") == "Second steward", "ui: switch fixture person")
     s = await seq(pg)
     await pg.click(".rrow:has-text('Register DB, breaking')")
     await wait_ready(pg, "rules", s)
@@ -1169,7 +1169,7 @@ async def g_detail(browser, base, A):
 
     await nav(pg, base, "/approvals", "approvals")
     s = await seq(pg)
-    await pg.click('#nav a[data-k="changesets"]')
+    await pg.click('.qr-sect a[data-sect="changesets"]')
     await wait_ready(pg, "changesets", s)
     on = await pg.eval_on_selector_all(".qchip.on", "els => els.map(e => e.dataset.st)")
     check(pg.url.endswith("/changesets") and on == ["open"], f"detail: nav Change sets defaults to Open chip ({pg.url}, {on})")
@@ -2068,6 +2068,97 @@ async def g_busy(browser, base, A, db):
     await ctx.close()
 
 
+NAV_ROUTES = [("/", "wb", "workbench", None), ("/graph", "gv", "graph", None), ("/search", "search", "terms", None), ("/query", "query", "workbench", None),
+              ("/approvals", "approvals", "review", "approvals"), ("/changesets", "changesets", "review", "changesets"), ("/workspaces", "workspaces", "review", "workspaces"),
+              ("/promotions", "promotions", "review", "promotions"), ("/versions", "versions", "history", "versions"), ("/audit", "audit", "history", "audit"),
+              ("/deprecations", "deprecations", "history", "deprecations"), ("/rules", "rules", "admin", "rules"), ("/settings/access", "access", "admin", "access"),
+              ("/settings/users", "users", "admin", "users"), ("/settings/roles", "roles", "admin", "roles")]
+NAV_SHOTS = ("/", "/graph", "/changesets", "/settings/users")
+NAV_JS = """() => {
+  const vis = (e) => !!e && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0;
+  const rail = document.querySelector('.qr-rail'), tabs = document.querySelector('.qr-tabs');
+  return { rail: vis(rail), tabs: vis(tabs), on: [...document.querySelectorAll('.qr-rail .qr-it.on')].map((e) => e.dataset.rail),
+    tab: [...document.querySelectorAll('.qr-tabs .qr-tab.on')].map((e) => e.dataset.rail || 'more'),
+    sect: [...document.querySelectorAll('.qr-sect .qr-si.on')].map((e) => e.dataset.sect), sects: document.querySelectorAll('.qr-sect').length,
+    sectVis: vis(document.querySelector('.qr-sect')), switchers: document.querySelectorAll('.gv-nav, .au-tabs, [data-burger], .side, .tabbar').length,
+    railW: rail ? rail.getBoundingClientRect().width : 0, over: document.documentElement.scrollWidth - innerWidth,
+    badge: (document.querySelector((vis(rail) ? '.qr-rail' : '.qr-tabs') + ' [data-rail=review] .qr-badge') || {}).textContent || '',
+    theme: document.documentElement.dataset.theme };
+}"""
+
+
+async def g_nav(browser, base, A):
+    out = os.path.join(SHOTS, "nav")
+    os.makedirs(out, exist_ok=True)
+    async def one(w, h, theme):
+        ctx = await browser.new_context(viewport={"width": w, "height": h})
+        ctx.set_default_timeout(8000)
+        await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+        await ctx.add_init_script(f"if (!sessionStorage.getItem('pilot-init')) {{ sessionStorage.setItem('pilot-init', '1'); localStorage.setItem('quadra.theme', '{theme}'); }}")
+        pg = await ctx.new_page()
+        errs = []
+        pg.on("pageerror", lambda e: errs.append(str(e)[:200]))
+        tag = f"{w} {theme}"
+        phone = w <= 760
+        try:
+            await nav(pg, base, "/", "wb")
+            sess = await pg.evaluate("fetch('/api/session').then((r) => r.json())")
+            admin = bool((sess.get("me") or sess.get("person") or {}).get("admin"))
+            routes = [r for r in NAV_ROUTES if admin or not r[0].startswith("/settings")]
+            for path, ready_n, rail, item in (routes if theme == "dark" else [r for r in routes if r[0] in NAV_SHOTS or (not admin and r[0] == "/rules")]):
+                need0 = (await pg.evaluate("fetch('/api/session').then((r) => r.json())"))["counts"]["needs_me"]
+                await nav(pg, base, path, ready_n)
+                r = await pg.evaluate(NAV_JS)
+                need = (await pg.evaluate("fetch('/api/session').then((r) => r.json())"))["counts"]["needs_me"]
+                check(r["rail"] != phone and r["tabs"] == phone, f"nav {tag} {path}: {'tab bar' if phone else 'rail'} shown {r}")
+                if phone:
+                    check(r["tab"] == [rail if rail in ("workbench", "graph", "terms", "review") else "more"], f"nav {tag} {path}: tab {r['tab']}")
+                else:
+                    check(r["on"] == [rail] and r["railW"] == 76, f"nav {tag} {path}: rail marks {rail} {r['on']} {r['railW']}")
+                check(r["sect"] == ([item] if item else []) and r["sects"] == (1 if item else 0) and r["sectVis"] == bool(item), f"nav {tag} {path}: section list {r['sect']} {r['sects']}")
+                check(r["switchers"] == 0, f"nav {tag} {path}: no top-level switcher ({r['switchers']})")
+                check(r["over"] <= 1, f"nav {tag} {path}: fits the viewport ({r['over']})")
+                check(r["badge"] in {(f"{n:,}" if n else "") for n in (need0, need)}, f"nav {tag} {path}: Review badge {r['badge']!r} vs {need0}/{need}")
+                if path in NAV_SHOTS:
+                    await pg.screenshot(path=os.path.join(out, f"{path.strip('/').replace('/', '-') or 'workbench'}-{w}-{theme}.png"))
+            if theme != "dark":
+                return
+            if phone:
+                s = await seq(pg)
+                await pg.click(".qr-tabs [data-qrmore]")
+                await wait_ready(pg, "more", s)
+                links = await pg.eval_on_selector_all(".qr-sheet a[data-nav] > span:first-child", "els => els.map((e) => e.textContent)")
+                check(links == ["Versions", "Audit", "Deprecations", "Approval rules"] + (["Access", "Users", "Roles"] if admin else []), f"nav {tag}: More lists History and Admin {links}")
+                await pg.screenshot(path=os.path.join(out, f"more-{w}-{theme}.png"))
+                s = await seq(pg)
+                await pg.click(".qr-sheet a[href='/versions']")
+                await wait_ready(pg, "versions", s)
+                r = await pg.evaluate(NAV_JS)
+                check(r["tab"] == ["more"] and r["sect"] == ["versions"] and await pg.locator(".qr-sheet").count() == 0, f"nav {tag}: More opens Versions {r}")
+                s = await seq(pg)
+                await pg.click(".qr-tabs [data-rail=graph]")
+                await wait_ready(pg, "gv", s)
+                check(await pg.locator(".qr-tabs [data-rail=graph].on").count() == 1 and "/graph" in pg.url, f"nav {tag}: Graph tab opens the graph")
+            else:
+                for rail, href, ready_n in (("graph", "/graph", "gv"), ("review", "/approvals", "approvals"), ("history", "/versions", "versions"), ("admin", "/rules", "rules"), ("workbench", "/", "wb")):
+                    s = await seq(pg)
+                    await pg.click(f".qr-rail a[data-rail={rail}]")
+                    await wait_ready(pg, ready_n, s)
+                    check(pg.url.split("?")[0] == base + href and await pg.locator(f".qr-rail a[data-rail={rail}].on").count() == 1, f"nav {tag}: rail {rail} opens {href} ({pg.url})")
+                s = await seq(pg)
+                await pg.click(".qr-rail a[data-rail=admin]")
+                await wait_ready(pg, "rules", s)
+                sects = await pg.eval_on_selector_all(".qr-sect a[data-sect]", "els => els.map((e) => e.dataset.sect)")
+                check(sects == ["rules"] + (["access", "users", "roles"] if admin else []), f"nav {tag}: Admin section lists {sects}")
+                await pg.click("#qrtheme")
+                check(await pg.get_attribute("html", "data-theme") == "light" and await pg.locator(".qr-rail a[data-rail=admin].on").count() == 1, f"nav {tag}: theme toggle keeps the rail")
+                await pg.click("#qrtheme")
+            check(not errs, f"nav {tag}: no page errors {errs[:3]}")
+        finally:
+            await ctx.close()
+    await asyncio.gather(*[one(w, h, th) for (w, h) in ((1440, 900), (1024, 768), (390, 844)) for th in ("dark", "light")])
+
+
 async def g_narrow(browser, base, A):
     ctx = await browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
     ctx.set_default_timeout(8000)
@@ -2076,7 +2167,7 @@ async def g_narrow(browser, base, A):
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
     await nav(pg, base, "/search?q=rail", "search")
-    check(not await pg.is_visible(".side") and await pg.is_visible(".tabbar") and await pg.is_visible(".mfacets"), "narrow: tab bar and facet chips, no sidebar")
+    check(not await pg.is_visible(".qr-rail") and await pg.is_visible(".qr-tabs") and await pg.is_visible(".mfacets"), "narrow: tab bar and facet chips, no rail")
     check(not await pg.is_visible("#preview") and await pg.is_visible(".row"), "narrow: results only")
     sw = await pg.evaluate("document.documentElement.scrollWidth")
     check(sw <= 392, f"narrow: no horizontal overflow ({sw})")
@@ -2889,17 +2980,17 @@ async def g_wb_flow(browser, base, ce):
         await pg.click(".wb-menu [data-ver='']")
         await wait_p(pg, "catalog", s)
 
-        await pg.click("#wbtheme")
+        await pg.click("#qrtheme")
         check(await pg.get_attribute("html", "data-theme") == "light", "wb: theme toggle switches to light")
         await wb_open(pg, base)
         check(await pg.get_attribute("html", "data-theme") == "light" and (await pg.inner_text("#wbtabs .wb-tab.on .nm")).startswith("Similar to"), "wb: theme and tabs survive a reload")
-        await pg.click("#wbtheme")
+        await pg.click("#qrtheme")
         s = await seq(pg)
-        await pg.click(".wb-top a[href='/search']")
+        await pg.click(".qr-rail a[data-rail=terms]")
         await wait_ready(pg, "search", s)
-        check(await pg.locator(".side .nav a[data-k=workbench]").count() == 1, "wb: Browse opens the term views, which link back to the workbench")
+        check(await pg.locator(".qr-rail a[data-rail=terms].on").count() == 1, "wb: Terms opens the term views with the rail kept")
         s = await seq(pg)
-        await pg.click(".side .nav a[data-k=workbench]")
+        await pg.click(".qr-rail a[data-rail=workbench]")
         await wait_ready(pg, "wb", s)
         check(await pg.locator(".wb").count() == 1, "wb: the Workbench nav item returns to the workbench")
         check(not errs, f"wb: no page errors {errs[:3]}")
@@ -3903,7 +3994,7 @@ async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
             check(aff[1] == "count", f"{tag}: the 1,206-ticket group starts collapsed to a count {aff}")
             cnt = (await pg.inner_text("#gvcnt")) if await pg.locator("#gvcnt").count() else ""
             hood = sum(GV_HOOD.values())
-            check(" ".join(cnt.split()).endswith(f"of {hood:,} {'drawn' if mode == 'b' else 'nodes'}") and cnt.split()[0] == str(len(st["drawn"])), f"{tag}: the count shows drawn of {hood:,} {cnt!r} {len(st['drawn'])}")
+            check(" ".join(cnt.split()).endswith(f"of {hood:,} {'drawn' if mode == 'b' else 'nodes'}") and cnt.split()[0] == str(len([u for u in st["drawn"] if u != st["focus"]])), f"{tag}: the count shows drawn neighbors of {hood:,} {cnt!r} {len(st['drawn'])}")
             if mode == "a":
                 q = await pg.evaluate("QuadraGraphView.state.qg.state()")
                 ids = set(q["nodes"])
@@ -4014,7 +4105,7 @@ async def g_gv_flow(browser, G):
         tab = await pg.inner_text("#wbtabs .wb-tab.on .nm")
         await pg.wait_for_selector("#wbgraph:not(.hidden)")
         check(tab == "Node code:clk_ramp_step", f"gview flow: Query opens the node in a workbench tab {tab!r}")
-        check(await pg.locator(".wb-top .gv-nav a[data-k=graph]").count() == 1, "gview flow: the workbench header links to Graph")
+        check(await pg.locator(".qr-rail a[data-rail=graph]").count() == 1, "gview flow: the rail links to Graph")
         await gv_do(pg, lambda: pg.click("#wbgraph"))
         st = await gv_st(pg)
         check(st["focus"] == GV_STEP and "/graph" in pg.url, f"gview flow: the Node tab's Graph view link focuses the node {st['focus']}")
@@ -4035,11 +4126,8 @@ async def g_gv_narrow(browser, G):
         g = {x["key"]: x for x in st["groups"]}[GV_K("out", RDFS_SEE)]
         check(g["state"] == "show" and await pg.locator("#gvsheet:not(.hidden)").count() == 1, f"gview narrow: a sheet toggle shows the group and the sheet stays open {g}")
         await gv_do(pg, lambda: pg.click("#gvsheet [data-close]"))
-        await pg.click(".gv-top [data-burger]")
-        links = await pg.eval_on_selector_all(".gv-pop a", "els => els.map((e) => e.textContent)")
-        check(links == ["Workbench", "Graph", "Changes"], f"gview narrow: the menu links the views {links}")
-        await pg.keyboard.press("Escape")
-        await pg.mouse.click(5, 300)
+        links = await pg.eval_on_selector_all(".qr-tabs .qr-l", "els => els.map((e) => e.textContent)")
+        check(links == ["Workbench", "Graph", "Terms", "Review", "More"] and await pg.locator(".qr-tabs [data-rail=graph].on").count() == 1, f"gview narrow: the tab bar links the views {links}")
         await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=b]"))
         check(await pg.locator(".gv-sectors.gv-sht").is_visible(), "gview narrow: Rings shows the sectors sheet")
         await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=c]"))
@@ -5604,7 +5692,7 @@ async def u_shots(browser, base, theme, w, h, out):
         await u_go(pg, base, "/account", "account")
         await pg.screenshot(path=os.path.join(out, f"account-{tag}.png"))
         await u_go(pg, base, "/", "wb")
-        check(await pg.locator("#wbacct [data-acct]").count() == 1, f"users {tag}: workbench header has the account button")
+        check(await pg.locator(".qr-rail [data-acct]").count() == 1, f"users {tag}: the rail has the account button")
         await pg.screenshot(path=os.path.join(out, f"workbench-{tag}.png"))
         sw = await pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
         check(sw, f"users {tag}: no horizontal overflow")
@@ -5638,6 +5726,19 @@ async def g_users(S, browser):
             await pg.screenshot(path=os.path.join(out, f"none-workbench-{tag}.png"))
             await u_go(pg, base, "/settings/access", "access")
             check(await pg.locator("input[name=aumode][value=none]").is_checked(), f"users {tag}: Access shows no sign-in selected")
+            r = await pg.evaluate(NAV_JS)
+            if w <= 760:
+                check(r["tabs"] and r["tab"] == ["more"] and r["sect"] == ["access"] and r["over"] <= 1, f"users {tag}: tab bar marks More, section Access {r}")
+            else:
+                sects = await pg.eval_on_selector_all(".qr-sect a[data-sect]", "els => els.map((e) => e.dataset.sect)")
+                check(r["on"] == ["admin"] and r["sect"] == ["access"] and sects == ["rules", "access", "users", "roles"], f"users {tag}: rail Admin lists Access, Users, Roles {r} {sects}")
+                s = await seq(pg)
+                await pg.click(".qr-sect a[data-sect=users]")
+                await wait_ready(pg, "users", s)
+                r = await pg.evaluate(NAV_JS)
+                um = (await pg.inner_text(".qr-sect a[data-sect=users] .qr-n")).strip()
+                check(r["sect"] == ["users"] and "/settings/users" in pg.url and um == "0", f"users {tag}: Admin section opens Users with its count {r['sect']} {um!r}")
+                await pg.screenshot(path=os.path.join(out, f"none-users-{tag}.png"))
             await pg.screenshot(path=os.path.join(out, f"none-access-{tag}.png"), full_page=True)
             check(not errs, f"users {tag}: no page errors in no sign-in mode {errs[:2]}")
         finally:
@@ -5669,8 +5770,8 @@ async def g_users(S, browser):
         await click_wait(pg, "[data-apply]", "access")
         info = await pg.evaluate("fetch('/api/auth').then(r => r.json())")
         check(info["mode"] == "users" and info.get("admins") == 1, f"users: accounts on with one admin {info}")
-        check(await pg.locator(".au-top [data-acct]").count() == 1 and await pg.locator("[data-nosign]").count() == 0, "users: header switches to the account menu")
-        await pg.click(".au-top [data-acct]")
+        check(await pg.locator(".qr-rail [data-acct]").count() == 1 and await pg.locator("[data-nosign]").count() == 0, "users: the rail switches to the account menu")
+        await pg.click(".qr-rail [data-acct]")
         await pg.wait_for_selector(".au-menu [data-signout]")
         await pg.screenshot(path=os.path.join(out, "account-menu-dark-1440.png"))
         await click_wait(pg, ".au-menu [data-signout]", "login")
@@ -5839,7 +5940,7 @@ async def g_empty_api(E):
 
 EMPTY_JS = r"""() => {
   const over = document.scrollingElement.scrollWidth - innerWidth;
-  const clipped = [...document.querySelectorAll('button, a, input, select, .chip, .big, .wb-pill, .wb-ms')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > innerWidth + 1).map((e) => (e.id || e.className || e.tagName) + ':' + Math.round(e.getBoundingClientRect().right));
+  const clipped = [...document.querySelectorAll('button, a, input, select, .chip, .big, .wb-pill, .wb-ms')].filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > innerWidth + 1 && !(e.closest('.qr-sect') && getComputedStyle(e.closest('.qr-sect')).overflowX === 'auto')).map((e) => (e.id || e.className || e.tagName) + ':' + Math.round(e.getBoundingClientRect().right));
   const text = document.body.innerText;
   const bad = ['undefined', 'NaN', '[object Object]', 'null'].filter((w) => new RegExp('(^|\\W)' + w.replace(/[\[\]]/g, '\\$&') + '(\\W|$)').test(text));
   return { over, clipped: clipped.slice(0, 6), bad, ready: document.documentElement.dataset.ready || '' };
@@ -5989,6 +6090,7 @@ async def main():
     os.makedirs(SHOTS, exist_ok=True)
     subprocess.run(["make", "-s"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
     os.environ.setdefault("PGGSSENCMODE", "disable")
+    os.environ.setdefault("ONTO_ENGINES", "2")
     if MODE["server"] == "c":
         os.environ.setdefault("QUADRA_EMBED_MODEL", os.path.join(ROOT, "build", "models", "nomic-embed-text.gguf"))
     if MODE["san"]:
@@ -6081,7 +6183,7 @@ async def main():
                 print(f"group approve {time.monotonic() - t:.1f}s", flush=True)
                 await tb.post("/api/admin/reset", json={"mark": "seed"})
                 await tb.post("/api/admin/clock", json={"set": T0})
-            par = [g for g in groups if g in ("ui", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff")]
+            par = [g for g in groups if g in ("ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff")]
             if par:
                 from playwright.async_api import async_playwright
                 t = time.monotonic()
@@ -6090,6 +6192,8 @@ async def main():
                     jobs = []
                     if "ui" in par:
                         jobs.append(g_ui(browser, base, A))
+                    if "nav" in par:
+                        jobs.append(g_nav(browser, base, A))
                     if "narrow" in par:
                         jobs.append(g_narrow(browser, base, A))
                     if "mcp" in par:
