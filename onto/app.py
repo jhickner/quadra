@@ -23,6 +23,7 @@ from starlette.routing import Match, Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import links as linksmod
+from . import gview as gviewmod
 from . import federate
 from .catalog import Catalog
 from . import auth as authmod
@@ -1849,6 +1850,24 @@ def make(app: App):
         r["pins"] = [{k: x[k] for k in ("name", "ref", "commit", "upper")} for x in cand.view()]
         return j(r)
 
+    gv = gviewmod.GraphView(app)
+
+    async def gv_node(req, p):
+        return j(await gv.node(req.query_params.get("iri"), p, await resolve_version(ver(req)), lst(req, "ex")))
+
+    async def gv_nb(req, p):
+        qp = req.query_params
+        if not qp.get("iri"):
+            raise Rejected("'iri'")
+        q = {k: qp.get(k) for k in ("iri", "p", "dir", "sort", "text", "off", "size")}
+        q.update({k: lst(req, k) for k in ("ex", "cls_off", "gr_off", "pred_off")})
+        return j(await gv.nb(q, p, await resolve_version(ver(req))))
+
+    async def gv_reach(req, p):
+        if not req.query_params.get("iri"):
+            raise Rejected("'iri'")
+        return j(await gv.reach(req.query_params["iri"], int(req.query_params.get("hops") or 2), p, await resolve_version(ver(req))))
+
     async def graphs_ep(req, p):
         await app.sync_graphs()
         ms = cfg.readable_markings(p)
@@ -1858,15 +1877,20 @@ def make(app: App):
             t = None if g.get("prefix") else await app.store.tid(g["iri"])
             if t is not None:
                 ids[t] = g["key"]
-        n, ng = {}, {}
-        if ids:
-            for r in await app.store.q("select g, count(*) as n from quad_head where g = any(%s) group by g", (list(ids),)):
-                n[ids[r["g"]]] = r["n"]
-        for g in gs:
-            if g.get("prefix"):
-                ng[g["key"]] = (await app.store.q1("select count(*) as n from data_graph where kind = %s", (g["module"],)))["n"]
-                n[g["key"]] = (await app.store.q1("select count(*) as n from quad_head q join term t on t.id = q.g where t.kind = 1 and starts_with(t.lex, %s)",
-                                                  (g["prefix"],)))["n"]
+        ck = ("graphs", await app.store.head()) + tuple(g["key"] for g in gs)
+        if ck in app.cache:
+            n, ng = app.cache[ck]
+        else:
+            n, ng = {}, {}
+            if ids:
+                for r in await app.store.q("select g, count(*) as n from quad_head where g = any(%s) group by g", (list(ids),)):
+                    n[ids[r["g"]]] = r["n"]
+            for g in gs:
+                if g.get("prefix"):
+                    ng[g["key"]] = (await app.store.q1("select count(*) as n from data_graph where kind = %s", (g["module"],)))["n"]
+                    n[g["key"]] = (await app.store.q1("select count(*) as n from quad_head q join term t on t.id = q.g where t.kind = 1 and starts_with(t.lex, %s)",
+                                                      (g["prefix"],)))["n"]
+            app.cache[ck] = (n, ng)
         kind = req.query_params.get("kind")
         out = []
         for g in sorted(gs, key=lambda g: g["key"]):
@@ -2172,6 +2196,9 @@ def make(app: App):
         Route("/api/schema", A(schema_ep)),
         Route("/sparql", sparql_ep, methods=["GET", "POST"]),
         Route("/api/query", A(ui_query, "sparql"), methods=["POST"]),
+        Route("/api/graph/node", A(gv_node, "sparql")),
+        Route("/api/graph/nb", A(gv_nb, "sparql")),
+        Route("/api/graph/reach", A(gv_reach, "sparql")),
         Route("/api/query/cancel", A(ui_query_cancel, "sparql"), methods=["POST"]),
         Route("/api/query/explain", A(explain_ep), methods=["POST"]),
         Route("/api/vectors", A(vectors_ep, "vectors"), methods=["GET", "POST", "DELETE"]),

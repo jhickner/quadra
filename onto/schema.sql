@@ -261,6 +261,7 @@ create table if not exists import_version (version bigint primary key);
 create index if not exists quad_head_added on quad_head (added_in);
 create index if not exists quad_hist_added on quad_hist (added_in);
 create index if not exists quad_hist_retired on quad_hist (retired_in);
+create index if not exists quad_hist_osp on quad_hist (o, s, p);
 insert into import_version (version) select v.id from version v join changeset c on c.id = v.changeset
   where c.action = 'bulkLoad' and not exists (select 1 from import_version i where i.version = v.id)
   and not exists (select 1 from quad_hist h where h.added_in = v.id and h.retired_in = v.id);

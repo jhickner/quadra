@@ -16,6 +16,7 @@
 #include "ontology.h"
 #include "rules.h"
 #include "endpoint.h"
+#include "gview.h"
 #include "store.h"
 #include "vectors.h"
 
@@ -1711,10 +1712,24 @@ static qj *h_graphs(call *c) {
     }
   }
   qj *r;
-  if (ids->n) QJ_EACH(i, r, Q(x, "select g, count(*) as n from quad_head where g = any($1::bigint[]) group by g", quadra_pg_int_array(A_, ids))) qj_set(n, S(idk, quadra_i(x, qj_gi(r, "g", 0))), qj_get(r, "n"));
-  QJ_EACH(i, g, gs) if (qj_gs(g, "prefix")) {
-    qj_set(ng, S(g, "key"), qj_get(Q1(x, "select count(*) as n from data_graph where kind = $1", S(g, "module")), "n"));
-    qj_set(n, S(g, "key"), qj_get(Q1(x, "select count(*) as n from quad_head q join term t on t.id = q.g where t.kind = 1 and starts_with(t.lex, $1)", S(g, "prefix")), "n"));
+  quadra_buf ck = {0};
+  quadra_buf_printf(&ck, "graphs:%lld:", quadra_head(x));
+  QJ_EACH(i, g, gs) quadra_buf_printf(&ck, "%s\x1f", S(g, "key"));
+  const char *gkey = quadra_buf_take(&ck, A_);
+  qj *hit = quadra_qcache_get(x->app, gkey, A_);
+  if (hit) {
+    n = qj_get(hit, "n");
+    ng = qj_get(hit, "ng");
+  } else {
+    if (ids->n) QJ_EACH(i, r, Q(x, "select g, count(*) as n from quad_head where g = any($1::bigint[]) group by g", quadra_pg_int_array(A_, ids))) qj_set(n, S(idk, quadra_i(x, qj_gi(r, "g", 0))), qj_get(r, "n"));
+    QJ_EACH(i, g, gs) if (qj_gs(g, "prefix")) {
+      qj_set(ng, S(g, "key"), qj_get(Q1(x, "select count(*) as n from data_graph where kind = $1", S(g, "module")), "n"));
+      qj_set(n, S(g, "key"), qj_get(Q1(x, "select count(*) as n from quad_head q join term t on t.id = q.g where t.kind = 1 and starts_with(t.lex, $1)", S(g, "prefix")), "n"));
+    }
+    qj *keep = obj(x);
+    qj_set(keep, "n", n);
+    qj_set(keep, "ng", ng);
+    quadra_qcache_put(x->app, gkey, keep);
   }
   qj_sort(gs, cmp_key);
   const char *kind = qp(c, "kind");
@@ -2723,6 +2738,20 @@ typedef struct {
   const char *action;
 } route;
 
+static qj *h_gv_node(call *c) { return quadra_gv_node(c->x, qp(c, "iri"), c->p, ver(c), lst(c, "ex")); }
+
+static qj *h_gv_nb(call *c) {
+  if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
+  quadra_gv_nb_opts o = {.iri = qp(c, "iri"), .p = qp(c, "p"), .dir = qp(c, "dir"), .sort = qp(c, "sort"), .text = qp(c, "text"), .ex = lst(c, "ex"),
+                         .cls_off = lst(c, "cls_off"), .gr_off = lst(c, "gr_off"), .pred_off = lst(c, "pred_off"), .off = qint(c, "off", 0), .size = qint(c, "size", 20)};
+  return quadra_gv_nb(c->x, &o, c->p, ver(c));
+}
+
+static qj *h_gv_reach(call *c) {
+  if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
+  return quadra_gv_reach(c->x, qp(c, "iri"), (int)clamp(qint(c, "hops", 2), 1, 3), c->p, ver(c));
+}
+
 static const route ROUTES[] = {
     {"GET", "/api/session", h_session, 1, 0},
     {"GET", "/api/login/fixtures", h_fixtures, 0, 0},
@@ -2763,6 +2792,9 @@ static const route ROUTES[] = {
     {"GET", "/api/impact", h_impact, 1, 0},
     {"GET", "/api/schema", h_schema, 1, 0},
     {"POST", "/api/query", h_ui_query, 1, "sparql"},
+    {"GET", "/api/graph/node", h_gv_node, 1, "sparql"},
+    {"GET", "/api/graph/nb", h_gv_nb, 1, "sparql"},
+    {"GET", "/api/graph/reach", h_gv_reach, 1, "sparql"},
     {"POST", "/api/query/cancel", h_ui_query_cancel, 1, "sparql"},
     {"POST", "/api/query/explain", h_explain, 1, 0},
     {"GET", "/api/vectors", h_vectors, 1, "vectors"},
