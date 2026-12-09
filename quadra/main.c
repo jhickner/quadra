@@ -99,7 +99,7 @@ static int engines(void) {
 }
 
 static quadra_app *start(const char *config, const char *db, const char *schema, int reg, int sync, int force, quadra_ctx *x, jmp_buf *jb) {
-  quadra_app_opts o = {config, db, getenv("ONTO_READ_PG_URL"), schema, ".", reg, sync, force};
+  quadra_app_opts o = {config, db, getenv("ONTO_READ_PG_URL"), schema, ".", reg, sync, force, reg && sync};
   quadra_err e = {0};
   quadra_app *app = quadra_app_new(&o, &e);
   if (!app) {

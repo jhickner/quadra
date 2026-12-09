@@ -60,8 +60,9 @@ class Clock:
 
 
 class App:
-    def __init__(self, cfg, db, schema, engine_path, clock=None, force_pin=False, register=True, pin_sync=True):
+    def __init__(self, cfg, db, schema, engine_path, clock=None, force_pin=False, register=True, pin_sync=True, ix_bg=False):
         self.cfg, self.db, self.schema = cfg, db, schema
+        self.ix_bg = ix_bg
         self.force_pin = force_pin
         self.pin_sync = pin_sync
         self.register = register
@@ -96,8 +97,22 @@ class App:
                                         configure=configure, open=False)
         await self.pool.open()
         self.store = storemod.Store(self.cfg, self.pool, self.schema)
-        with open(os.path.join(HERE, "schema.sql")) as f:
-            await self.store.x(f.read())
+        self.store.ix_bg = self.ix_bg
+        self.store.ix_now = lambda: self.clock.now().isoformat()
+        self.store.ix_changed = self.notify
+        self.store.ix_done = self.head_changed
+        if self.ix_bg and os.environ.get("QUADRA_IX_HOLD") == "1":
+            self.store.ix_hold.clear()
+        with open(os.path.join(HERE, "schema.sql"), "rb") as f:
+            sch = f.read()
+        sh = hashlib.sha256(sch).hexdigest()
+        try:
+            same = await self.store.q1("select 1 as ok from meta where key = 'app_schema' and val = %s", (sh,))
+        except Exception:
+            same = None
+        if not same:
+            await self.store.x(sch.decode())
+            await self.store.x("insert into meta (key, val) values ('app_schema', %s) on conflict (key) do update set val = excluded.val", (sh,))
         have = await self.store.q1("select hash from app_config order by id desc limit 1")
         if not have or have["hash"] != self.cfg.hash:
             await self.store.x("insert into app_config (yaml, hash, by, at) values (%s, %s, %s, %s)",
@@ -105,7 +120,6 @@ class App:
         await self.start_reader()
         if not await self.store.q1("select 1 as x from approval_rule limit 1"):
             await self.seed_rules()
-        await self.store.index()
         self.vectors = Vectors(self.cfg, self.store)
         await self.vectors.install()
         self.engine.fns = self.reader.fns = self.vectors.fns()
@@ -120,7 +134,10 @@ class App:
         self.auth = authmod.Auth(self)
         await self.auth.start()
         await self.ontologies.start(self.force_pin, self.pin_sync)
+        await self.store.index()
         self.graphs_v = await self.store.head()
+        if self.store.ix_start():
+            self.tasks.append(self.store._ix_task)
         if self.catalog.on and self.register:
             self.tasks.append(asyncio.ensure_future(self.catalog.register_loop()))
 
@@ -842,7 +859,10 @@ def make(app: App):
         f = {"q": req.query_params.get("q", ""), "type": lst(req, "type"), **{k: req.query_params.getlist(k) for k in ("prefix", "status", "owner", "graph")}}
         page = max(1, int(req.query_params.get("page", "1")))
         size = min(200, int(req.query_params.get("size", cfg.limits.get("search_page", 50))))
-        return j(await app.store.search(f, p, page, size, req.query_params.get("sort", "relevance")))
+        r = await app.store.search(f, p, page, size, req.query_params.get("sort", "relevance"))
+        if app.store.ix["full"]:
+            r = dict(r, index="rebuilding")
+        return j(r)
 
     async def similar(req, p):
         return j(await app.store.similar(req.query_params.get("text", ""), p, int(req.query_params.get("limit", "10"))))
@@ -2027,6 +2047,29 @@ def make(app: App):
                         yield ": keepalive\n\n"
         return StreamingResponse(gen(), media_type="text/event-stream")
 
+    async def index_status(req, p):
+        w = req.query_params.get("while")
+        timeout = min(30.0, float(req.query_params.get("timeout", "0") or 0))
+        o = app.store.ix_status()
+        if w:
+            end = time.monotonic() + timeout
+            key = lambda o: o["state"] + (":" + ("held" if o.get("held") else "")) if ":" in w else o["state"]
+            while key(o) == w and time.monotonic() < end:
+                async with app.cond:
+                    try:
+                        await asyncio.wait_for(app.cond.wait(), timeout=max(0.01, end - time.monotonic()))
+                    except asyncio.TimeoutError:
+                        pass
+                o = app.store.ix_status()
+        return j(o)
+
+    async def admin_ix(req, p):
+        if not cfg.dev.get("clock"):
+            return err("not found", 404)
+        if (await body(req)).get("release"):
+            app.store.ix_hold.set()
+        return j(app.store.ix_status())
+
     async def admin_clock(req, p):
         if not cfg.dev.get("clock"):
             return err("not found", 404)
@@ -2242,6 +2285,8 @@ def make(app: App):
         Route("/api/embeddings", A(embeddings)),
         Route("/api/admin/embed", A(admin_embed, "embed"), methods=["POST"]),
         Route("/api/admin/clock", A(admin_clock), methods=["POST"]),
+        Route("/api/admin/ix", A(admin_ix), methods=["POST"]),
+        Route("/api/index/status", A(index_status)),
         Route("/api/admin/reset", A(admin_reset, "reset"), methods=["POST"]),
         Route("/api/admin/mark", A(admin_mark), methods=["POST"]),
         Route("/api/admin/migrate", A(admin_migrate, "migrate"), methods=["POST"]),
