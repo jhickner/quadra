@@ -33,6 +33,7 @@ qj *quadra_cs_return(quadra_ctx *x, long long id, const qj *person, const char *
 qj *quadra_cs_post_check(quadra_ctx *x, long long id, const qj *person, const char *name, const char *state, const char *summary, const char *url);
 qj *quadra_cs_attach(quadra_ctx *x, long long id, const qj *person, const char *action, const qj *params, const char *title, const char *note);
 qj *quadra_cs_view(quadra_ctx *x, long long id, const qj *person, int full);
+qj *quadra_cs_card(quadra_ctx *x, long long id);
 qj *quadra_cs_migrate(quadra_ctx *x, const qj *items, const qj *person, int record);
 long long quadra_cs_comment(quadra_ctx *x, const char *target, const qj *person, const char *body, int decided);
 long long quadra_workspace_new(quadra_ctx *x, const char *name, const qj *person);
