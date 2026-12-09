@@ -417,9 +417,12 @@ static void serve_one(pool *p, quadra_ctx *x, quadra_conn_io *io) {
     io->in_n -= (size_t)he;
     const char *ex = qj_gs(r.headers, "expect");
     if (ex && !strcasecmp(ex, "100-continue")) send_all(io->fd, "HTTP/1.1 100 Continue\r\n\r\n", 25);
+    double t0 = quadra_now_ms();
     p->o->handler(p->o->ctx, x, &r);
     if (!r.started) quadra_resp_send(&r, 500, "application/json", 0, "{\"error\":\"no response\"}", 23);
     quadra_resp_end(&r);
+    if (r.path && (!strncmp(r.path, "/api/", 5) || !strncmp(r.path, "/sparql", 7)))
+      quadra_log(QUADRA_INFO, "api %s %s %d %.0fms", r.method, r.path, r.status, quadra_now_ms() - t0);
     if (!r.body_read && !r.gone) {
       char tmp[65536];
       long k;

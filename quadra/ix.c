@@ -282,16 +282,33 @@ static const char *filters(quadra_ctx *x, const qj *f, const qj *person, const c
   return quadra_buf_take(&b, A_);
 }
 
+static int ci_cmp(const char *a, const char *b) {
+  for (;; a++, b++) {
+    unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+    if (ca >= 'A' && ca <= 'Z') ca += 32;
+    if (cb >= 'A' && cb <= 'Z') cb += 32;
+    if (ca != cb || !ca) return ca - cb;
+  }
+}
+
+static int facet_cmp(const void *pa, const void *pb) {
+  const qj *a = *(qj *const *)pa, *b = *(qj *const *)pb;
+  const char *la = qj_gs(a, "label"), *lb = qj_gs(b, "label"), *va = qj_gs(a, "value"), *vb = qj_gs(b, "value");
+  int c = ci_cmp(la ? la : "", lb ? lb : "");
+  return c ? c : strcmp(va ? va : "", vb ? vb : "");
+}
+
 static qj *facet(quadra_ctx *x, const char *dim, const qj *f, const qj *person) {
   quadra_params p = {.a = A_};
   const char *w = filters(x, f, person, dim, &p);
   long long cap = QCAP(x);
   const char *sql =
       !strcmp(dim, "type")
-          ? quadra_printf(A_, "with s as (select types from ix where %s limit %lld) select k, count(*) as n, (select count(*) from s) > %lld as capped "
-                              "from s, unnest(s.types) k group by k order by n desc, k limit 200", w, cap + 1, cap)
+          ? quadra_printf(A_, "with s as (select types from ix where %s limit %lld), c as (select k, count(*) as n from s, unnest(s.types) k group by k) "
+                              "select c.k, c.n, (select count(*) from s) > %lld as capped from c left join ix l on l.iri = c.k "
+                              "order by lower(coalesce(l.label, substring(c.k from '[#/:]([^#/:]+)$'), c.k)) collate \"C\", c.k collate \"C\" limit 500", w, cap + 1, cap)
           : quadra_printf(A_, "with s as (select %s as k from ix where %s limit %lld) select k, count(*) as n, (select count(*) from s) > %lld as capped "
-                              "from s group by k order by n desc, k", dim, w, cap + 1, cap);
+                              "from s group by k", dim, w, cap + 1, cap);
   return quadra_qp(x, sql, &p);
 }
 
@@ -359,6 +376,7 @@ qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long pag
       qj_set(e, "capped", qj_get(r, "capped"));
       qj_push(lst, e);
     }
+    if (lst->n > 1) qsort(lst->v, (size_t)lst->n, sizeof *lst->v, facet_cmp);
     qj_set(fo, dims[i], lst);
   }
   qj_set(out, "facets", fo);

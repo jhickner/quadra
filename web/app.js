@@ -170,8 +170,7 @@ function shell() {
       <div class="vpick" id="vpick" tabindex="0"><span class="l">Version</span><span class="v" id="vlabel"></span>${IC.chev}</div>
       <button class="btn lg primary propose" id="propose">${IC.plus}Propose</button>
     </header>
-    <div class="navbusy hidden" id="navbusy"></div>
-    <div class="body" id="view"></div>
+    <div class="bodywrap"><div class="navbusy hidden" id="navbusy"></div><div class="body" id="view"></div></div>
   </div>`;
   const clearQ = () => {
     const q = $('#q');
@@ -408,6 +407,37 @@ function bindPager(el, p, base) {
 }
 
 /* ---------- Search (1A) ---------- */
+const FKEYS = ['prefix', 'type', 'status', 'owner'];
+const flow = (x) => String(x || '').replace(/[A-Z]/g, (c) => c.toLowerCase());
+const fcmp = (a, b) => { const x = flow(a.label), y = flow(b.label); return x < y ? -1 : x > y ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0; };
+
+function patchFacets(oldF, newF) {
+  for (const ng of $$('.fgroup', newF)) {
+    const og = $(`.fgroup[data-fg="${ng.dataset.fg}"]`, oldF);
+    if (!og) { oldF.innerHTML = newF.innerHTML; return; }
+    const olds = new Map($$('.fopt', og).map((l) => [l.dataset.v, l]));
+    let prev = $('.fhead', og);
+    for (const nl of $$('.fopt', ng)) {
+      let l = olds.get(nl.dataset.v);
+      if (l) {
+        olds.delete(nl.dataset.v);
+        const on = $('.n', l), nn = $('.n', nl);
+        if (on.textContent !== nn.textContent) on.textContent = nn.textContent;
+        const oi = $('input', l), ni = $('input', nl);
+        if (oi.checked !== ni.checked) oi.checked = ni.checked;
+        l.classList.toggle('zero', nl.classList.contains('zero'));
+      } else l = nl;
+      if (prev.nextElementSibling !== l) prev.after(l);
+      prev = l;
+    }
+    olds.forEach((l) => l.remove());
+    const om = $('.fmore', og), nm = $('.fmore', ng);
+    if (om && nm) { if (om.textContent !== nm.textContent) om.textContent = nm.textContent; if (prev.nextElementSibling !== om) prev.after(om); }
+    else if (om) om.remove();
+    else if (nm) prev.after(nm);
+  }
+}
+
 async function vSearch(view, p) {
   const qs = new URLSearchParams();
   for (const k of ['q', 'page', 'sort']) if (p.get(k)) qs.set(k, p.get(k));
@@ -415,14 +445,28 @@ async function vSearch(view, p) {
   const r = await api('/api/search?' + qs);
   const sel = p.get('sel') || (r.items[0] && r.items[0].iri);
   const showMore = p.get('more') === '1';
-  const facet = (key, title, opts, limit) => {
+  const base = (p.get('q') || '') + '\u0000' + (p.get('sort') || '');
+  const oldF = $(':scope > .facets', view);
+  const keep = oldF && S.fmemo && S.fmemo.base === base;
+  if (!keep) S.fmemo = { base, opts: {} };
+  const opts = {};
+  for (const k of FKEYS) {
+    const m = S.fmemo.opts[k] || (S.fmemo.opts[k] = new Map());
+    const seen = new Set();
+    const list = r.facets[k].map((o) => { seen.add(o.value); m.set(o.value, o.label); return o; });
+    for (const [v, l] of m) if (!seen.has(v)) { seen.add(v); list.push({ value: v, label: l, n: 0, capped: false }); }
+    for (const v of p.getAll(k)) if (!seen.has(v)) { seen.add(v); list.push({ value: v, label: k === 'prefix' ? v + ':' : k === 'type' ? v.split(/[#/:]/).pop() : v, n: 0, capped: false }); }
+    opts[k] = list.sort(fcmp);
+  }
+  const facet = (key, title, limit) => {
+    const all = opts[key];
     const chosen = p.getAll(key);
-    const list = limit && !showMore ? opts.slice(0, limit) : opts;
-    const extra = opts.length - list.length;
-    return `<div class="fgroup"><div class="fhead">${title}</div>${list.map((o) => `<label class="fopt"><input type="checkbox" data-f="${key}" value="${esc(o.value)}" ${chosen.includes(o.value) ? 'checked' : ''}><span class="k">${esc(o.label)}</span><span class="n">${nc(o.n, o.capped)}</span></label>`).join('')}${extra > 0 ? `<button class="fmore" data-more>+ ${extra} more</button>` : ''}</div>`;
+    const list = limit && !showMore ? all.slice(0, limit) : all;
+    const extra = all.length - list.length;
+    return `<div class="fgroup" data-fg="${key}"><div class="fhead">${title}</div>${list.map((o) => `<label class="fopt${o.n ? '' : ' zero'}" data-v="${esc(o.value)}"><input type="checkbox" data-f="${key}" value="${esc(o.value)}" ${chosen.includes(o.value) ? 'checked' : ''}><span class="k">${esc(o.label)}</span><span class="n">${nc(o.n, o.capped)}</span></label>`).join('')}${extra > 0 ? `<button class="fmore" data-more>+ ${extra} more</button>` : ''}</div>`;
   };
   const active = p.getAll('prefix');
-  const tlab = Object.fromEntries(r.facets.type.map((o) => [o.value, o.label]));
+  const tlab = Object.fromEntries(opts.type.map((o) => [o.value, o.label]));
   const typeTags = p.getAll('type').map((t) => `<span class="tag ttag">${esc(tlab[t] || t.split(/[#/:]/).pop())}<button data-rmt="${esc(t)}" aria-label="Remove type">${IC.x}</button></span>`).join('');
   const rows = r.items.map((it) => `
     <div class="row ${it.iri === sel ? 'sel' : ''}" data-iri="${esc(it.iri)}">
@@ -431,8 +475,8 @@ async function vSearch(view, p) {
       <div class="iri mshort hidden">${esc((it.qname || it.iri))} · ${esc((it.types[0] || {}).label || '')}</div>
       <div class="def">${esc(it.definition || (it.replaced_by ? 'Replaced' : ''))}</div>
     </div>`).join('');
-  view.innerHTML = `
-    <div class="facets br scroll">${facet('prefix', 'Namespace', r.facets.prefix, 0)}${facet('type', 'Type', r.facets.type, 5)}${facet('status', 'Status', r.facets.status, 0)}${facet('owner', 'Owner', r.facets.owner, 6)}</div>
+  const html = `
+    <div class="facets br scroll">${facet('prefix', 'Namespace', 0)}${facet('type', 'Type', 5)}${facet('status', 'Status', 0)}${facet('owner', 'Owner', 6)}</div>
     <div class="col grow">
       <div class="mfacets">${[['prefix', 'Namespace'], ['type', 'Type'], ['status', 'Status'], ['owner', 'Owner']].map(([k, l]) => { const c = p.getAll(k).length; return `<button data-mf="${k}" class="${c ? 'on' : ''}">${l}${c ? ' ' + c : ''}</button>`; }).join('')}</div>
       <div class="rhead"><span class="big" id="total">${nc(r.total, r.total_capped)}</span><span class="muted">terms</span>${active.map((a) => `<span class="tag">${esc(a)}:<button data-rm="${esc(a)}">${IC.x}</button></span>`).join('')}${typeTags}<span class="grow"></span><span class="muted" style="font-size:12px">Sort</span><select class="sortsel" id="sort">${[['relevance', 'Relevance'], ['label', 'Label'], ['recent', 'Recent']].map(([v, l]) => `<option value="${v}" ${(p.get('sort') || 'relevance') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -440,16 +484,22 @@ async function vSearch(view, p) {
       ${pager(r.total, r.page, r.size, null, r.total_capped)}
     </div>
     <div class="preview bl" id="preview"></div>`;
+  if (keep) {
+    const tpl = document.createElement('div');
+    tpl.innerHTML = html;
+    patchFacets(oldF, $('.facets', tpl));
+    [...view.children].forEach((c) => { if (c !== oldF) c.remove(); });
+    [...tpl.children].slice(1).forEach((c) => view.append(c));
+  } else view.innerHTML = html;
+  const fcol = $(':scope > .facets', view);
   if (matchMedia('(max-width: 760px)').matches) { $$('.mshort', view).forEach((x) => x.classList.remove('hidden')); }
-  $$('[data-f]', view).forEach((cb) => cb.addEventListener('change', () => {
-    const k = cb.dataset.f; const vals = $$(`[data-f="${k}"]:checked`, view).map((x) => x.value);
-    go('/search?' + setParams(p, { [k]: vals, page: null, sel: null }));
-  }));
+  const fsel = (k) => { const dom = $$(`[data-f="${k}"]`, fcol); const shown = new Set(dom.map((x) => x.value)); return [...dom.filter((x) => x.checked).map((x) => x.value), ...p.getAll(k).filter((v) => !shown.has(v))]; };
+  fcol.onchange = (e) => { if (e.target.dataset.f) go('/search?' + setParams(p, Object.assign(Object.fromEntries(FKEYS.map((k) => [k, fsel(k)])), { page: null, sel: null }))); };
+  fcol.onclick = (e) => { if (e.target.closest('[data-more]')) go('/search?' + setParams(p, { more: '1' }), true); };
   $$('[data-rm]', view).forEach((b) => b.addEventListener('click', () => go('/search?' + setParams(p, { prefix: p.getAll('prefix').filter((x) => x !== b.dataset.rm), page: null }))));
   $$('[data-rmt]', view).forEach((b) => b.addEventListener('click', () => go('/search?' + setParams(p, { type: p.getAll('type').filter((x) => x !== b.dataset.rmt), page: null, sel: null }))));
-  $$('[data-more]', view).forEach((b) => b.addEventListener('click', () => go('/search?' + setParams(p, { more: '1' }), true)));
   $('#sort', view).addEventListener('change', (e) => go('/search?' + setParams(p, { sort: e.target.value, page: null })));
-  $$('[data-mf]', view).forEach((b) => b.addEventListener('click', () => facetSheet(b.dataset.mf, r.facets, p)));
+  $$('[data-mf]', view).forEach((b) => b.addEventListener('click', () => facetSheet(b.dataset.mf, opts, p)));
   bindPager(view, p, '/search');
   const narrow = () => matchMedia('(max-width: 1240px)').matches;
   const pick = (row) => {
@@ -526,7 +576,9 @@ const tabCount = (t, kind) => api(`/api/terms/count?iri=${enc(t.iri)}&tab=${kind
 function showCount(view, kind, c) {
   const txt = nc(c.n, c.capped);
   const b = $(`.tabs [data-tab="${kind}"]`, view);
-  if (b) b.insertAdjacentHTML('beforeend', `<span class="n">${txt}</span>`);
+  const bn = b && $('.n', b);
+  if (bn) bn.textContent = txt;
+  else if (b) b.insertAdjacentHTML('beforeend', `<span class="n">${txt}</span>`);
   return `<div class="tph"><b>${esc((TERM_TABS.find(([k]) => k === kind) || [kind, kind])[1])}</b><span class="n">${txt}</span></div>`;
 }
 
@@ -551,6 +603,24 @@ async function tabList(main, t, kind, first, count) {
     foot();
     ready('term-more');
   });
+}
+
+async function termTab(view, t, tab, first) {
+  const main = $('#tmain', view);
+  if (tab === 'comments') {
+    const [cm, cc] = await Promise.all([api('/api/comments?limit=100&target=' + enc(t.iri)), tabCount(t, 'comments')]);
+    main.innerHTML = `${showCount(view, 'comments', cc)}<div class="stack">${cm.length >= 100 ? `<button class="btn md" id="cmore">Older</button>` : ''}<div class="stack" id="clist">${cm.map(commentHtml).join('')}</div><div class="det-f" style="padding:0;border:0"><input id="cmt" placeholder="Comment"><button class="btn md" id="cmtgo">Comment</button></div></div>`;
+    let oldest = cm.length ? cm[0].id : null;
+    if ($('#cmore', main)) $('#cmore', main).addEventListener('click', async (e) => {
+      const older = await api(`/api/comments?limit=100&before=${oldest}&target=` + enc(t.iri));
+      $('#clist', main).insertAdjacentHTML('afterbegin', older.map(commentHtml).join(''));
+      if (older.length) oldest = older[0].id;
+      if (older.length < 100) e.target.remove();
+    });
+    $('#cmtgo', main).addEventListener('click', async () => { const v = $('#cmt', main).value.trim(); if (!v) return; await api('/api/comments', { body: { target: t.iri, body: v } }); route(); });
+  } else {
+    await tabList(main, t, tab, first, tabCount(t, tab));
+  }
 }
 
 async function vTerm(view, p) {
@@ -583,26 +653,45 @@ async function vTerm(view, p) {
         ${t.redirects_in.length ? `<div class="slabel">Redirects in</div>${t.redirects_in.map((r) => `<a class="redir" href="${termHref(r.iri)}" data-nav><span class="mono">${esc(r.qname || r.iri)}</span><span class="s">isReplacedBy · since v${r.since}</span></a>`).join('')}${t.redirects_more ? `<a class="redir" href="${redirHref(t.iri, t.label)}" data-nav id="redirmore"><span class="s">More</span></a>` : ''}` : ''}
       </div></div>
   </div>`;
-  $$('[data-tab]', view).forEach((b) => b.addEventListener('click', () => go('/term?' + setParams(p, { tab: b.dataset.tab }), true)));
+  let cur = tab;
+  const switchTab = async (k) => {
+    if (k === cur) return;
+    cur = k;
+    history.replaceState(history.state, '', '/term?' + setParams(new URLSearchParams(location.search), { tab: k }));
+    $$('.tabs [data-tab]', view).forEach((x) => x.classList.toggle('on', x.dataset.tab === k));
+    if (S.nav) S.nav.abort();
+    const ctl = new AbortController();
+    S.nav = ctl;
+    const main = $('#tmain', view);
+    main.style.minHeight = main.offsetHeight + 'px';
+    const timer = setTimeout(() => {
+      if (S.nav !== ctl) return;
+      if (!$(':scope > .tbusy', main)) main.insertAdjacentHTML('beforeend', `<div class="tbusy"><span class="busy">${SPIN}<b>Loading</b></span></div>`);
+      ready('tab-busy');
+    }, 150);
+    try {
+      await termTab(view, t, k, null);
+    } catch (e) {
+      if (e.name === 'AbortError' || S.nav !== ctl) return;
+      main.innerHTML = errHtml(e);
+      bindRetry(main, () => route());
+    } finally {
+      clearTimeout(timer);
+      if (S.nav === ctl) {
+        S.nav = null;
+        main.style.minHeight = '';
+        const ov = $(':scope > .tbusy', main);
+        if (ov) ov.remove();
+      }
+    }
+    if (S.nav === null) ready('term');
+  };
+  $$('[data-tab]', view).forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   $('#watch', view).addEventListener('click', async () => { const w = await api('/api/watch', { body: { target: t.iri, on: !t.watching } }); t.watching = w.watching; $('#watch span', view).textContent = w.watching ? 'Watching' : 'Watch'; });
   if ($('#edit', view)) $('#edit', view).addEventListener('click', () => proposeSheet({ term: t }));
   const card = $('.cs-card', view);
   if (card) card.addEventListener('click', () => go('/approvals/' + card.dataset.cs));
-  const main = $('#tmain', view);
-  if (tab === 'comments') {
-    const [cm, cc] = await Promise.all([api('/api/comments?limit=100&target=' + enc(t.iri)), tabCount(t, 'comments')]);
-    main.innerHTML = `${showCount(view, 'comments', cc)}<div class="stack">${cm.length >= 100 ? `<button class="btn md" id="cmore">Older</button>` : ''}<div class="stack" id="clist">${cm.map(commentHtml).join('')}</div><div class="det-f" style="padding:0;border:0"><input id="cmt" placeholder="Comment"><button class="btn md" id="cmtgo">Comment</button></div></div>`;
-    let oldest = cm.length ? cm[0].id : null;
-    if ($('#cmore', main)) $('#cmore', main).addEventListener('click', async (e) => {
-      const older = await api(`/api/comments?limit=100&before=${oldest}&target=` + enc(t.iri));
-      $('#clist', main).insertAdjacentHTML('afterbegin', older.map(commentHtml).join(''));
-      if (older.length) oldest = older[0].id;
-      if (older.length < 100) e.target.remove();
-    });
-    $('#cmtgo', main).addEventListener('click', async () => { const v = $('#cmt', main).value.trim(); if (!v) return; await api('/api/comments', { body: { target: t.iri, body: v } }); route(); });
-  } else {
-    await tabList(main, t, tab, tab === 'facts' ? t.facts : null, tabCount(t, tab));
-  }
+  await termTab(view, t, tab, tab === 'facts' ? t.facts : null);
   ready('term');
 }
 

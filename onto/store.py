@@ -1,8 +1,31 @@
 import hashlib
 import json
+import os
 import re
+import sys
+import time
+
+from psycopg import AsyncCursor
 
 from . import terms
+
+SLOW_MS = float(os.environ.get("QUADRA_SLOW_MS") or 200)
+
+
+def log(line):
+    print("quadra info: " + line, file=sys.stderr, flush=True)
+
+
+class TimedCursor(AsyncCursor):
+    async def execute(self, query, params=None, **kw):
+        t0 = time.perf_counter()
+        try:
+            return await super().execute(query, params, **kw)
+        finally:
+            ms = (time.perf_counter() - t0) * 1000
+            if ms >= SLOW_MS:
+                q = query if isinstance(query, str) else query.decode() if isinstance(query, bytes) else query.as_string(self.connection)
+                log(f"slow sql {ms:.0f}ms {' '.join(q.split())[:300]}")
 
 VMAX = 9223372036854775807
 
@@ -277,12 +300,13 @@ class Store:
         w, a = self._filters(f, person, skip=dim)
         cap = self.cap
         if dim == "type":
-            rows = await self.q(f"""with s as (select types from ix where {w} limit {cap + 1})
-                                    select k, count(*) as n, (select count(*) from s) > {cap} as capped
-                                    from s, unnest(s.types) k group by k order by n desc, k limit 200""", a)
+            rows = await self.q(f"""with s as (select types from ix where {w} limit {cap + 1}),
+                                    c as (select k, count(*) as n from s, unnest(s.types) k group by k)
+                                    select c.k, c.n, (select count(*) from s) > {cap} as capped from c left join ix l on l.iri = c.k
+                                    order by lower(coalesce(l.label, substring(c.k from '[#/:]([^#/:]+)$'), c.k)) collate "C", c.k collate "C" limit 500""", a)
         else:
             sql = f"""with s as (select {dim} as k from ix where {w} limit {cap + 1})
-                      select k, count(*) as n, (select count(*) from s) > {cap} as capped from s group by k order by n desc, k"""
+                      select k, count(*) as n, (select count(*) from s) > {cap} as capped from s group by k"""
             rows = await self.q(sql, a)
         return [(r["k"], r["n"], r["capped"]) for r in rows]
 
@@ -313,7 +337,8 @@ class Store:
                "status": self.cfg.status_label, "owner": self.cfg.group_label}
         return {"total": total, "total_capped": capped, "cap": cap, "page": page, "size": size,
                 "items": [dict(self.item(r, tl), has_instances=r["term"] in hi) for r in rows],
-                "facets": {d: [{"value": k, "label": lab[d](k), "n": n, "capped": c} for k, n, c in facets[d]] for d in facets}}
+                "facets": {d: sorted(({"value": k, "label": lab[d](k), "n": n, "capped": c} for k, n, c in facets[d]),
+                                     key=lambda e: ((e["label"] or "").encode().lower(), (e["value"] or "").encode())) for d in facets}}
 
     async def with_instances(self, ids, person):
         ids = [i for i in ids if i is not None and i >= 0]
