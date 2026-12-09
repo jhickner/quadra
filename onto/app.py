@@ -840,8 +840,7 @@ def make(app: App):
         return [x for x in req.query_params.getlist(k) if x]
 
     async def search(req, p):
-        f = {"q": req.query_params.get("q", ""), "prefix": lst(req, "prefix"), "type": lst(req, "type"), "status": lst(req, "status"),
-             "owner": lst(req, "owner"), "graph": lst(req, "graph")}
+        f = {"q": req.query_params.get("q", ""), "type": lst(req, "type"), **{k: req.query_params.getlist(k) for k in ("prefix", "status", "owner", "graph")}}
         page = max(1, int(req.query_params.get("page", "1")))
         size = min(200, int(req.query_params.get("size", cfg.limits.get("search_page", 50))))
         return j(await app.store.search(f, p, page, size, req.query_params.get("sort", "relevance")))
