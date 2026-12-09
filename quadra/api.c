@@ -2010,6 +2010,7 @@ static qj *h_admin_reset(call *c) {
   X(x, "update closure set retired_in = " QUADRA_VMAX " where retired_in > $1", T);
   X(x, "delete from graph where added_in > $1", T);
   X(x, "update graph set retired_in = " QUADRA_VMAX " where retired_in > $1", T);
+  X0(x, "insert into graph (id, added_in) select g, min(added_in) from quad_head where g <> 0 group by g on conflict (id) do nothing");
   X(x, "delete from edit where version > $1", T);
   X(x, "delete from feed where version > $1", T);
   X(x, "delete from version where id > $1", T);

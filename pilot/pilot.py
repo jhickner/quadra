@@ -23,7 +23,7 @@ def quadra_bin():
 
 
 def cli_cmd(*args):
-    return [quadra_bin(), *args] if MODE["server"] == "c" else cli_cmd(*args)
+    return [quadra_bin(), *args] if MODE["server"] == "c" else [PY, "-m", "onto.cli", *args]
 
 
 def mcp_cmd():
