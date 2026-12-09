@@ -31,10 +31,13 @@ endif
 SRC := $(abspath vendor/sparql-c)
 SB := $(B)/sparql-c
 QS := vendor/quadra-shacl
+A2 := vendor/argon2
+A2SRC := $(addprefix $(A2)/src/,argon2.c core.c encoding.c ref.c thread.c blake2/blake2b.c)
+A2FLAGS := -std=c99 -I$(A2)/include -I$(A2)/src -DARGON2_NO_THREADS
 WARN := -std=c11 -Wall -Wextra -Wpedantic -Werror
 DEFS := -D_GNU_SOURCE -D_DARWIN_C_SOURCE -DQUADRA_SHACL $(if $(filter 1,$(EMBED)),-DQUADRA_EMBED)
 INC := -Iquadra -I$(B)/gen -I$(SRC)/lib/include -I$(SRC)/core/include -I$(SRC)/dialects/pg -I$(SRC)/mappings/quad -I$(SRC)/mappings/quad/pg \
-       -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -I$(QS)/include $(if $(filter 1,$(EMBED)),-I$(QEMBED)/embed) $(MBED_INC)
+       -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -I$(QS)/include -I$(A2)/include $(if $(filter 1,$(EMBED)),-I$(QEMBED)/embed) $(MBED_INC)
 QSRC := $(wildcard quadra/*.c)
 QOBJ := $(QSRC:quadra/%.c=$(B)/obj/quadra/%.o)
 WEB := $(wildcard web/*)
@@ -106,6 +109,16 @@ $(B)/obj/qshacl.o: $(QS)/src/*.c $(QS)/src/*.h $(QS)/include/*.h
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -std=c11 -Wall -Wextra -Werror -I$(QS)/src $(INC) -c $(QS)/src/qshacl.c -o $@
 
+define argon2_lib
+$(1): $(A2SRC) $(wildcard $(A2)/src/*.h $(A2)/src/blake2/*.h $(A2)/include/*.h)
+	@mkdir -p $$(dir $$@)/a2
+	cd $$(dir $$@)/a2 && for f in $(A2SRC); do $(2) $(A2FLAGS:-I%=-I$(CURDIR)/%) -c $(CURDIR)/$$$$f -o $$$$(basename $$$$f .c).o || exit 1; done
+	rm -f $$@ && $(3) rcs $$@ $$(dir $$@)/a2/*.o
+endef
+
+$(eval $(call argon2_lib,$(B)/obj/argon2.a,$(CC) $(OPT),ar))
+$(eval $(call argon2_lib,$(WB)/obj/argon2.a,$(WIN_CC) -O2,$(WIN_AR)))
+
 $(B)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -Iquadra -c $< -o $@
@@ -133,9 +146,9 @@ $(EMBED_LIB):
 $(EMBED_MODEL):
 	$(MAKE) -C $(QEMBED)/embed model
 
-$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
+$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/lib/libsparql_pg.a $(MBED) -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
+	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
 
 $(B)/bin/onto-engine$(EXE): engine/onto-engine.c $(B)/lib/libsparql_pg.a
 	@mkdir -p $(dir $@)
@@ -174,10 +187,12 @@ $(FB)/libFuzzer.a: $(LF_SRC)/FuzzerLoop.cpp
 $(FB)/sparql-c/lib/libsparql_pg.a: FORCE
 	@$(MAKE) -s -C $(SRC) CC="$(FUZZ_CC)" B=$(FB)/sparql-c OPT="-O1 -g $(FSAN) $(SANCOV)" $(FB)/sparql-c/lib/libsparql_pg.a
 
-$(FB)/bin/fuzz-%: quadra/fuzz/fuzz_%.c $(FUZZ_LIB) $(B)/gen/assets.c $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a $(FB)/mbedtls/libmbedtls.a
+$(eval $(call argon2_lib,$(FB)/argon2/argon2.a,$(FUZZ_CC) -O1 -g $(FSAN),ar))
+
+$(FB)/bin/fuzz-%: quadra/fuzz/fuzz_%.c $(FUZZ_LIB) $(B)/gen/assets.c $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a $(FB)/mbedtls/libmbedtls.a $(FB)/argon2/argon2.a
 	@mkdir -p $(dir $@)
 	$(FUZZ_CXX) -x c -std=c11 -O1 -g $(FSAN) $(SANCOV) $(WARN) $(filter-out -DQUADRA_EMBED,$(DEFS)) $(INC) -I$(QS)/src -o $@ $< $(FUZZ_LIB) $(QS)/src/qshacl.c $(B)/gen/assets.c \
-	  -x none $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a $(FB)/mbedtls/libmbedtls.a -L$(PG_LIB) -lpq -lm -lpthread -lc++
+	  -x none $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a $(FB)/mbedtls/libmbedtls.a $(FB)/argon2/argon2.a -L$(PG_LIB) -lpq -lm -lpthread -lc++
 
 WOBJ := $(QSRC:quadra/%.c=$(WB)/obj/quadra/%.o)
 
@@ -198,9 +213,9 @@ $(WB)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 	@mkdir -p $(dir $@)
 	$(WIN_CC) -O2 -Iquadra -c $< -o $@
 
-$(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a
+$(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a
 	@mkdir -p $(dir $@)
-	$(WIN_CC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
+	$(WIN_CC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
 
 clean:
 	rm -rf build build-san build-fuzz

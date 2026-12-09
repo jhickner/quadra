@@ -15,6 +15,7 @@
 #define poll WSAPoll
 typedef ULONG nfds_t;
 #define sock_close closesocket
+#define SOCKET_T SOCKET
 #define SOCKOPT(v) ((const char *)(v))
 #define SOCK_INPROGRESS (WSAGetLastError() == WSAEWOULDBLOCK)
 static void set_nb(int fd, int on) {
@@ -50,6 +51,7 @@ static int wake_pair(int fd[2]) {
 #include <poll.h>
 #include <sys/socket.h>
 #define sock_close close
+#define SOCKET_T int
 #define SOCKOPT(v) (v)
 #define SOCK_INPROGRESS (errno == EINPROGRESS)
 static void set_nb(int fd, int on) { fcntl(fd, F_SETFL, on ? (fcntl(fd, F_GETFL) | O_NONBLOCK) : (fcntl(fd, F_GETFL) & ~O_NONBLOCK)); }
@@ -70,12 +72,24 @@ static int wake_pair(int fd[2]) { return pipe(fd); }
 
 struct quadra_conn_io {
   int fd;
+  char peer[64];
   char *in;
   size_t in_n, in_cap;
   double last;
   int busy;
   quadra_conn_io *next;
 };
+
+static void peer_name(int fd, char *out, size_t n) {
+  struct sockaddr_storage ss;
+  socklen_t len = sizeof ss;
+  out[0] = 0;
+  if (getpeername((SOCKET_T)fd, (struct sockaddr *)&ss, &len)) return;
+  if (ss.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, out, (socklen_t)n);
+  else if (ss.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, out, (socklen_t)n);
+}
+
+const char *quadra_req_peer(const quadra_req *r) { return r->io ? r->io->peer : ""; }
 
 static volatile sig_atomic_t stop_flag;
 void quadra_server_stop(void) { stop_flag = 1; }
@@ -553,6 +567,7 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
         quadra_conn_io *io = calloc(1, sizeof *io);
         if (!io) abort();
         io->fd = fd;
+        peer_name(fd, io->peer, sizeof io->peer);
         io->last = quadra_now_ms();
         io->next = idle;
         idle = io;

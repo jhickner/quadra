@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "api.h"
+#include "auth.h"
 #include "catalog.h"
 #include "changes.h"
 #include "codelinks.h"
@@ -44,6 +45,9 @@ static const char *USAGE =
     "  mcp [--url URL] [--token T] [--model M] [--prompt-hash H] [--list]\n"
     "                                                    MCP server on stdio for a running quadra (ONTO_URL, ONTO_TOKEN); tools follow the caller's role\n"
     "  code lint|link --repo R --work DIR [...]          code link tools: lint tags and shipping ranges, link code to the ontology\n"
+    "  user add ID [--name N] [--title T] [--kind human|service|agent] [--admin] [--role R]... [--group G]... [--password-stdin]\n"
+    "  user passwd ID [--password-stdin] | token ID --name N [--role R]... [--days N] | list\n"
+    "                                                    user accounts: add one (the first admin too), reset a password, issue an API token\n"
     "  sql [--person ID] QUERY                           print the SQL a SPARQL query translates to, with that person's graph visibility\n"
     "  db start|stop [--pg-port N]                       start or stop the local Postgres cluster in var/pg\n";
 
@@ -310,6 +314,10 @@ int main(int argc, char **argv) {
       return 1;
     }
     return 0;
+  }
+  if (!strcmp(cmd, "user")) {
+    app = start(config, db, schema, 0, 0, 0, &x, &jb);
+    return finish(app, &x, quadra_user_main(&x, a.argc, a.argv));
   }
   if (!strcmp(cmd, "serve")) {
     app = start(config, db, schema, 1, 1, flag(&a, "--accept-breaking"), &x, &jb);

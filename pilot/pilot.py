@@ -4348,9 +4348,425 @@ async def run_srv(groups, db, port):
         await S.close()
 
 
+AUTH_GROUPS = ["auth", "fresh"]
+AUTH_YAML = """instance: {id: authp, name: Auth pilot}
+auth: {mode: users, session_idle_minutes: 30, session_max_hours: 24, lock_failures: 5, lock_minutes: 15}
+dev: {clock: true}
+board: leads
+owner_groups:
+  leads: {label: Leads}
+  eng: {label: Engineers}
+roles:
+  steward: {kind: human, can: [propose, approve, comment, release]}
+  contributor: {kind: human, can: [propose, comment]}
+  service: {kind: service, can: [propose, attach, checks]}
+  agent: {kind: agent, can: [propose, comment_own]}
+people:
+  - {id: peer, name: Peer, role: service, token: dev-auth-peer, groups: []}
+mcp:
+  contributor: {tools: ["*"], deny: [onto_config, onto_release, onto_approve], sparql_update: false}
+  steward: {tools: ["*"], deny: [onto_config], sparql_update: true}
+"""
+FRESH_YAML = "instance: {id: fresh, name: Fresh}\n"
+PW = "correct horse battery"
+
+
+class AuthSrv:
+    def __init__(self, db, port):
+        self.db = db
+        self.dir = os.path.join(SHOTS, "auth")
+        os.makedirs(self.dir, exist_ok=True)
+        self.cfg = os.path.join(self.dir, "auth.yaml")
+        self.fresh = os.path.join(self.dir, "fresh.yaml")
+        for p, t in ((self.cfg, AUTH_YAML), (self.fresh, FRESH_YAML)):
+            with open(p, "w") as f:
+                f.write(t)
+        self.env = dict(os.environ, ONTO_PG_URL=db)
+        for k in ("QUADRA_AUTH", "QUADRA_ADMIN_USER", "QUADRA_ADMIN_PASSWORD", "ONTO_ENGINES"):
+            self.env.pop(k, None)
+        self.port = port
+        self.procs = {}
+
+    def next_port(self):
+        self.port = free_port(self.port + 1)
+        return self.port
+
+    async def cli(self, schema, cfg, *args, env=None, stdin=None):
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", schema, "--config", cfg, *args), cwd=ROOT, env=env or self.env,
+                                       capture_output=True, text=True, input=stdin)
+
+    async def serve(self, name, schema, cfg, env=None, reset=True):
+        if reset:
+            r = await self.cli(schema, cfg, "init", "--reset", env=env)
+            check(r.returncode == 0, f"{name}: init scratch schema {r.stderr[-300:]}")
+        port = self.next_port()
+        log = os.path.join(SHOTS, f"server-{name}.log")
+        p = subprocess.Popen(cli_cmd("--schema", schema, "--config", cfg, "serve", "--port", str(port)), cwd=ROOT, env=env or self.env,
+                             stdout=open(log, "w"), stderr=subprocess.STDOUT)
+        self.procs[name] = (p, log)
+        if not await wait_http(f"http://127.0.0.1:{port}/api/auth", p):
+            raise RuntimeError(f"{name} server did not start " + open(log).read()[-600:])
+        return f"http://127.0.0.1:{port}"
+
+    def stop(self, name):
+        p, _ = self.procs.get(name, (None, None))
+        if p and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    def log(self, name):
+        return open(self.procs[name][1]).read()
+
+    def close(self):
+        for p, _ in self.procs.values():
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    def db1(self, sql, args=()):
+        import psycopg
+        with psycopg.connect(self.db, autocommit=True) as d:
+            return d.execute(sql, args).fetchone()
+
+
+def cli_json(r):
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except Exception:
+        return {"_out": r.stdout[-300:], "_err": r.stderr[-300:]}
+
+
+async def g_auth(S):
+    base = await S.serve("auth", "pilot_auth", S.cfg)
+    sch = "pilot_auth"
+    pub = httpx.AsyncClient(base_url=base, timeout=60)
+    adm = httpx.AsyncClient(base_url=base, timeout=60)
+    clients = [pub, adm]
+
+    def client():
+        c = httpx.AsyncClient(base_url=base, timeout=60)
+        clients.append(c)
+        return c
+
+    async def login(c, u, pw):
+        r = await c.post("/api/login", json={"username": u, "password": pw})
+        b = await j(r)
+        if r.status_code == 200:
+            c.headers["X-CSRF-Token"] = b["csrf"]
+        return r, b
+
+    try:
+        info = (await pub.get("/api/auth")).json()
+        check(info == {"mode": "users", "password": True, "fixture_logins": False, "setup": True}, f"auth: users mode from config, setup open {info}")
+        r = await pub.get("/api/session")
+        check(r.status_code == 401, f"auth: session needs sign-in {r.status_code}")
+        check((await pub.get("/api/login/fixtures")).status_code == 404, "auth: fixture logins off without the dev flag")
+        r = await pub.post("/api/login", json={"id": "peer"})
+        check(r.status_code == 404, f"auth: fixture login refused without the dev flag {r.status_code}")
+        r = await pub.get("/api/session", headers={"Authorization": "Bearer dev-auth-peer"})
+        check(r.status_code == 401, f"auth: config-file token refused without the dev flag {r.status_code}")
+        r = await pub.post("/api/setup", json={"username": "root", "password": "short"})
+        check(r.status_code == 400 and "at least 12" in r.text, f"auth: setup rejects a short password {r.status_code} {r.text[:200]}")
+        r = await adm.post("/api/setup", json={"username": "Root", "password": PW, "name": "Root Admin"})
+        b = await j(r)
+        ck = r.headers.get("set-cookie", "")
+        check(r.status_code == 201 and b["person"]["id"] == "root" and b["person"]["admin"] and "leads" in b["person"]["groups"],
+              f"auth: first-run setup creates the admin and signs in {r.status_code} {str(b)[:300]}")
+        check("quadra_session=" in ck and "HttpOnly" in ck and "samesite=strict" in ck.lower() and "Secure" not in ck,
+              f"auth: session cookie HttpOnly SameSite=Strict, no Secure over http: {ck[:200]}")
+        adm.headers["X-CSRF-Token"] = b.get("csrf", "")
+        r = await pub.post("/api/setup", json={"username": "evil", "password": PW})
+        check(r.status_code == 409, f"auth: second setup refused {r.status_code}")
+        check(not (await pub.get("/api/auth")).json()["setup"], "auth: setup closed once an admin exists")
+        me = (await adm.get("/api/me")).json()
+        check(me["via"] == "session" and me["person"]["admin"] and me["csrf"] == adm.headers["X-CSRF-Token"] and me.get("session_expires"),
+              f"auth: me reports session, csrf, expiry {str(me)[:300]}")
+        r = await adm.post("/api/tokens", json={"name": "pilot clock", "roles": ["admin"]})
+        clk = httpx.AsyncClient(base_url=base, timeout=60, headers={"Authorization": "Bearer " + (await j(r)).get("token", "")})
+        clients.append(clk)
+        check(r.status_code == 201 and (await clk.get("/api/me")).json()["person"]["admin"], f"auth: admin token carries the admin role {r.status_code}")
+        nocsrf = httpx.AsyncClient(base_url=base, timeout=60, cookies=adm.cookies)
+        clients.append(nocsrf)
+        r = await nocsrf.post("/api/users", json={"id": "x1", "roles": []})
+        check(r.status_code == 403 and "CSRF" in r.text, f"auth: cookie POST without CSRF header refused {r.status_code} {r.text[:120]}")
+        r = await nocsrf.post("/api/users", json={"id": "x1", "roles": []}, headers={"X-CSRF-Token": "0" * 64})
+        check(r.status_code == 403, f"auth: cookie POST with a wrong CSRF token refused {r.status_code}")
+        check((await nocsrf.get("/api/me")).status_code == 200, "auth: cookie GET needs no CSRF header")
+        roles = (await adm.get("/api/roles")).json()
+        check([x["id"] for x in roles["roles"]] == ["steward", "contributor", "service", "agent", "admin"] and [g["id"] for g in roles["groups"]] == ["leads", "eng"],
+              f"auth: role list from config plus admin {str(roles)[:300]}")
+        for body, want, what in (({"id": "Bad Id", "roles": []}, 400, "bad id"), ({"id": "u1", "roles": ["nope"]}, 400, "unknown role"),
+                                 ({"id": "u1", "kind": "service", "roles": ["admin"]}, 400, "admin on a service account"),
+                                 ({"id": "u1", "roles": ["service"]}, 400, "service role on a human"), ({"id": "u1", "groups": ["nope"]}, 400, "unknown group"),
+                                 ({"id": "peer", "roles": []}, 409, "configured identity id"), ({"id": "u1", "roles": ["admin"]}, 400, "admin without password"),
+                                 ({"id": "u1", "kind": "service", "roles": ["service"], "password": PW}, 400, "password on a service account"),
+                                 ({"id": "root", "password": PW}, 409, "existing id")):
+            r = await adm.post("/api/users", json=body)
+            check(r.status_code == want, f"auth: create rejects {what}: {r.status_code} {r.text[:160]}")
+        r = await adm.post("/api/users", json={"id": "eng", "name": "Eng One", "roles": ["contributor"], "groups": ["eng"], "password": PW})
+        check(r.status_code == 201 and (await j(r))["roles"] == ["contributor"] and (await j(r))["has_password"], f"auth: admin creates a user {r.status_code} {r.text[:200]}")
+        r = await adm.post("/api/users", json={"id": "multi", "roles": ["contributor", "steward"], "groups": ["leads"], "password": PW})
+        check(r.status_code == 201, f"auth: user with two roles {r.status_code} {r.text[:200]}")
+        r = await adm.post("/api/users", json={"id": "bot", "kind": "service", "roles": ["service"]})
+        check(r.status_code == 201 and not (await j(r))["has_password"], f"auth: service account without password {r.status_code} {r.text[:200]}")
+        row = S.db1(f"select password from {sch}.auth_user where id = 'eng'")
+        check(row and row[0].startswith("$argon2id$v=19$m=19456,t=2,p=1$") and PW not in row[0], f"auth: password stored as argon2id {str(row)[:80]}")
+        lst = (await adm.get("/api/users?q=e&state=active")).json()
+        check(lst["total"] == 1 and [u["id"] for u in lst["items"]] == ["eng"], f"auth: user search filters {str(lst)[:200]}")
+        check((await adm.get("/api/users?kind=service")).json()["total"] == 1, "auth: user list filters by kind")
+        e1 = client()
+        r, b = await login(e1, "eng", PW)
+        check(r.status_code == 200 and b["person"]["roles"] == ["contributor"] and b["person"]["can"] == ["propose", "comment"],
+              f"auth: user signs in with username and password {r.status_code} {str(b)[:200]}")
+        srow = S.db1(f"select hash from {sch}.auth_session where user_id = 'eng'")
+        tokv = e1.cookies.get("quadra_session")
+        check(srow and tokv and srow[0] != tokv and srow[0] == hashlib.sha256(tokv.encode()).hexdigest(), "auth: session token stored hashed")
+        check((await e1.get("/api/users")).status_code == 403, "auth: user list needs the admin role")
+        check((await e1.get("/api/users/root")).status_code == 403 and (await e1.get("/api/users/eng")).status_code == 200, "auth: users read only themselves")
+        m = (await (client()).post("/api/login", json={"username": "multi", "password": PW})).json()
+        check(set(m["person"]["can"]) == {"propose", "comment", "approve", "release"} and m["person"]["role"] == "contributor", f"auth: roles merge {str(m)[:200]}")
+        mc = client()
+        await login(mc, "multi", PW)
+        ms = (await mc.get("/api/session")).json()
+        check(ms["mcp"].get("tools") == ["*"] and ms["mcp"].get("sparql_update") is True and ms["mcp"].get("deny") == ["onto_config"],
+              f"auth: MCP tools merge across roles {ms['mcp']}")
+        bad = client()
+        for i in range(5):
+            r, _ = await login(bad, "eng", "wrong password!!")
+        check(r.status_code == 401 and "wrong username or password" in r.text, f"auth: wrong password {r.status_code}")
+        r, _ = await login(bad, "eng", PW)
+        check(r.status_code == 429, f"auth: account locks after 5 failures, right password too {r.status_code}")
+        r, _ = await login(bad, "nobody", "whatever password")
+        check(r.status_code == 401, f"auth: unknown user same answer as wrong password {r.status_code}")
+        au = (await adm.get("/api/audit?action=auth.login&result=rejected")).json()
+        check(au["total"] >= 6 and any(i["target"] == "eng" and "too many" in i["error"] for i in au["items"]), f"auth: failed logins audited {au['total']}")
+        await clk.post("/api/admin/clock", json={"advance_ms": 16 * 60000})
+        r, _ = await login(bad, "eng", PW)
+        check(r.status_code == 200, f"auth: lock lifts after the lock window {r.status_code}")
+        e2 = client()
+        await login(e2, "eng", PW)
+        r = await e1.post("/api/me/password", json={"current": "nope", "password": "new password 123"})
+        check(r.status_code == 403, f"auth: password change checks the current one {r.status_code}")
+        r = await e1.post("/api/me/password", json={"current": PW, "password": "new password 123"})
+        check(r.status_code == 200, f"auth: password change {r.status_code} {r.text[:200]}")
+        check((await e1.get("/api/me")).status_code == 200 and (await e2.get("/api/me")).status_code == 401 and (await bad.get("/api/me")).status_code == 401,
+              "auth: password change keeps this session, signs out the others")
+        r, _ = await login(client(), "eng", "new password 123")
+        check(r.status_code == 200, "auth: new password works")
+        r = await e1.post("/api/tokens", json={"name": "my agent"})
+        t = await j(r)
+        check(r.status_code == 201 and t["token"].startswith("qt_") and t["roles"] == ["contributor"] and t["user"] == "eng", f"auth: user issues a token {str(t)[:200]}")
+        tr = S.db1(f"select hash from {sch}.auth_token where id = %s", (t.get("id"),))
+        check(tr and tr[0] == hashlib.sha256(t["token"].encode()).hexdigest(), "auth: API token stored hashed")
+        bt = httpx.AsyncClient(base_url=base, timeout=60, headers={"Authorization": "Bearer " + t["token"]})
+        clients.append(bt)
+        bm = (await bt.get("/api/me")).json()
+        check(bm.get("via") == "token" and bm["person"]["id"] == "eng" and bm.get("csrf") is None, f"auth: bearer token signs in {str(bm)[:200]}")
+        r = await bt.post("/api/tokens", json={"name": "n2"})
+        check(r.status_code == 201, f"auth: bearer requests need no CSRF header {r.status_code}")
+        r = await e1.post("/api/tokens", json={"name": "esc", "roles": ["steward"]})
+        check(r.status_code == 403, f"auth: token cannot carry roles the user lacks {r.status_code}")
+        r = await e1.post("/api/tokens", json={"name": "x", "user": "bot"})
+        check(r.status_code == 403, f"auth: tokens for others need admin {r.status_code}")
+        r = await adm.post("/api/tokens", json={"name": "ci", "user": "bot", "expires_days": 1})
+        bot = await j(r)
+        check(r.status_code == 201 and bot["roles"] == ["service"] and bot["expires"], f"auth: admin issues a service-account token {str(bot)[:200]}")
+        bc = httpx.AsyncClient(base_url=base, timeout=60, headers={"Authorization": "Bearer " + bot.get("token", "")})
+        clients.append(bc)
+        bs = (await bc.get("/api/session")).json()
+        check(bs.get("person", {}).get("kind") == "service", f"auth: service token acts as the service account {str(bs)[:200]}")
+        alive = 0
+        for _ in range(73):
+            await clk.post("/api/admin/clock", json={"advance_ms": 20 * 60000})
+            alive += (await e1.get("/api/me")).status_code == 200
+        check(alive == 71, f"auth: active session lives to the absolute expiry ({alive} of 73 steps)")
+        check((await bc.get("/api/me")).status_code == 401, "auth: expired token refused")
+        r = await bt.delete(f"/api/tokens/{t['id']}")
+        check(r.status_code == 200 and (await j(r))["revoked"], f"auth: token revoke {r.status_code}")
+        check((await bt.get("/api/me")).status_code == 401, "auth: revoked token refused")
+        check((await e1.get("/api/me")).status_code == 401, "auth: session ends after the absolute expiry")
+        await login(adm, "root", PW)
+        tl = (await adm.get("/api/tokens?user=eng")).json()
+        check(tl["total"] == 2, f"auth: admin lists a user's tokens {tl.get('total')}")
+        e1 = client()
+        await login(e1, "eng", "new password 123")
+        await clk.post("/api/admin/clock", json={"advance_ms": 31 * 60000})
+        check((await e1.get("/api/me")).status_code == 401, "auth: session ends after the idle timeout")
+        await login(adm, "root", PW)
+        e1 = client()
+        await login(e1, "eng", "new password 123")
+        r = await adm.patch("/api/users/eng", json={"roles": ["contributor", "steward"], "groups": ["eng", "leads"], "title": "Lead"})
+        u = await j(r)
+        check(r.status_code == 200 and u["roles"] == ["contributor", "steward"] and u["title"] == "Lead", f"auth: admin edits roles {str(u)[:200]}")
+        check("approve" in (await e1.get("/api/me")).json()["person"]["can"], "auth: role change applies to live sessions")
+        aud = (await adm.get("/api/audit?action=user.update")).json()
+        check(aud["total"] == 1 and "roles: contributor -> contributor,steward" in aud["items"][0].get("detail", "") and aud["items"][0]["target"] == "eng",
+              f"auth: role change audited with detail {str(aud)[:300]}")
+        r = await adm.post("/api/users/eng/password", json={"password": "admin reset pw 1"})
+        check(r.status_code == 200 and (await e1.get("/api/me")).status_code == 401, "auth: admin password reset signs the user out")
+        e1 = client()
+        r, _ = await login(e1, "eng", "admin reset pw 1")
+        r = await adm.patch("/api/users/eng", json={"disabled": True})
+        check(r.status_code == 200 and (await e1.get("/api/me")).status_code == 401, "auth: disabling a user ends their sessions")
+        r, _ = await login(client(), "eng", "admin reset pw 1")
+        check(r.status_code == 401, "auth: disabled user cannot sign in")
+        r = await adm.patch("/api/users/root", json={"roles": []})
+        check(r.status_code == 409, f"auth: last admin keeps the admin role {r.status_code}")
+        r = await adm.patch("/api/users/root", json={"disabled": True})
+        check(r.status_code == 409, f"auth: last admin cannot be disabled {r.status_code}")
+        r = await adm.patch("/api/users/eng", json={"disabled": "yes"})
+        check(r.status_code == 400, f"auth: disabled must be boolean {r.status_code}")
+        ca = await S.cli(sch, S.cfg, "user", "add", "ops", "--role", "steward", "--group", "leads", "--password-stdin", stdin=PW + "\n")
+        check(ca.returncode == 0 and cli_json(ca).get("roles") == ["steward"], f"auth: CLI adds a user {ca.stderr[-200:]} {ca.stdout[-200:]}")
+        r, _ = await login(client(), "ops", PW)
+        check(r.status_code == 200, f"auth: CLI-created user signs in {r.status_code}")
+        ct = await S.cli(sch, S.cfg, "user", "token", "bot", "--name", "cli token")
+        tk = cli_json(ct).get("token", "")
+        check(ct.returncode == 0 and tk.startswith("qt_") and (await pub.get("/api/me", headers={"Authorization": "Bearer " + tk})).status_code == 200,
+              f"auth: CLI issues a working token {ct.stderr[-200:]}")
+        cn = await S.cli(sch, S.cfg, "user", "add", "nopw", "--password-stdin", stdin="")
+        check(cn.returncode != 0 and "password" in cn.stderr, f"auth: CLI refuses a human user without password {cn.stderr[-200:]}")
+        r = await adm.post("/api/logout")
+        check(r.status_code == 200 and (await adm.get("/api/me")).status_code == 401, "auth: logout revokes the session")
+        r = await pub.post("/api/login", json={"username": "ops", "password": PW}, headers={"X-Forwarded-Proto": "https"})
+        check("Secure" in r.headers.get("set-cookie", ""), "auth: Secure cookie behind https")
+        import psycopg
+        try:
+            with psycopg.connect(S.db, autocommit=True) as d:
+                d.execute(f"set role {sch}_reader")
+                d.execute(f"select * from {sch}.auth_user limit 1")
+            ok = False
+        except psycopg.errors.InsufficientPrivilege:
+            ok = True
+        check(ok, "auth: query reader role cannot read auth tables")
+    finally:
+        for c in clients:
+            await c.aclose()
+        S.stop("auth")
+
+
+async def g_fresh(S, browser):
+    envu = dict(S.env, QUADRA_AUTH="users")
+    nb = await S.serve("fresh-none", "pilot_fresh_none", S.fresh)
+    bad = await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_fresh_none", "--config", S.fresh, "serve", "--port", str(S.next_port())), cwd=ROOT,
+                                  env=dict(S.env, QUADRA_AUTH="bogus"), capture_output=True, text=True, timeout=60)
+    check(bad.returncode != 0 and "use none or users" in bad.stderr, f"fresh: bad auth mode stops the server {bad.returncode} {bad.stderr[-200:]}")
+    async with httpx.AsyncClient(base_url=nb, timeout=60) as c:
+        info = (await c.get("/api/auth")).json()
+        check(info["mode"] == "none" and not info["password"] and not info["setup"], f"fresh: no config means auth mode none {info}")
+        check("WARNING auth mode none" in S.log("fresh-none"), "fresh: none mode logs a startup warning")
+        s = (await c.get("/api/session")).json()
+        check(s["person"]["admin"] and s["auth"] == "none" and "propose" in s["person"]["can"], f"fresh: none mode acts as admin {str(s)[:200]}")
+        r = await c.get("/api/me", headers={"Authorization": "Bearer qt_garbage"})
+        check(r.status_code == 200 and (await j(r))["via"] == "none", "fresh: tokens ignored in none mode")
+        r = await c.post("/api/users", json={"id": "later", "roles": ["admin"], "password": PW})
+        check(r.status_code == 201, f"fresh: none mode can prepare accounts {r.status_code} {r.text[:200]}")
+        r = await c.post("/api/login", json={"username": "later", "password": PW})
+        check(r.status_code == 400, f"fresh: login is off in none mode {r.status_code}")
+    ctx = await browser.new_context(viewport={"width": 1280, "height": 800})
+    try:
+        pn = await ctx.new_page()
+        await pn.goto(nb + "/audit")
+        await wait_ready(pn, "audit", -1)
+        check(await pn.locator(".login").count() == 0 and await pn.locator("#view").count() == 1, "fresh: none mode opens the app with no sign-in")
+        await pn.screenshot(path=os.path.join(SHOTS, "fresh-none.png"))
+    finally:
+        await ctx.close()
+    S.stop("fresh-none")
+    ub = await S.serve("fresh-users", "pilot_fresh_users", S.fresh, env=envu)
+    async with httpx.AsyncClient(base_url=ub, timeout=60) as c:
+        info = (await c.get("/api/auth")).json()
+        check(info == {"mode": "users", "password": True, "fixture_logins": False, "setup": True}, f"fresh: users mode with no accounts opens setup {info}")
+    ctx = await browser.new_context(viewport={"width": 1280, "height": 800})
+    try:
+        pu = await ctx.new_page()
+        ctx2 = await browser.new_context(viewport={"width": 390, "height": 800})
+        pe = await ctx2.new_page()
+        await pu.goto(ub + "/audit")
+        await wait_ready(pu, "login", -1)
+        check(await pu.locator("[data-login=setup]").count() == 1 and await pu.locator(".login .who").count() == 0, "fresh: users mode first run shows admin setup")
+        await pu.screenshot(path=os.path.join(SHOTS, "fresh-setup.png"))
+        await pu.fill("#lu", "first")
+        await pu.fill("#ln", "First Admin")
+        await pu.fill("#lp", PW)
+        await pu.fill("#lp2", PW + "x")
+        await pu.click(".login-form button[type=submit]")
+        check("do not match" in await pu.inner_text("[data-autherr]"), "fresh: setup checks the repeated password")
+        await pu.fill("#lp2", PW)
+        await pu.click(".login-form button[type=submit]")
+        await wait_ready(pu, "audit", -1)
+        check(await pu.locator("#view").count() == 1, "fresh: setup signs the admin in")
+        await pu.reload()
+        await wait_ready(pu, "audit", -1)
+        check(await pu.locator(".login").count() == 0, "fresh: session survives reload")
+        r = await pu.evaluate("fetch('/api/users', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': ''}, body: JSON.stringify({id: 'zz', roles: []})}).then(r => r.status)")
+        check(r == 403, f"fresh: browser POST without CSRF refused {r}")
+        await pu.evaluate("fetch('/api/logout', {method: 'POST'})")
+        await pu.reload()
+        await wait_ready(pu, "login", -1)
+        check(await pu.locator("[data-login=password] #lu").count() == 1 and await pu.locator("[data-login=password] #lp").count() == 1, "fresh: sign-in page has a password form")
+        await pu.fill("#lu", "first")
+        await pu.fill("#lp", "wrong password!!")
+        s0 = await seq(pu)
+        await pu.click(".login-form button[type=submit]")
+        await wait_ready(pu, "login", s0)
+        check("wrong username or password" in await pu.inner_text("[data-autherr]"), "fresh: bad sign-in shows the server error")
+        await pu.fill("#lp", PW)
+        await pu.click(".login-form button[type=submit]")
+        await wait_ready(pu, "audit", -1)
+        check(await pu.locator("#view").count() == 1, "fresh: password sign-in opens the app")
+        await pu.screenshot(path=os.path.join(SHOTS, "fresh-signed-in.png"))
+        await pe.route("**/api/auth", lambda r: r.abort("connectionrefused"))
+        await pe.goto(ub + "/audit")
+        await wait_ready(pe, "login", -1)
+        check("Server unreachable" in await pe.inner_text("[data-autherr]") and await pe.locator("[data-retry]").count() == 1,
+              "fresh: sign-in page shows a failed auth request with Retry")
+        await pe.unroute("**/api/auth")
+        s0 = await seq(pe)
+        await pe.click("[data-retry]")
+        await wait_ready(pe, "login", s0)
+        check(await pe.locator("[data-login=password] #lu").count() == 1, "fresh: Retry loads the sign-in form at phone width")
+        await pe.screenshot(path=os.path.join(SHOTS, "fresh-login-narrow.png"))
+        await ctx2.close()
+    finally:
+        await ctx.close()
+
+
+async def run_auth(groups, db, port):
+    S = AuthSrv(db, port)
+    try:
+        jobs = []
+        if "auth" in groups:
+            jobs.append(("auth", g_auth(S)))
+        browser = pw = None
+        if "fresh" in groups:
+            from playwright.async_api import async_playwright
+            pw = await async_playwright().start()
+            browser = await pw.chromium.launch(headless=True)
+            jobs.append(("fresh", g_fresh(S, browser)))
+        for g, job in jobs:
+            t = time.monotonic()
+            try:
+                await job
+            except Exception as r:
+                import traceback
+                check(False, f"group {g} raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+        if browser:
+            await browser.close()
+            await pw.stop()
+    finally:
+        S.close()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -4359,6 +4775,7 @@ async def main():
     ap.add_argument("--san", action="store_true", help="run the ASan+UBSan build of quadra; any sanitizer report fails the run")
     a = ap.parse_args()
     MODE["server"], MODE["san"] = a.server, a.san
+    os.environ["QUADRA_AUTH"] = "users"
     groups = [g for g in a.groups.split(",") if g]
     embed_task = None
     if "embed" in groups:
@@ -4528,6 +4945,12 @@ async def main():
             await run_query(qgroups, a.db, a.port + 400)
         except Exception as e:
             check(False, f"query raised {type(e).__name__}: {str(e)[:400]}")
+    agroups = [g for g in groups if g in AUTH_GROUPS]
+    if agroups:
+        try:
+            await run_auth(agroups, a.db, a.port + 600)
+        except Exception as e:
+            check(False, f"auth raised {type(e).__name__}: {str(e)[:400]}")
     sgroups = [g for g in groups if g in SRV_GROUPS]
     if sgroups:
         try:

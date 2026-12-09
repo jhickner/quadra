@@ -25,6 +25,7 @@ from starlette.staticfiles import StaticFiles
 from . import links as linksmod
 from . import federate
 from .catalog import Catalog
+from . import auth as authmod
 from .ontology import OntologyError, Ontologies
 from . import store as storemod
 from . import terms
@@ -114,6 +115,8 @@ class App:
         self.links = linksmod.Links(self.cfg, self.store, self.changes.adir)
         self.ontologies = Ontologies(self)
         self.catalog = Catalog(self.cfg, self)
+        self.auth = authmod.Auth(self)
+        await self.auth.start()
         await self.ontologies.start(self.force_pin, self.pin_sync)
         self.graphs_v = await self.store.head()
         if self.catalog.on and self.register:
@@ -129,7 +132,8 @@ class App:
                 await self.store.x(f"""do $$ begin if not exists (select 1 from pg_roles where rolname = '{role}') then create role {role} nologin; end if; end $$;
                     grant usage on schema {self.schema}, {self.lib}, public to {role};
                     grant select on all tables in schema {self.schema} to {role};
-                    alter default privileges in schema {self.schema} grant select on tables to {role}""")
+                    alter default privileges in schema {self.schema} grant select on tables to {role};
+                    revoke all on {', '.join(authmod.TABLES)} from {role}""")
                 try:
                     await self.store.x(f"grant {role} to current_user")
                 except Exception:
@@ -386,15 +390,14 @@ def err(msg, status=400, **extra):
 def make(app: App):
     cfg = app.cfg
 
-    def who(req: Request):
-        tok = None
-        h = req.headers.get("authorization", "")
-        if h.lower().startswith("bearer "):
-            tok = h[7:].strip()
-        tok = tok or req.cookies.get("onto_token")
-        p = cfg.tokens.get(tok) if tok else None
+    async def who(req: Request):
+        p, ck = await app.auth.identify(req)
         if not p:
             return None
+        if ck and not app.auth.csrf_ok(req, ck) and req.url.path not in ("/api/login", "/api/logout"):
+            req.state.auth_err = ("CSRF token missing or wrong", 403)
+            return None
+        req.state.csrf = authmod.csrf_for(ck) if ck else None
         try:
             VIS.set(request_vis(req.headers, req.query_params if req.url.path == "/sparql" else None))
         except Rejected as e:
@@ -405,11 +408,14 @@ def make(app: App):
             p["_prompt_hash"] = req.headers.get("x-onto-prompt-hash")
         return p
 
-    async def audit(p, action, target="", result="ok", error="", rule=None):
-        await app.store.x("""insert into audit (at, person, kind, model, prompt_hash, action, target, base_version, result, error, rule)
-                             values (%s, %s, %s, %s, %s, %s, %s, (select max(id) from version), %s, %s, %s)""",
+    def unauth(req):
+        return err(*getattr(req.state, "auth_err", ("sign in required", 401)))
+
+    async def audit(p, action, target="", result="ok", error="", rule=None, detail=""):
+        await app.store.x("""insert into audit (at, person, kind, model, prompt_hash, action, target, base_version, result, error, rule, detail)
+                             values (%s, %s, %s, %s, %s, %s, %s, (select max(id) from version), %s, %s, %s, %s)""",
                           (app.clock.now(), p["id"] if p else "", cfg.kind_of(p) if p else "", (p or {}).get("_model"), (p or {}).get("_prompt_hash"),
-                           action, str(target), result, error[:500], rule))
+                           action, str(target), result, error[:500], rule, detail[:2000]))
 
     def authed(fn, action=None):
         def names(req):
@@ -417,19 +423,21 @@ def make(app: App):
             t = req.path_params.get("id", "")
             if a == "changeset":
                 a = "changeset." + req.path_params.get("act", "")
-            if t and str(t).isdigit():
+            if a and a.startswith("token."):
+                t = f"token:{t}" if t else ""
+            elif t and str(t).isdigit() and not a.startswith("user."):
                 t = f"CS-{t}"
-            return a, t
+            return a, getattr(req.state, "audit_target", t)
 
         async def h(req: Request):
-            p = who(req)
+            p = await who(req)
             if not p:
-                return err("sign in required", 401)
+                return unauth(req)
             try:
                 out = await fn(req, p)
                 if action:
                     a, t = names(req)
-                    await audit(p, a, t, "ok", rule=getattr(req.state, "audit_rule", None))
+                    await audit(p, a, t, "ok", rule=getattr(req.state, "audit_rule", None), detail=getattr(req.state, "audit_detail", ""))
                 return out
             except Rejected as e:
                 if action:
@@ -445,19 +453,20 @@ def make(app: App):
 
     async def body(req):
         try:
-            return await req.json()
+            b = await req.json()
         except Exception:
             return {}
+        return b if isinstance(b, dict) else {}
 
     def person_view(p):
-        return {"id": p["id"], "name": p.get("name", p["id"]), "title": p.get("title", ""), "role": p.get("role"), "kind": cfg.kind_of(p),
-                "groups": p.get("groups", []), "group_labels": [cfg.group_label(g) for g in p.get("groups", [])],
+        return {"id": p["id"], "name": p.get("name", p["id"]), "title": p.get("title", ""), "role": p.get("role"), "roles": authmod.roles_of(p),
+                "admin": bool(p.get("admin")), "kind": cfg.kind_of(p), "groups": p.get("groups", []), "group_labels": [cfg.group_label(g) for g in p.get("groups", [])],
                 "board": cfg.board in p.get("groups", []), "can": cfg.role_of(p).get("can", []) + (["approve"] if cfg.board in p.get("groups", []) else [])}
 
     async def session(req, p):
         head = await app.store.head()
         return j({"person": person_view(p), "instance": cfg.public(), "head": head, "now": app.clock.now().isoformat(), "mcp": cfg.mcp_for(p),
-                  "counts": await counts(p)})
+                  "counts": await counts(p), "auth": app.auth.mode, "csrf": req.state.csrf})
 
     def needs_me_sql(p):
         if cfg.kind_of(p) == "agent":
@@ -486,23 +495,214 @@ def make(app: App):
         return j([{"id": p["id"], "name": p.get("name", p["id"]), "title": p.get("title", ""), "kind": cfg.kind_of(p), "token": p["token"]}
                   for p in cfg.people.values() if p.get("token") and cfg.kind_of(p) == "human"])
 
-    async def login(req):
-        if not cfg.dev.get("fixture_logins"):
-            return err("not found", 404)
+    def admin_only(p):
+        if not cfg.can(p, "users"):
+            raise Rejected("this needs the admin role", 403)
+
+    def session_cookie(req, r, tok):
+        r.set_cookie(authmod.SESSION_COOKIE, tok, max_age=int(app.auth.max.total_seconds()), path="/", httponly=True, samesite="strict",
+                     secure=app.auth.secure(req))
+        r.delete_cookie(authmod.FIXTURE_COOKIE, path="/")
+
+    async def auth_info(req):
+        return j({"mode": app.auth.mode, "password": app.auth.mode == "users", "fixture_logins": app.auth.fixtures and app.auth.mode == "users",
+                  "setup": await app.auth.setup_open()})
+
+    async def setup(req):
         b = await body(req)
-        p = cfg.people.get(b.get("id"))
-        if not p:
-            return err("unknown person", 404)
-        if cfg.kind_of(p) != "human":
-            return err(f"{cfg.kind_of(p)} identities use their token over REST or MCP", 403)
-        r = j({"ok": True, "token": p["token"]})
-        r.set_cookie("onto_token", p["token"], httponly=True, samesite="lax")
+        try:
+            p, tok = await app.auth.setup(b, app.auth.ip(req))
+        except Rejected as e:
+            await audit(None, "auth.setup", str(b.get("username") or "")[:200], "rejected", str(e))
+            return err(str(e), e.status)
+        await audit(p, "auth.setup", p["id"])
+        r = j({"ok": True, "person": person_view(p), "csrf": authmod.csrf_for(tok)}, 201)
+        session_cookie(req, r, tok)
+        return r
+
+    async def login(req):
+        b = await body(req)
+        if app.auth.mode == "none":
+            return err("sign-in is off: auth mode is none", 400)
+        if "username" not in b and b.get("id") is not None:
+            if not app.auth.fixtures:
+                return err("not found", 404)
+            p = cfg.people.get(b.get("id"))
+            if not p:
+                return err("unknown person", 404)
+            if cfg.kind_of(p) != "human":
+                return err(f"{cfg.kind_of(p)} identities use their token over REST or MCP", 403)
+            r = j({"ok": True, "token": p["token"], "csrf": authmod.csrf_for(p["token"])})
+            r.set_cookie(authmod.FIXTURE_COOKIE, p["token"], path="/", httponly=True, samesite="strict", secure=app.auth.secure(req))
+            r.delete_cookie(authmod.SESSION_COOKIE, path="/")
+            return r
+        username = b.get("username")
+        pw = b.get("password")
+        if not isinstance(username, str) or not username.strip() or not isinstance(pw, str) or not pw:
+            return err("username and password required", 400)
+        username = username.strip().lower()[:200]
+        res, why = await app.auth.login(username, pw, app.auth.ip(req))
+        if not res:
+            if why == "locked":
+                await audit(None, "auth.login", username, "rejected", "too many failed sign-ins")
+                return err("too many failed sign-ins; try again later", 429)
+            await audit(None, "auth.login", username, "rejected", "wrong username or password")
+            return err("wrong username or password", 401)
+        p, tok = res
+        await audit(p, "auth.login", username)
+        r = j({"ok": True, "person": person_view(p), "csrf": authmod.csrf_for(tok)})
+        session_cookie(req, r, tok)
         return r
 
     async def logout(req):
+        p, ck = await app.auth.identify(req)
+        if p and p.get("_session"):
+            await app.auth.logout(p)
+            await audit(p, "auth.logout", p["id"])
         r = j({"ok": True})
-        r.delete_cookie("onto_token")
+        r.delete_cookie(authmod.SESSION_COOKIE, path="/")
+        r.delete_cookie(authmod.FIXTURE_COOKIE, path="/")
         return r
+
+    async def me(req, p):
+        out = {"person": person_view(p), "auth": app.auth.mode, "via": p.get("_via"), "csrf": req.state.csrf}
+        if p.get("_session_expires"):
+            out["session_expires"] = authmod.iso(p["_session_expires"])
+        return j(out)
+
+    async def me_password(req, p):
+        if not p.get("_user"):
+            raise Rejected("this identity has no user account", 400)
+        b = await body(req)
+        cur, new = b.get("current"), b.get("password")
+        if not isinstance(cur, str) or not isinstance(new, str):
+            raise Rejected("current and password required", 400)
+        u = await app.auth.get(p["id"])
+        if await app.auth.locked_user(p["id"]):
+            raise Rejected("too many failed sign-ins; try again later", 429)
+        if not authmod.verify_password(u["password"], cur if len(cur) <= authmod.MAX_PASSWORD else ""):
+            await app.store.x("insert into auth_attempt (at, username, ip, ok) values (%s, %s, %s, false)", (app.clock.now(), p["id"], app.auth.ip(req)))
+            raise Rejected("current password is wrong", 403)
+        await app.auth.set_password(p["id"], new, keep_session=p.get("_session"))
+        return j({"ok": True})
+
+    async def roles_ep(req, p):
+        rs = [{"id": k, "kind": (v or {}).get("kind", "human"), "can": list((v or {}).get("can") or [])} for k, v in cfg.roles.items()]
+        rs.append({"id": authmod.ADMIN, "kind": "human", "can": list(authmod.ADMIN_CAN)})
+        return j({"roles": rs, "groups": [{"id": k, "label": cfg.group_label(k)} for k in cfg.groups]})
+
+    async def users_list(req, p):
+        admin_only(p)
+        w, a = ["true"], []
+        q = (req.query_params.get("q") or "").strip().lower()
+        if q:
+            w.append("(id like %s or lower(name) like %s)")
+            a += [f"%{q}%", f"%{q}%"]
+        k = req.query_params.get("kind")
+        if k:
+            w.append("kind = %s")
+            a.append(k)
+        st = req.query_params.get("state")
+        if st == "active":
+            w.append("not disabled")
+        elif st == "disabled":
+            w.append("disabled")
+        rl = req.query_params.get("role")
+        if rl:
+            w.append("%s = any(roles)")
+            a.append(rl)
+        try:
+            page = max(1, int(req.query_params.get("page") or 1))
+        except ValueError:
+            raise Rejected("page must be a number", 400)
+        wh = " and ".join(w)
+        total = (await app.store.q1(f"select count(*) as n from auth_user where {wh}", a))["n"]
+        rows = await app.store.q(f"select * from auth_user where {wh} order by id limit 50 offset %s", a + [(page - 1) * 50])
+        return j({"total": total, "page": page, "items": [authmod.user_view(u) for u in rows]})
+
+    async def users_create(req, p):
+        admin_only(p)
+        b = await body(req)
+        u = await app.auth.create(b, p["id"])
+        req.state.audit_target = u["id"]
+        req.state.audit_detail = f"kind: {u['kind']}; roles: {','.join(u['roles'])}; groups: {','.join(u['groups'])}"
+        return j(authmod.user_view(u), 201)
+
+    async def users_get(req, p):
+        uid = req.path_params["id"]
+        if uid != p["id"]:
+            admin_only(p)
+        u = await app.auth.get(uid)
+        return j(authmod.user_view(u, await app.auth.locked_user(uid)))
+
+    async def users_update(req, p):
+        admin_only(p)
+        uid = req.path_params["id"]
+        u, detail = await app.auth.update(uid, await body(req), p)
+        req.state.audit_detail = detail
+        return j(authmod.user_view(u, await app.auth.locked_user(uid)))
+
+    async def users_password(req, p):
+        admin_only(p)
+        b = await body(req)
+        await app.auth.set_password(req.path_params["id"], b.get("password"))
+        return j({"ok": True})
+
+    async def tokens_list(req, p):
+        uid = req.query_params.get("user") or p["id"]
+        if uid != p["id"]:
+            admin_only(p)
+        w, a = ["user_id = %s"], [uid]
+        st = req.query_params.get("state")
+        if st == "active":
+            w.append("revoked is null and (expires is null or expires > %s)")
+            a.append(app.clock.now())
+        try:
+            page = max(1, int(req.query_params.get("page") or 1))
+        except ValueError:
+            raise Rejected("page must be a number", 400)
+        wh = " and ".join(w)
+        total = (await app.store.q1(f"select count(*) as n from auth_token where {wh}", a))["n"]
+        rows = await app.store.q(f"select * from auth_token where {wh} order by id desc limit 50 offset %s", a + [(page - 1) * 50])
+        return j({"total": total, "page": page, "items": [authmod.token_view(t) for t in rows]})
+
+    async def tokens_issue(req, p):
+        b = await body(req)
+        owner = b.get("user") or p["id"]
+        if not isinstance(owner, str):
+            raise Rejected("user must be a user id", 400)
+        if owner != p["id"]:
+            admin_only(p)
+        u = await app.auth.get(owner)
+        if u["disabled"]:
+            raise Rejected(f"user {owner} is disabled", 409)
+        limit = list(u["roles"]) if owner != p["id"] else [r for r in authmod.roles_of(p) if r in u["roles"]]
+        want = b.get("roles")
+        if want is None:
+            want = [r for r in limit if r != authmod.ADMIN]
+        if not isinstance(want, list) or not all(isinstance(r, str) for r in want):
+            raise Rejected("roles must be a list of role names", 400)
+        for r in want:
+            if r not in limit:
+                raise Rejected(f"role {r} is not held by {owner}" if r not in u["roles"] else f"role {r} is outside this sign-in's roles", 403)
+        t, tok = await app.auth.issue_token(owner, b.get("name"), list(dict.fromkeys(want)), b.get("expires_days"), p["id"])
+        req.state.audit_target = f"token:{t['id']}"
+        req.state.audit_detail = f"user: {owner}; roles: {','.join(t['roles'])}"
+        return j(dict(authmod.token_view(t), token=tok), 201)
+
+    async def tokens_revoke(req, p):
+        tid = req.path_params["id"]
+        if not str(tid).isdigit():
+            raise Rejected(f"unknown token {tid}", 404)
+        t = await app.store.q1("select * from auth_token where id = %s", (int(tid),))
+        if not t:
+            raise Rejected(f"unknown token {tid}", 404)
+        if t["user_id"] != p["id"]:
+            admin_only(p)
+        if not t["revoked"]:
+            t = await app.store.q1("update auth_token set revoked = %s where id = %s returning *", (app.clock.now(), int(tid)))
+        req.state.audit_target = f"token:{tid}"
+        return j(authmod.token_view(t))
 
     def ver(req):
         v = req.query_params.get("version")
@@ -944,9 +1144,9 @@ def make(app: App):
         return StreamingResponse(body(), media_type=mt, headers={"X-Onto-Truncated": "0", "X-Onto-Streamed": "1"})
 
     async def sparql_ep(req: Request):
-        p = who(req)
+        p = await who(req)
         if not p:
-            return err("sign in required", 401)
+            return unauth(req)
         ct = req.headers.get("content-type", "")
         q = u = None
         if req.method == "GET":
@@ -1597,9 +1797,9 @@ def make(app: App):
         return j({"counts": cnt, "items": [dict(r, form=query_form(r["body"])) for r in rows]})
 
     async def events(req: Request):
-        p = who(req)
+        p = await who(req)
         if not p:
-            return err("sign in required", 401)
+            return unauth(req)
         since = int(req.query_params.get("since", req.headers.get("last-event-id", "0")) or 0)
         origin = req.query_params.get("origin")
         csf = req.query_params.get("cs")
@@ -1784,8 +1984,21 @@ def make(app: App):
     routes = [
         Route("/api/session", A(session)),
         Route("/api/login/fixtures", fixtures),
+        Route("/api/auth", auth_info),
         Route("/api/login", login, methods=["POST"]),
+        Route("/api/setup", setup, methods=["POST"]),
         Route("/api/logout", logout, methods=["POST"]),
+        Route("/api/me", A(me)),
+        Route("/api/me/password", A(me_password, "auth.password"), methods=["POST"]),
+        Route("/api/roles", A(roles_ep)),
+        Route("/api/users", A(users_list)),
+        Route("/api/users", A(users_create, "user.create"), methods=["POST"]),
+        Route("/api/users/{id}", A(users_get)),
+        Route("/api/users/{id}", A(users_update, "user.update"), methods=["PATCH"]),
+        Route("/api/users/{id}/password", A(users_password, "user.password"), methods=["POST"]),
+        Route("/api/tokens", A(tokens_list)),
+        Route("/api/tokens", A(tokens_issue, "token.issue"), methods=["POST"]),
+        Route("/api/tokens/{id}", A(tokens_revoke, "token.revoke"), methods=["DELETE"]),
         Route("/api/search", A(search)),
         Route("/api/similar", A(similar)),
         Route("/api/terms", A(term)),
@@ -1851,7 +2064,12 @@ def make(app: App):
     ]
 
     async def lifespan(_):
-        await app.start()
+        try:
+            await app.start()
+        except BaseException as e:
+            print(f"startup failed: {e}", file=sys.stderr, flush=True)
+            await app.stop()
+            raise
         yield
         await app.stop()
 

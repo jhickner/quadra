@@ -84,6 +84,26 @@ def main(argv=None):
     vs.add_parser("models", help="list models with vector counts")
     vd = vs.add_parser("drop", help="delete the loaded vectors of a model")
     vd.add_argument("--model", required=True)
+    us = sub.add_parser("user", help="user accounts: add one (the first admin too), reset a password, issue an API token, list them")
+    uss = us.add_subparsers(dest="action", required=True)
+    ua = uss.add_parser("add", help="add a user or service account")
+    ua.add_argument("id")
+    ua.add_argument("--name", default="")
+    ua.add_argument("--title", default="")
+    ua.add_argument("--kind", default="human", help="human, service or agent")
+    ua.add_argument("--admin", action="store_true", help="give the admin role")
+    ua.add_argument("--role", action="append", default=[], help="configured role (repeatable)")
+    ua.add_argument("--group", action="append", default=[], help="owner group (repeatable)")
+    ua.add_argument("--password-stdin", action="store_true", help="read the password from one line on stdin")
+    up = uss.add_parser("passwd", help="set a user's password; signs out their sessions")
+    up.add_argument("id")
+    up.add_argument("--password-stdin", action="store_true", help="read the password from one line on stdin")
+    ut = uss.add_parser("token", help="issue an API token; prints it once")
+    ut.add_argument("id")
+    ut.add_argument("--name", default="")
+    ut.add_argument("--role", action="append", default=[], help="role the token carries (repeatable; default the account's roles except admin)")
+    ut.add_argument("--days", type=int, help="expire after this many days")
+    uss.add_parser("list", help="list accounts")
     d = sub.add_parser("db", help="start or stop the local Postgres cluster in var/pg")
     d.add_argument("action", choices=["start", "stop"])
     d.add_argument("--pg-port", type=int, default=5498)
@@ -134,13 +154,15 @@ def main(argv=None):
         return asyncio.run(ontology_cmd(cfg, a))
     if a.cmd == "vectors":
         return asyncio.run(vectors_cmd(cfg, a))
+    if a.cmd == "user":
+        return asyncio.run(user_cmd(cfg, a))
     if a.cmd == "serve":
         if not port_free(a.port):
             print(f"port {a.port} is in use", file=sys.stderr)
             return 1
         import uvicorn
         app = App(cfg, a.db, a.schema, a.engine, force_pin=a.accept_breaking)
-        uvicorn.run(make(app), host=a.host, port=a.port, log_level="warning")
+        uvicorn.run(make(app), host=a.host, port=a.port, log_level="warning", lifespan="on")
     return 0
 
 
@@ -270,6 +292,63 @@ async def vectors_cmd(cfg, a):
         return 3 if res["rejected"] else 0
     finally:
         await app.stop()
+
+
+def read_password(a):
+    import getpass
+    if a.password_stdin:
+        line = sys.stdin.readline()
+        if not line:
+            raise ValueError("a password is required: use --password-stdin or run in a terminal")
+        return line.rstrip("\n").rstrip("\r")
+    if sys.stdin.isatty():
+        pw = getpass.getpass("Password: ")
+        if pw != getpass.getpass("Repeat password: "):
+            raise ValueError("passwords do not match")
+        return pw
+    raise ValueError("a password is required: use --password-stdin or run in a terminal")
+
+
+async def user_cmd(cfg, a):
+    from . import auth as authmod
+    from .changes import Rejected
+    app = App(cfg, a.db, a.schema, a.engine, register=False, pin_sync=False)
+    await app.start()
+    try:
+        au = app.auth
+        if a.action == "list":
+            rows = await app.store.q("select * from auth_user order by id")
+            print(json.dumps([authmod.user_view(u) for u in rows]))
+            return 0
+        uid = a.id.lower()
+        if a.action == "add":
+            roles = list(a.role)
+            if a.admin and authmod.ADMIN not in roles:
+                roles.append(authmod.ADMIN)
+            b = {"id": uid, "kind": a.kind, "name": a.name, "title": a.title, "roles": roles, "groups": a.group}
+            if a.kind == "human":
+                b["password"] = read_password(a)
+            print(json.dumps(authmod.user_view(await au.create(b, "cli"))))
+            return 0
+        if a.action == "passwd":
+            await au.set_password(uid, read_password(a))
+            print(json.dumps({"ok": True}))
+            return 0
+        if a.action == "token":
+            u = await au.get(uid)
+            roles = list(a.role) or [r for r in u["roles"] if r != authmod.ADMIN]
+            for r in roles:
+                if r not in u["roles"]:
+                    raise Rejected(f"role {r} is not held by {u['id']}", 400)
+            t, tok = await au.issue_token(u["id"], a.name, list(dict.fromkeys(roles)), a.days, "cli")
+            print(json.dumps(dict(authmod.token_view(t), token=tok)))
+            return 0
+    except (Rejected, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    finally:
+        await app.stop()
+    return 0
 
 
 async def embed_cmd(cfg, a):

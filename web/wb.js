@@ -570,7 +570,7 @@ async function download(text, accept, name, btn) {
   if (btn) { btn.disabled = true; btn.innerHTML = SVG.spin + was; }
   try {
     const fd = new URLSearchParams({ query: text });
-    const r = await fetch('/sparql', { method: 'POST', credentials: 'same-origin', headers: { Accept: accept, 'Content-Type': 'application/x-www-form-urlencoded' }, body: fd });
+    const r = await fetch('/sparql', { method: 'POST', credentials: 'same-origin', headers: Object.assign({ Accept: accept, 'Content-Type': 'application/x-www-form-urlencoded' }, C.csrf ? { 'X-CSRF-Token': C.csrf } : {}), body: fd });
     if (!r.ok) throw new Error((await r.text()).slice(0, 200) || r.statusText);
     const blob = await r.blob();
     const a = document.createElement('a');

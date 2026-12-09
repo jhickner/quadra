@@ -313,6 +313,8 @@ const char *quadra_cfg_default_status(quadra_config *c, const qj *g) {
 }
 
 qj *quadra_cfg_role_of(quadra_config *c, const qj *p) {
+  qj *m = qj_get(p, "_role");
+  if (qj_is(m, QJ_OBJ)) return m;
   qj *r = qj_get(c->roles, S(p, "role", ""));
   return r ? r : c->default_role;
 }
@@ -375,7 +377,9 @@ qj *quadra_cfg_limits_for(quadra_config *c, quadra_arena *a, const qj *p) {
 }
 
 qj *quadra_cfg_mcp_for(quadra_config *c, quadra_arena *a, const qj *p) {
-  qj *m = qj_get(c->mcp, S(p, "role", ""));
+  qj *m = qj_get(p, "_mcp");
+  if (qj_is(m, QJ_OBJ)) return m;
+  m = qj_get(c->mcp, S(p, "role", ""));
   if (!qj_truthy(m)) m = qj_get(c->mcp, quadra_cfg_kind_of(c, p));
   if (qj_truthy(m)) return m;
   m = qj_obj(a);

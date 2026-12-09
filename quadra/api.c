@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "assets.h"
+#include "auth.h"
 #include "catalog.h"
 #include "changes.h"
 #include "ix.h"
@@ -27,7 +28,7 @@ typedef struct {
   qj *body;
   const char *id, *act, *sha;
   int status;
-  const char *headers, *audit_rule;
+  const char *headers, *audit_rule, *audit_target, *audit_detail, *csrf;
 } call;
 
 typedef qj *(*api_fn)(call *c);
@@ -92,21 +93,17 @@ static void set_vis(quadra_ctx *x, quadra_req *r) {
   x->vis_hide = h;
 }
 
-static qj *who(quadra_ctx *x, quadra_req *r) {
-  const char *tok = 0, *h = quadra_req_header(r, "authorization");
-  if (h && !strncasecmp(h, "bearer ", 7)) tok = quadra_trim(A_, h + 7);
-  if (!tok || !*tok) {
-    const char *ck = quadra_req_header(r, "cookie");
-    const char *p = ck ? strstr(ck, "onto_token=") : 0;
-    if (p) {
-      p += 11;
-      const char *e = strchr(p, ';');
-      tok = e ? quadra_strndup(A_, p, (size_t)(e - p)) : p;
-      if (tok[0] == '"') tok = quadra_replace(A_, tok, "\"", "");
-    }
-  }
-  qj *pp = tok && *tok ? qj_get(CFG->tokens, tok) : 0;
+static qj *who(quadra_ctx *x, quadra_req *r, int *st, const char **csrf) {
+  const char *ck = 0;
+  *st = 401;
+  *csrf = 0;
+  qj *pp = quadra_auth_identify(x, r, &ck);
   if (!pp) return 0;
+  if (ck && !quadra_auth_csrf_ok(x, r, ck) && strcmp(r->path, "/api/login") && strcmp(r->path, "/api/logout")) {
+    *st = 403;
+    return 0;
+  }
+  if (ck) *csrf = quadra_auth_csrf_for(A_, ck);
   set_vis(x, r);
   qj *p = qj_copy(A_, pp);
   if (!strcmp(quadra_cfg_kind_of(CFG, p), "agent")) {
@@ -116,12 +113,20 @@ static qj *who(quadra_ctx *x, quadra_req *r) {
   return p;
 }
 
-static void audit(quadra_ctx *x, const qj *p, const char *action, const char *target, const char *result, const char *error, const char *rule) {
+static const char *unauth_msg(int st) { return st == 403 ? "CSRF token missing or wrong" : "sign in required"; }
+
+static void audit_d(quadra_ctx *x, const qj *p, const char *action, const char *target, const char *result, const char *error, const char *rule, const char *detail) {
   char err[501];
   snprintf(err, sizeof err, "%s", error ? error : "");
-  X(x, "insert into audit (at, person, kind, model, prompt_hash, action, target, base_version, result, error, rule) values ($1::timestamptz, $2, $3, $4, $5, $6, $7, "
-       "(select max(id) from version), $8, $9, $10)",
-    quadra_now(x), p ? S(p, "id") : "", p ? quadra_cfg_kind_of(CFG, p) : "", qj_gs(p, "_model"), qj_gs(p, "_prompt_hash"), action, target ? target : "", result, err, rule);
+  const char *d = detail ? detail : "";
+  if (strlen(d) > 2000) d = quadra_strndup(A_, d, 2000);
+  X(x, "insert into audit (at, person, kind, model, prompt_hash, action, target, base_version, result, error, rule, detail) values ($1::timestamptz, $2, $3, $4, $5, $6, $7, "
+       "(select max(id) from version), $8, $9, $10, $11)",
+    quadra_now(x), p ? S(p, "id") : "", p ? quadra_cfg_kind_of(CFG, p) : "", qj_gs(p, "_model"), qj_gs(p, "_prompt_hash"), action, target ? target : "", result, err, rule, d);
+}
+
+static void audit(quadra_ctx *x, const qj *p, const char *action, const char *target, const char *result, const char *error, const char *rule) {
+  audit_d(x, p, action, target, result, error, rule, "");
 }
 
 static long long ver(call *c) {
@@ -163,6 +168,8 @@ static qj *person_view(quadra_ctx *x, const qj *p) {
   qj_set(o, "name", qj_str(A_, qj_gs(p, "name") ? qj_gs(p, "name") : S(p, "id")));
   qj_set(o, "title", qj_str(A_, S(p, "title")));
   qj_set(o, "role", qj_get(p, "role") ? qj_get(p, "role") : qj_null(A_));
+  qj_set(o, "roles", quadra_auth_roles_of(x, p));
+  qj_set(o, "admin", qj_bool(A_, qj_gb(p, "admin")));
   qj_set(o, "kind", qj_str(A_, quadra_cfg_kind_of(CFG, p)));
   qj *groups = qj_get(p, "groups") ? qj_get(p, "groups") : qj_arr(A_);
   qj_set(o, "groups", groups);
@@ -219,6 +226,8 @@ static qj *h_session(call *c) {
   qj_set(o, "now", qj_str(A_, quadra_now(x)));
   qj_set(o, "mcp", quadra_cfg_mcp_for(CFG, A_, c->p));
   qj_set(o, "counts", counts(x, c->p));
+  qj_set(o, "auth", qj_str(A_, x->app->auth.mode));
+  qj_set(o, "csrf", qj_sorn(A_, c->csrf));
   return o;
 }
 
@@ -2103,26 +2112,300 @@ static qj *h_fixtures(call *c) {
   return out;
 }
 
-static qj *h_login(call *c) {
+static void admin_only(call *c) {
   quadra_ctx *x = c->x;
-  if (!qj_gb(CFG->dev, "fixture_logins")) quadra_raise(x, 404, "not found");
+  if (!quadra_cfg_can(CFG, c->p, "users")) quadra_raise(x, 403, "this needs the admin role");
+}
+
+static const char *cookie_hdr(call *c, const char *name, const char *val, long long max_age) {
+  quadra_ctx *x = c->x;
+  return quadra_printf(A_, "Set-Cookie: %s=%s; HttpOnly; Path=/; SameSite=Strict; Max-Age=%lld%s\r\n", name, val, max_age, quadra_auth_secure(x, c->r) ? "; Secure" : "");
+}
+
+static const char *clear_hdr(const char *name) {
+  return name[0] == 'q' ? "Set-Cookie: quadra_session=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax\r\n"
+                        : "Set-Cookie: onto_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax\r\n";
+}
+
+static qj *h_auth(call *c) {
+  quadra_ctx *x = c->x;
+  int users = !x->app->auth.none;
+  qj *o = obj(x);
+  qj_set(o, "mode", qj_str(A_, x->app->auth.mode));
+  qj_set(o, "password", qj_bool(A_, users));
+  qj_set(o, "fixture_logins", qj_bool(A_, users && qj_gb(CFG->dev, "fixture_logins")));
+  qj_set(o, "setup", qj_bool(A_, quadra_auth_setup_open(x)));
+  return o;
+}
+
+static qj *h_setup(call *c) {
+  quadra_ctx *x = c->x;
   qj *b = body(c);
-  qj *p = quadra_cfg_person(CFG, qj_gs(b, "id"));
-  if (!p) quadra_raise(x, 404, "unknown person");
-  if (strcmp(quadra_cfg_kind_of(CFG, p), "human")) quadra_raise(x, 403, "%s identities use their token over REST or MCP", quadra_cfg_kind_of(CFG, p));
+  const char *tok;
+  jmp_buf jb, *old = x->jb;
+  x->jb = &jb;
+  if (setjmp(jb)) {
+    x->jb = old;
+    quadra_err keep = x->err;
+    const char *u = qj_is(qj_get(b, "username"), QJ_STR) ? qj_s(qj_get(b, "username")) : "";
+    if (strlen(u) > 200) u = quadra_strndup(A_, u, 200);
+    audit(x, 0, "auth.setup", u, "rejected", keep.msg, 0);
+    x->err = keep;
+    quadra_reraise(x);
+  }
+  qj *p = quadra_auth_setup(x, b, quadra_req_peer(c->r), &tok);
+  x->jb = old;
+  audit(x, p, "auth.setup", S(p, "id"), "ok", "", 0);
   qj *o = obj(x);
   qj_set(o, "ok", qj_bool(A_, 1));
-  qj_set(o, "token", qj_get(p, "token"));
-  c->headers = quadra_printf(A_, "Set-Cookie: onto_token=%s; HttpOnly; Path=/; SameSite=lax\r\n", S(p, "token"));
+  qj_set(o, "person", person_view(x, p));
+  qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, tok)));
+  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->app->auth.max_s), clear_hdr("onto_token"));
+  c->status = 201;
+  return o;
+}
+
+static qj *h_login(call *c) {
+  quadra_ctx *x = c->x;
+  qj *b = body(c);
+  if (x->app->auth.none) quadra_raise(x, 400, "sign-in is off: auth mode is none");
+  qj *idv = qj_get(b, "id");
+  if (!qj_get(b, "username") && idv && idv->t != QJ_NULL) {
+    if (!qj_gb(CFG->dev, "fixture_logins")) quadra_raise(x, 404, "not found");
+    qj *p = qj_is(idv, QJ_STR) ? quadra_cfg_person(CFG, qj_s(idv)) : 0;
+    if (!p) quadra_raise(x, 404, "unknown person");
+    if (strcmp(quadra_cfg_kind_of(CFG, p), "human")) quadra_raise(x, 403, "%s identities use their token over REST or MCP", quadra_cfg_kind_of(CFG, p));
+    qj *o = obj(x);
+    qj_set(o, "ok", qj_bool(A_, 1));
+    qj_set(o, "token", qj_get(p, "token"));
+    qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, S(p, "token"))));
+    c->headers = quadra_printf(A_, "%s%s", quadra_printf(A_, "Set-Cookie: onto_token=%s; HttpOnly; Path=/; SameSite=Strict%s\r\n", S(p, "token"),
+                                                       quadra_auth_secure(x, c->r) ? "; Secure" : ""),
+                               clear_hdr("quadra_session"));
+    return o;
+  }
+  qj *uv = qj_get(b, "username"), *pv = qj_get(b, "password");
+  if (!qj_is(uv, QJ_STR) || !*quadra_trim(A_, qj_s(uv)) || !qj_is(pv, QJ_STR) || !*qj_s(pv)) quadra_raise(x, 400, "username and password required");
+  const char *user = quadra_lower(A_, quadra_trim(A_, qj_s(uv)));
+  if (strlen(user) > 200) user = quadra_strndup(A_, user, 200);
+  const char *tok, *why;
+  qj *p = quadra_auth_login(x, user, qj_s(pv), quadra_req_peer(c->r), &tok, &why);
+  if (!p) {
+    int locked = !strcmp(why, "locked");
+    audit(x, 0, "auth.login", user, "rejected", locked ? "too many failed sign-ins" : "wrong username or password", 0);
+    if (locked) quadra_raise(x, 429, "too many failed sign-ins; try again later");
+    quadra_raise(x, 401, "wrong username or password");
+  }
+  audit(x, p, "auth.login", user, "ok", "", 0);
+  qj *o = obj(x);
+  qj_set(o, "ok", qj_bool(A_, 1));
+  qj_set(o, "person", person_view(x, p));
+  qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, tok)));
+  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->app->auth.max_s), clear_hdr("onto_token"));
   return o;
 }
 
 static qj *h_logout(call *c) {
   quadra_ctx *x = c->x;
+  const char *ck;
+  qj *p = quadra_auth_identify(x, c->r, &ck);
+  if (p && qj_gs(p, "_session")) {
+    quadra_auth_logout(x, p);
+    audit(x, p, "auth.logout", S(p, "id"), "ok", "", 0);
+  }
   qj *o = obj(x);
   qj_set(o, "ok", qj_bool(A_, 1));
-  c->headers = "Set-Cookie: onto_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax\r\n";
+  c->headers = quadra_printf(A_, "%s%s", clear_hdr("quadra_session"), clear_hdr("onto_token"));
   return o;
+}
+
+static qj *h_me(call *c) {
+  quadra_ctx *x = c->x;
+  qj *o = obj(x);
+  qj_set(o, "person", person_view(x, c->p));
+  qj_set(o, "auth", qj_str(A_, x->app->auth.mode));
+  qj_set(o, "via", qj_get(c->p, "_via") ? qj_get(c->p, "_via") : qj_null(A_));
+  qj_set(o, "csrf", qj_sorn(A_, c->csrf));
+  if (qj_get(c->p, "_session_expires")) qj_set(o, "session_expires", qj_get(c->p, "_session_expires"));
+  return o;
+}
+
+static qj *h_me_password(call *c) {
+  quadra_ctx *x = c->x;
+  if (!qj_gb(c->p, "_user")) quadra_raise(x, 400, "this identity has no user account");
+  qj *b = body(c), *cur = qj_get(b, "current"), *pw = qj_get(b, "password");
+  if (!qj_is(cur, QJ_STR) || !qj_is(pw, QJ_STR)) quadra_raise(x, 400, "current and password required");
+  qj *u = quadra_auth_get(x, S(c->p, "id"));
+  if (quadra_auth_locked(x, S(c->p, "id"), "")) quadra_raise(x, 429, "too many failed sign-ins; try again later");
+  if (!quadra_auth_verify(x, S(u, "password"), strlen(qj_s(cur)) <= QUADRA_MAX_PASSWORD ? qj_s(cur) : "")) {
+    X(x, "insert into auth_attempt (at, username, ip, ok) values ($1::timestamptz, $2, $3, false)", quadra_now(x), S(c->p, "id"), quadra_req_peer(c->r));
+    quadra_raise(x, 403, "current password is wrong");
+  }
+  quadra_auth_set_password(x, S(c->p, "id"), pw, qj_gs(c->p, "_session"));
+  qj *o = obj(x);
+  qj_set(o, "ok", qj_bool(A_, 1));
+  return o;
+}
+
+static qj *h_roles(call *c) {
+  quadra_ctx *x = c->x;
+  qj *rs = qj_arr(A_), *gs = qj_arr(A_);
+  for (int i = 0; i < qj_len(CFG->roles); i++) {
+    qj *rc = CFG->roles->v[i], *o = obj(x);
+    qj_set(o, "id", qj_str(A_, CFG->roles->k[i]));
+    qj_set(o, "kind", qj_str(A_, qj_gs(rc, "kind") ? qj_gs(rc, "kind") : "human"));
+    qj_set(o, "can", qj_is(qj_get(rc, "can"), QJ_ARR) ? qj_get(rc, "can") : qj_arr(A_));
+    qj_push(rs, o);
+  }
+  qj *ad = obj(x), *can = qj_arr(A_);
+  for (int i = 0; QUADRA_ADMIN_CAN[i]; i++) qj_push(can, qj_str(A_, QUADRA_ADMIN_CAN[i]));
+  qj_set(ad, "id", qj_str(A_, QUADRA_ADMIN_ROLE));
+  qj_set(ad, "kind", qj_str(A_, "human"));
+  qj_set(ad, "can", can);
+  qj_push(rs, ad);
+  for (int i = 0; i < qj_len(CFG->groups); i++) {
+    qj *o = obj(x);
+    qj_set(o, "id", qj_str(A_, CFG->groups->k[i]));
+    qj_set(o, "label", qj_str(A_, quadra_cfg_group_label(CFG, CFG->groups->k[i])));
+    qj_push(gs, o);
+  }
+  qj *o = obj(x);
+  qj_set(o, "roles", rs);
+  qj_set(o, "groups", gs);
+  return o;
+}
+
+static long long page_of(call *c) {
+  long long page = qint(c, "page", 1);
+  return page < 1 ? 1 : page;
+}
+
+static qj *h_users(call *c) {
+  quadra_ctx *x = c->x;
+  admin_only(c);
+  if (!strcmp(c->r->method, "POST")) {
+    qj *u = quadra_auth_create(x, body(c), S(c->p, "id"));
+    c->audit_target = S(u, "id");
+    c->audit_detail = quadra_printf(A_, "kind: %s; roles: %s; groups: %s", S(u, "kind"), quadra_pg_array(A_, qj_get(u, "roles")), quadra_pg_array(A_, qj_get(u, "groups")));
+    c->status = 201;
+    return quadra_auth_user_view(x, u, -1);
+  }
+  quadra_params pr = {.a = A_};
+  quadra_buf w = {0};
+  quadra_buf_put(&w, "true");
+  const char *q = qp(c, "q");
+  if (q && *quadra_trim(A_, q)) {
+    const char *like = quadra_printf(A_, "%%%s%%", quadra_lower(A_, quadra_trim(A_, q)));
+    const char *a1 = quadra_param(&pr, like), *a2 = quadra_param(&pr, like);
+    quadra_buf_printf(&w, " and (id like %s or lower(name) like %s)", a1, a2);
+  }
+  if (qp(c, "kind") && *qp(c, "kind")) quadra_buf_printf(&w, " and kind = %s", quadra_param(&pr, qp(c, "kind")));
+  const char *st = qp(c, "state");
+  if (st && !strcmp(st, "active")) quadra_buf_put(&w, " and not disabled");
+  else if (st && !strcmp(st, "disabled")) quadra_buf_put(&w, " and disabled");
+  if (qp(c, "role") && *qp(c, "role")) quadra_buf_printf(&w, " and %s = any(roles)", quadra_param(&pr, qp(c, "role")));
+  long long page = page_of(c);
+  const char *wh = quadra_buf_take(&w, A_);
+  long long total = qj_gi(qj_at(quadra_qp(x, quadra_printf(A_, "select count(*) as n from auth_user where %s", wh), &pr), 0), "n", 0);
+  const char *off = quadra_param(&pr, quadra_i(x, (page - 1) * 50));
+  qj *rows = quadra_qp(x, quadra_printf(A_, "select * from auth_user where %s order by id limit 50 offset %s", wh, off), &pr), *u, *items = qj_arr(A_);
+  QJ_EACH(i, u, rows) qj_push(items, quadra_auth_user_view(x, u, -1));
+  qj *o = obj(x);
+  qj_set(o, "total", qj_int(A_, total));
+  qj_set(o, "page", qj_int(A_, page));
+  qj_set(o, "items", items);
+  return o;
+}
+
+static qj *h_user(call *c) {
+  quadra_ctx *x = c->x;
+  if (!strcmp(c->r->method, "PATCH")) {
+    admin_only(c);
+    const char *detail;
+    qj *u = quadra_auth_update(x, c->id, body(c), &detail);
+    c->audit_detail = detail;
+    return quadra_auth_user_view(x, u, quadra_auth_locked(x, c->id, ""));
+  }
+  if (strcmp(c->id, S(c->p, "id"))) admin_only(c);
+  qj *u = quadra_auth_get(x, c->id);
+  return quadra_auth_user_view(x, u, quadra_auth_locked(x, c->id, ""));
+}
+
+static qj *h_user_password(call *c) {
+  quadra_ctx *x = c->x;
+  admin_only(c);
+  quadra_auth_set_password(x, c->id, qj_get(body(c), "password"), 0);
+  qj *o = obj(x);
+  qj_set(o, "ok", qj_bool(A_, 1));
+  return o;
+}
+
+static qj *h_tokens(call *c) {
+  quadra_ctx *x = c->x;
+  if (!strcmp(c->r->method, "POST")) {
+    qj *b = body(c), *ov = qj_get(b, "user");
+    if (qj_truthy(ov) && !qj_is(ov, QJ_STR)) quadra_raise(x, 400, "user must be a user id");
+    const char *owner = qj_truthy(ov) ? qj_s(ov) : S(c->p, "id");
+    int self = !strcmp(owner, S(c->p, "id"));
+    if (!self) admin_only(c);
+    qj *u = quadra_auth_get(x, owner);
+    if (qj_gb(u, "disabled")) quadra_raise(x, 409, "user %s is disabled", owner);
+    qj *have = qj_get(u, "roles"), *limit = qj_arr(A_), *r;
+    if (!self) limit = have;
+    else
+      QJ_EACH(i, r, quadra_auth_roles_of(x, c->p)) if (qj_has_str(have, qj_s(r))) qj_push(limit, r);
+    qj *want = qj_get(b, "roles");
+    if (!want || want->t == QJ_NULL) {
+      want = qj_arr(A_);
+      QJ_EACH(i, r, limit) if (strcmp(qj_s(r), QUADRA_ADMIN_ROLE)) qj_push(want, r);
+    }
+    int okl = qj_is(want, QJ_ARR);
+    QJ_EACH(i, r, want) if (!qj_is(r, QJ_STR)) okl = 0;
+    if (!okl) quadra_raise(x, 400, "roles must be a list of role names");
+    QJ_EACH(i, r, want) if (!qj_has_str(limit, qj_s(r))) {
+      if (!qj_has_str(have, qj_s(r))) quadra_raise(x, 403, "role %s is not held by %s", qj_s(r), owner);
+      quadra_raise(x, 403, "role %s is outside this sign-in's roles", qj_s(r));
+    }
+    qj *uq = qj_arr(A_);
+    QJ_EACH(i, r, want) if (!qj_has_str(uq, qj_s(r))) qj_push(uq, r);
+    const char *tok;
+    qj *t = quadra_auth_issue_token(x, owner, qj_get(b, "name"), uq, qj_get(b, "expires_days"), S(c->p, "id"), &tok);
+    c->audit_target = quadra_printf(A_, "token:%lld", qj_gi(t, "id", 0));
+    c->audit_detail = quadra_printf(A_, "user: %s; roles: %s", owner, quadra_pg_array(A_, qj_get(t, "roles")));
+    qj *o = quadra_auth_token_view(x, t);
+    qj_set(o, "token", qj_str(A_, tok));
+    c->status = 201;
+    return o;
+  }
+  const char *uid = qp(c, "user") && *qp(c, "user") ? qp(c, "user") : S(c->p, "id");
+  if (strcmp(uid, S(c->p, "id"))) admin_only(c);
+  quadra_params pr = {.a = A_};
+  quadra_buf w = {0};
+  quadra_buf_printf(&w, "user_id = %s", quadra_param(&pr, uid));
+  const char *st = qp(c, "state");
+  if (st && !strcmp(st, "active")) quadra_buf_printf(&w, " and revoked is null and (expires is null or expires > %s::timestamptz)", quadra_param(&pr, quadra_now(x)));
+  long long page = page_of(c);
+  const char *wh = quadra_buf_take(&w, A_);
+  long long total = qj_gi(qj_at(quadra_qp(x, quadra_printf(A_, "select count(*) as n from auth_token where %s", wh), &pr), 0), "n", 0);
+  const char *off = quadra_param(&pr, quadra_i(x, (page - 1) * 50));
+  qj *rows = quadra_qp(x, quadra_printf(A_, "select * from auth_token where %s order by id desc limit 50 offset %s", wh, off), &pr), *t, *items = qj_arr(A_);
+  QJ_EACH(i, t, rows) qj_push(items, quadra_auth_token_view(x, t));
+  qj *o = obj(x);
+  qj_set(o, "total", qj_int(A_, total));
+  qj_set(o, "page", qj_int(A_, page));
+  qj_set(o, "items", items);
+  return o;
+}
+
+static qj *h_token_revoke(call *c) {
+  quadra_ctx *x = c->x;
+  if (!quadra_is_int(c->id) || c->id[0] == '-') quadra_raise(x, 404, "unknown token %s", c->id);
+  qj *t = Q1(x, "select * from auth_token where id = $1::bigint", c->id);
+  if (!t) quadra_raise(x, 404, "unknown token %s", c->id);
+  if (strcmp(S(t, "user_id"), S(c->p, "id"))) admin_only(c);
+  if (!qj_truthy(qj_get(t, "revoked"))) t = Q1(x, "update auth_token set revoked = $1::timestamptz where id = $2::bigint returning *", quadra_now(x), c->id);
+  c->audit_target = quadra_printf(A_, "token:%s", c->id);
+  return quadra_auth_token_view(x, t);
 }
 
 typedef struct {
@@ -2135,8 +2418,21 @@ typedef struct {
 static const route ROUTES[] = {
     {"GET", "/api/session", h_session, 1, 0},
     {"GET", "/api/login/fixtures", h_fixtures, 0, 0},
+    {"GET", "/api/auth", h_auth, 0, 0},
     {"POST", "/api/login", h_login, 0, 0},
+    {"POST", "/api/setup", h_setup, 0, 0},
     {"POST", "/api/logout", h_logout, 0, 0},
+    {"GET", "/api/me", h_me, 1, 0},
+    {"POST", "/api/me/password", h_me_password, 1, "auth.password"},
+    {"GET", "/api/roles", h_roles, 1, 0},
+    {"GET", "/api/users", h_users, 1, 0},
+    {"POST", "/api/users", h_users, 1, "user.create"},
+    {"GET", "/api/users/{id}", h_user, 1, 0},
+    {"PATCH", "/api/users/{id}", h_user, 1, "user.update"},
+    {"POST", "/api/users/{id}/password", h_user_password, 1, "user.password"},
+    {"GET", "/api/tokens", h_tokens, 1, 0},
+    {"POST", "/api/tokens", h_tokens, 1, "token.issue"},
+    {"DELETE", "/api/tokens/{id}", h_token_revoke, 1, "token.revoke"},
     {"GET", "/api/search", h_search, 1, 0},
     {"GET", "/api/similar", h_similar, 1, 0},
     {"GET", "/api/terms", h_term, 1, 0},
@@ -2243,16 +2539,20 @@ static const char *audit_target(call *c, const char *action, const char **act) {
   *act = action;
   quadra_ctx *x = c->x;
   if (action && !strcmp(action, "changeset")) *act = quadra_printf(A_, "changeset.%s", c->act ? c->act : "");
+  if (c->audit_target) return c->audit_target;
   const char *t = c->id ? c->id : "";
-  if (*t && quadra_is_int(t)) t = quadra_printf(A_, "CS-%s", t);
+  if (action && quadra_starts(action, "token.")) return *t ? quadra_printf(A_, "token:%s", t) : "";
+  if (*t && quadra_is_int(t) && !(action && quadra_starts(action, "user."))) t = quadra_printf(A_, "CS-%s", t);
   return t;
 }
 
 static void sparql_ep(call *c) {
   quadra_ctx *x = c->x;
-  qj *p = who(x, c->r);
+  int ust;
+  const char *csrf;
+  qj *p = who(x, c->r, &ust, &csrf);
   if (!p) {
-    send_err(c, 401, "sign in required", 0);
+    send_err(c, ust, unauth_msg(ust), 0);
     return;
   }
   c->p = p;
@@ -2395,9 +2695,10 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
   }
   qj *p = 0;
   if (hit->auth) {
-    p = who(x, r);
+    int ust;
+    p = who(x, r, &ust, &c.csrf);
     if (!p) {
-      send_err(&c, 401, "sign in required", 0);
+      send_err(&c, ust, unauth_msg(ust), 0);
       return;
     }
   }
@@ -2435,7 +2736,7 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
   qj *out = hit->fn(&c);
   if (hit->action) {
     const char *act, *t = audit_target(&c, hit->action, &act);
-    audit(x, p, act, t, "ok", "", c.audit_rule);
+    audit_d(x, p, act, t, "ok", "", c.audit_rule, c.audit_detail);
   }
   x->jb = 0;
   if (!r->started) send_json(&c, c.status, out ? out : qj_null(A_));

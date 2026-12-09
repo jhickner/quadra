@@ -1,4 +1,5 @@
 #include "app.h"
+#include "auth.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -444,8 +445,9 @@ static int start_reader(quadra_ctx *x) {
     const char *sql = quadra_printf(A_,
                                     "do $$ begin if not exists (select 1 from pg_roles where rolname = '%s') then create role %s nologin; end if; end $$;"
                                     "grant usage on schema %s, %s, public to %s; grant select on all tables in schema %s to %s;"
-                                    "alter default privileges in schema %s grant select on tables to %s",
-                                    role, role, app->schema, app->lib, role, app->schema, role, app->schema, role);
+                                    "alter default privileges in schema %s grant select on tables to %s;"
+                                    "revoke all on auth_user, auth_session, auth_token, auth_attempt from %s",
+                                    role, role, app->schema, app->lib, role, app->schema, role, app->schema, role, role);
     if (quadra_exec_cmd(c->pg, sql, 0, 0, 0, &e)) {
       quadra_log(QUADRA_WARN, "read-only role %s: %s; queries run in read-only transactions as the main user", role, e.msg);
       role = 0;
@@ -492,6 +494,7 @@ int quadra_app_start(quadra_app *app, quadra_ctx *x) {
   quadra_onto_start(x);
   app->graphs_v = quadra_head(x);
   quadra_catalog_start(x);
+  quadra_auth_start(x);
   return 0;
 }
 

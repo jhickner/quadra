@@ -206,6 +206,8 @@ class Config:
         return (self.modules.get(graph["module"]) or {}).get("default_status", "provisional")
 
     def role_of(self, person):
+        if person.get("_role"):
+            return person["_role"]
         return self.roles.get(person.get("role"), {"kind": "human", "can": []})
 
     def kind_of(self, person):
@@ -235,6 +237,8 @@ class Config:
         return d
 
     def mcp_for(self, person):
+        if person.get("_mcp"):
+            return person["_mcp"]
         return self.mcp.get(person.get("role")) or self.mcp.get(self.kind_of(person)) or {"tools": [], "sparql_update": False}
 
     def public(self):
