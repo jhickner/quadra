@@ -3,6 +3,7 @@ cd "$(dirname "$0")/../.." || exit 1
 T=${FUZZ_TIME:-7200}
 B=build-fuzz/bin
 export ASAN_OPTIONS=${ASAN_OPTIONS:-abort_on_error=1:detect_leaks=0:symbolize=1}
+[ -x /opt/homebrew/opt/llvm/bin/llvm-symbolizer ] && export ASAN_SYMBOLIZER_PATH=/opt/homebrew/opt/llvm/bin/llvm-symbolizer
 export UBSAN_OPTIONS=${UBSAN_OPTIONS:-halt_on_error=1:abort_on_error=1:print_stacktrace=1}
 mkdir -p var/fuzz/logs
 date > var/fuzz/logs/start
