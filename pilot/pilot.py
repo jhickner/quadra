@@ -3586,7 +3586,7 @@ async def main():
         sdir = os.path.join(SHOTS, "san")
         shutil.rmtree(sdir, ignore_errors=True)
         os.makedirs(sdir)
-        os.environ["ASAN_OPTIONS"] = f"halt_on_error=1:abort_on_error=0:detect_leaks=0:log_path={sdir}/asan"
+        os.environ["ASAN_OPTIONS"] = f"halt_on_error=1:abort_on_error=0:detect_leaks=0:quarantine_size_mb=1:thread_local_quarantine_size_kb=64:log_path={sdir}/asan"
         os.environ["UBSAN_OPTIONS"] = f"halt_on_error=1:print_stacktrace=1:log_path={sdir}/ubsan"
     env = dict(os.environ, ONTO_PG_URL=a.db, ONTO_SCHEMA="pilot", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
     if subprocess.run(["pg_isready", "-d", a.db], capture_output=True).returncode != 0:
