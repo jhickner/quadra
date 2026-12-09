@@ -5012,7 +5012,7 @@ async def run_srv(groups, db, port):
         await S.close()
 
 
-AUTH_GROUPS = ["auth", "fresh"]
+AUTH_GROUPS = ["auth", "fresh", "users"]
 AUTH_YAML = """instance: {id: authp, name: Auth pilot}
 auth: {mode: users, session_idle_minutes: 30, session_max_hours: 24, lock_failures: 5, lock_minutes: 15}
 dev: {clock: true}
@@ -5541,6 +5541,188 @@ async def g_fresh(S, browser):
               f"fresh: QUADRA_AUTH pins the mode {r.status_code} {r.text[:160]}")
 
 
+USERS_YAML = """instance: {id: firmware, name: Firmware}
+dev: {clock: true}
+board: leads
+owner_groups:
+  leads: {label: Leads}
+  eng: {label: Engineers}
+roles:
+  steward: {kind: human, can: [propose, approve, comment, release]}
+  editor: {kind: human, can: [propose, comment]}
+  reviewer: {kind: human, can: [comment]}
+  viewer: {kind: human, can: []}
+  service: {kind: service, can: [propose, attach, checks]}
+"""
+USERS_SIZES = [(1440, 900), (1024, 768), (390, 844)]
+
+
+async def u_ctx(browser, w, h, theme):
+    ctx = await browser.new_context(viewport={"width": w, "height": h})
+    await ctx.add_init_script(f"try {{ localStorage.setItem('quadra.theme', '{theme}') }} catch (e) {{}}")
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    return ctx, pg, errs
+
+
+async def u_go(pg, base, path, view):
+    await pg.goto(base + path)
+    await wait_ready(pg, view, -1)
+
+
+async def u_signin(pg, base, user, pw, path, view):
+    await u_go(pg, base, path, "login")
+    await pg.fill("#lu", user)
+    await pg.fill("#lp", pw)
+    await click_wait(pg, ".login-form button[type=submit]", view)
+
+
+def u_shot_user(theme, w):
+    return f"shot-{theme}-{w}"
+
+
+async def u_shots(browser, base, theme, w, h, out):
+    ctx, pg, errs = await u_ctx(browser, w, h, theme)
+    tag = f"{theme}-{w}"
+    try:
+        await u_go(pg, base, "/settings/users", "login")
+        await pg.fill("#lu", u_shot_user(theme, w))
+        await pg.fill("#lp", "not the password")
+        await click_wait(pg, ".login-form button[type=submit]", "login")
+        check("Wrong username or password" in await pg.inner_text("[data-autherr]"), f"users {tag}: bad password error shown")
+        await pg.screenshot(path=os.path.join(out, f"signin-wrong-{tag}.png"))
+        await pg.fill("#lp", PW)
+        await click_wait(pg, ".login-form button[type=submit]", "users")
+        check(await pg.locator("tr[data-uid]").count() > 0, f"users {tag}: list rows after sign-in")
+        await pg.screenshot(path=os.path.join(out, f"users-{tag}.png"))
+        await u_go(pg, base, "/settings/users?sel=sortiz", "users")
+        check(await pg.locator(".au-drawer[role=dialog]").count() == 1, f"users {tag}: drawer opens from ?sel")
+        await pg.screenshot(path=os.path.join(out, f"drawer-{tag}.png"))
+        await u_go(pg, base, "/settings/access", "access")
+        await pg.screenshot(path=os.path.join(out, f"access-{tag}.png"), full_page=True)
+        await u_go(pg, base, "/account", "account")
+        await pg.screenshot(path=os.path.join(out, f"account-{tag}.png"))
+        await u_go(pg, base, "/", "wb")
+        check(await pg.locator("#wbacct [data-acct]").count() == 1, f"users {tag}: workbench header has the account button")
+        await pg.screenshot(path=os.path.join(out, f"workbench-{tag}.png"))
+        sw = await pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+        check(sw, f"users {tag}: no horizontal overflow")
+        check(not errs, f"users {tag}: no page errors {errs[:2]}")
+    finally:
+        await ctx.close()
+
+
+async def g_users(S, browser):
+    cfg = os.path.join(S.dir, "users.yaml")
+    with open(cfg, "w") as f:
+        f.write(USERS_YAML)
+    out = os.path.join(SHOTS, "users")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    base = await S.serve("users", "pilot_users", cfg)
+    async with httpx.AsyncClient(base_url=base, timeout=60) as c:
+        info = (await c.get("/api/auth")).json()
+        check(info["mode"] == "none" and info.get("switchable") is True and info.get("users") == 0, f"users: fresh install is no sign-in, switchable, no users {info}")
+    shot_none = []
+    for theme in ("dark", "light"):
+        for w, h in USERS_SIZES:
+            shot_none.append((theme, w, h))
+
+    async def none_shots(theme, w, h):
+        ctx, pg, errs = await u_ctx(browser, w, h, theme)
+        tag = f"{theme}-{w}"
+        try:
+            await u_go(pg, base, "/", "wb")
+            check(await pg.locator("[data-nosign]").count() == 1 and await pg.locator("[data-acct]").count() == 0, f"users {tag}: no sign-in header has the pill, no account menu")
+            await pg.screenshot(path=os.path.join(out, f"none-workbench-{tag}.png"))
+            await u_go(pg, base, "/settings/access", "access")
+            check(await pg.locator("input[name=aumode][value=none]").is_checked(), f"users {tag}: Access shows no sign-in selected")
+            await pg.screenshot(path=os.path.join(out, f"none-access-{tag}.png"), full_page=True)
+            check(not errs, f"users {tag}: no page errors in no sign-in mode {errs[:2]}")
+        finally:
+            await ctx.close()
+    await asyncio.gather(*(none_shots(t, w, h) for t, w, h in shot_none))
+
+    ctx, pg, errs = await u_ctx(browser, 1440, 900, "dark")
+    try:
+        await u_go(pg, base, "/settings/access", "access")
+        check(await pg.locator("[data-first]").is_hidden(), "users: first-admin form hidden while no sign-in is selected")
+        s0 = await seq(pg)
+        await pg.check("input[name=aumode][value=users]")
+        await wait_ready(pg, "access", s0)
+        check(await pg.locator("[data-first]").is_visible(), "users: choosing accounts on an empty DB shows the first-admin form")
+        check((await pg.inner_text("[data-apply]")).strip() == "Create admin and apply", "users: Apply reads Create admin and apply")
+        await pg.fill("#fa-name", "Riley Kim")
+        await pg.fill("#fa-user", "rkim")
+        await pg.fill("#fa-pw", PW)
+        await pg.fill("#fa-pw2", PW + "x")
+        await click_wait(pg, "[data-apply]", "access")
+        check("do not match" in await pg.inner_text("[data-p=access] [data-err]"), "users: first admin checks the repeated password")
+        await pg.fill("#fa-pw2", "short")
+        await pg.fill("#fa-pw", "short")
+        await click_wait(pg, "[data-apply]", "access")
+        check("at least" in (await pg.inner_text("[data-p=access] [data-err]")).lower(), "users: server password rule shown on first admin")
+        await pg.screenshot(path=os.path.join(out, "access-first-admin-error-dark-1440.png"), full_page=True)
+        await pg.fill("#fa-pw", PW)
+        await pg.fill("#fa-pw2", PW)
+        await click_wait(pg, "[data-apply]", "access")
+        info = await pg.evaluate("fetch('/api/auth').then(r => r.json())")
+        check(info["mode"] == "users" and info.get("admins") == 1, f"users: accounts on with one admin {info}")
+        check(await pg.locator(".au-top [data-acct]").count() == 1 and await pg.locator("[data-nosign]").count() == 0, "users: header switches to the account menu")
+        await pg.click(".au-top [data-acct]")
+        await pg.wait_for_selector(".au-menu [data-signout]")
+        await pg.screenshot(path=os.path.join(out, "account-menu-dark-1440.png"))
+        await click_wait(pg, ".au-menu [data-signout]", "login")
+        check(await pg.locator("[data-login=password]").count() == 1, "users: sign out lands on the sign-in page")
+        await pg.fill("#lu", "rkim")
+        await pg.fill("#lp", "not the password")
+        await click_wait(pg, ".login-form button[type=submit]", "login")
+        t = await pg.inner_text("[data-autherr]")
+        check("Wrong username or password" in t and "attempts left" in t, f"users: bad password shows the error with attempts left {t!r}")
+        check(await pg.locator("#lp.bad").count() == 1, "users: bad password marks the password field")
+        await pg.fill("#lp", PW)
+        await click_wait(pg, ".login-form button[type=submit]", "wb")
+        await u_go(pg, base, "/settings/users", "users")
+        check((await pg.inner_text("#aumatch")).startswith("1 "), "users: list starts with the first admin")
+        await click_wait(pg, "[data-new]", "users")
+        check(await pg.locator(".au-drawer [data-newform]").count() == 1, "users: New user opens the create drawer")
+        await pg.fill("#nu-id", "sortiz")
+        await pg.fill("#nu-name", "Sam Ortiz")
+        await pg.fill("#nu-pw", PW)
+        await pg.fill("#nu-pw2", PW)
+        await pg.check("[data-nroles] [data-role=editor]")
+        await click_wait(pg, "[data-create]", "users")
+        check(await pg.locator(".au-drawer-wrap .au-drawer").count() == 1 and (await pg.inner_text("[data-uname]")) == "Sam Ortiz", "users: create opens the new user's drawer")
+        check(await pg.locator("tr[data-uid=sortiz]").count() == 1, "users: new user in the list")
+        await pg.uncheck(".au-drawer [data-role=editor]")
+        await pg.check(".au-drawer [data-role=steward]")
+        check(await pg.locator("[data-saveroles]").is_enabled(), "users: role change enables Save roles")
+        await click_wait(pg, "[data-saveroles]", "users")
+        u = await pg.evaluate("fetch('/api/users/sortiz').then(r => r.json())")
+        check(u["roles"] == ["steward"], f"users: role change saved {u.get('roles')}")
+        check("steward" in await pg.inner_text("tr[data-uid=sortiz]"), "users: list row shows the new role")
+        await u_go(pg, base, "/settings/users?sel=rkim", "users")
+        await pg.uncheck(".au-drawer [data-role=admin]")
+        await click_wait(pg, "[data-saveroles]", "drawer")
+        check("no admin" in await pg.inner_text(".au-drawer [data-derr]"), "users: removing the last admin is refused with the server error")
+        check(not errs, f"users: no page errors {errs[:2]}")
+    finally:
+        await ctx.close()
+    async with httpx.AsyncClient(base_url=base, timeout=60) as c:
+        r = await c.post("/api/login", json={"username": "rkim", "password": PW})
+        c.headers["X-CSRF-Token"] = r.json()["csrf"]
+        for i in range(60):
+            await c.post("/api/users", json={"id": f"user{i:03d}", "name": f"User {i:03d}", "roles": ["viewer" if i % 3 else "reviewer"]})
+        for t in ("dark", "light"):
+            for w, _ in USERS_SIZES:
+                r = await c.post("/api/users", json={"id": u_shot_user(t, w), "name": "Riley Kim", "roles": ["admin", "steward"], "password": PW})
+                check(r.status_code == 201, f"users: shot admin created {r.status_code} {r.text[:200]}")
+        for _ in range(5):
+            await httpx.AsyncClient(base_url=base).post("/api/login", json={"username": "sortiz", "password": "wrong wrong wrong"})
+    await asyncio.gather(*(u_shots(browser, base, t, w, h, out) for t in ("dark", "light") for w, h in USERS_SIZES))
+
+
 async def run_auth(groups, db, port):
     S = AuthSrv(db, port)
     try:
@@ -5548,11 +5730,14 @@ async def run_auth(groups, db, port):
         if "auth" in groups:
             jobs.append(("auth", g_auth(S)))
         browser = pw = None
-        if "fresh" in groups:
+        if "fresh" in groups or "users" in groups:
             from playwright.async_api import async_playwright
             pw = await async_playwright().start()
             browser = await pw.chromium.launch(headless=True)
+        if "fresh" in groups:
             jobs.append(("fresh", g_fresh(S, browser)))
+        if "users" in groups:
+            jobs.append(("users", g_users(S, browser)))
         for g, job in jobs:
             t = time.monotonic()
             try:

@@ -325,6 +325,7 @@ function shellHtml() {
     <div class="wb-tl">
       <a class="wb-brand" href="/" data-nav><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="9" height="9" rx="2" style="fill:var(--accent)"/><rect x="13" y="2" width="9" height="9" rx="2" fill="none" style="stroke:var(--accent)" stroke-width="2"/><rect x="2" y="13" width="9" height="9" rx="2" fill="none" style="stroke:var(--accent)" stroke-width="2"/><rect x="13" y="13" width="9" height="9" rx="2" style="fill:var(--accent)"/></svg><span class="gv-bq">Quadra</span><span class="gv-bg">Graph</span></a>
       <button class="wb-ds" id="gvds" type="button"><i class="wb-dot"></i><span class="id mono">${esc(inst.server || inst.name || '')}</span><span class="at mono" id="gvat"></span></button>
+      <span id="wbmode"></span>
       <span class="wb-stats mono" id="gvstats"></span>
     </div>
     ${Nav.html('graph')}
@@ -332,6 +333,7 @@ function shellHtml() {
       <div class="gv-modes" role="tablist" aria-label="Layout">${MODES.map(([k, l]) => `<button type="button" role="tab" data-mode="${k}" aria-label="${l}" title="${l}">${IC[k]}<span>${l}</span></button>`).join('')}</div>
       <button class="wb-icon" id="gvtheme" type="button" aria-label="Theme"></button>
       <button class="wb-primary" id="gvnew" type="button">New query</button>
+      <span class="wb-acct" id="wbacct"></span>
       ${Nav.btn()}
     </div>
   </header>
@@ -350,6 +352,7 @@ function mount(el, ctx) {
   document.title = 'Quadra · Graph';
   $('#gvtheme').innerHTML = C.themeIcon();
   bindTop();
+  if (window.QuadraAuth) window.QuadraAuth.chrome(el, C);
   return start();
 }
 

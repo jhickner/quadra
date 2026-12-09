@@ -135,14 +135,17 @@ function shellHtml() {
     <div class="wb-tl">
       <a class="wb-brand" href="/" data-nav>${SVG.logo}<span>Quadra</span></a>
       <button class="wb-ds" id="wbds" type="button"><i class="wb-dot"></i><span class="id mono" id="wbdsid"></span><span class="at mono" id="wbdsat"></span>${SVG.chev}</button>
+      <span id="wbmode"></span>
       <span class="wb-stats mono" id="wbstats"></span>
     </div>
     ${window.QuadraNav ? QuadraNav.html('workbench') : ''}
     <div class="wb-tr">
       <a class="wb-link" href="/search" data-nav>Browse</a>
+      <a class="wb-link hidden" href="/settings" data-nav id="wbsettings">Settings</a>
       <button class="wb-link" id="wbexport" type="button">Export TTL</button>
       <button class="wb-icon" id="wbtheme" type="button" aria-label="Theme"></button>
       <button class="wb-primary" id="wbnew" type="button">New query</button>
+      <span class="wb-acct" id="wbacct"></span>
       ${window.QuadraNav ? QuadraNav.btn() : ''}
     </div>
   </header>
@@ -220,6 +223,7 @@ function mount(el, ctx) {
   W.active = st.active;
   bind();
   $('#wbtheme').innerHTML = C.themeIcon();
+  if (window.QuadraAuth) window.QuadraAuth.chrome(el, C);
   $('#wbvq').value = W.vec.text;
   layoutPane();
   return start(st);

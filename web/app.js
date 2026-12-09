@@ -280,12 +280,14 @@ async function meMenu(e) {
   let fx = [];
   if (S.inst.dev.logins > 1) { try { fx = await api('/api/login/fixtures'); } catch (_) { fx = []; } }
   m.innerHTML = fx.filter((p) => p.id !== S.me.id && p.kind === 'human').map((p) => `<button data-id="${esc(p.id)}"><span class="avatar sm">${esc(initials(p.name))}</span>${esc(p.name)}<span class="faint">${esc(p.title || p.kind)}</span></button>`).join('')
+    + (S.auth === 'users' && S.me.id !== 'admin' ? '<a href="/account" data-nav>My account</a>' : '') + (S.me.admin ? '<a href="/settings" data-nav>Settings</a>' : '')
     + (S.auth === 'none' ? '' : '<button data-out>Sign out</button>');
   if (!m.innerHTML) return;
   $('#me').appendChild(m);
   S.menu = m;
   m.addEventListener('click', async (ev) => {
     ev.stopPropagation();
+    if (ev.target.closest('a[data-nav]')) { ev.preventDefault(); closeMenu(); go(ev.target.closest('a').getAttribute('href')); return; }
     const b = ev.target.closest('button');
     if (!b) return;
     if (b.dataset.out !== undefined) { await api('/api/logout', { body: {} }); location.reload(); return; }
@@ -300,7 +302,7 @@ function moreMenu(anchor) {
   const m = document.createElement('div');
   m.className = 'menu';
   m.style.position = 'fixed'; m.style.right = '8px'; m.style.bottom = '72px';
-  m.innerHTML = NAV.filter(([k]) => !['search', 'approvals', 'query', 'versions'].includes(k)).map(([k, l, h]) => `<a href="${h}" data-nav>${IC[k]()}${l}</a>`).join('') + `<button data-theme>${themeIcon()}${theme() === 'dark' ? 'Light mode' : 'Dark mode'}</button>` + (S.inst.dev.logins > 1 ? '<button data-me>Switch person</button>' : S.auth === 'none' ? '' : '<button data-out>Sign out</button>');
+  m.innerHTML = NAV.filter(([k]) => !['search', 'approvals', 'query', 'versions'].includes(k)).map(([k, l, h]) => `<a href="${h}" data-nav>${IC[k]()}${l}</a>`).join('') + `<button data-theme>${themeIcon()}${theme() === 'dark' ? 'Light mode' : 'Dark mode'}</button>` + (S.me.admin ? '<a href="/settings" data-nav>Settings</a>' : '') + (S.inst.dev.logins > 1 ? '<button data-me>Switch person</button>' : S.auth === 'none' ? '' : '<a href="/account" data-nav>My account</a><button data-out>Sign out</button>');
   document.body.appendChild(m);
   S.menu = m;
   m.addEventListener('click', async (ev) => {
@@ -310,54 +312,11 @@ function moreMenu(anchor) {
   });
 }
 
-const loginField = (id, label, type, ac) => `<div class="fld"><label for="${id}">${label}</label><input id="${id}" name="${id}" type="${type}" autocomplete="${ac}" required></div>`;
-
 async function showLogin(msg) {
-  const app = $('#app');
+  closeMenu();
   S.logins = (S.logins || 0) + 1;
-  let info;
-  try { info = await api('/api/auth', { noLogin: true }); } catch (e) {
-    app.innerHTML = `<div class="login"><div class="brand"><div class="logo">${IC.logo}</div><div class="brand-name">Sign in</div></div><div class="err" data-autherr>${esc(e.status === 0 ? 'Server unreachable' : e.message)}</div><button class="btn md" data-retry>Retry</button></div>`;
-    bindRetry(app, () => showLogin());
-    ready('login');
-    return;
-  }
   const loop = S.signedIn && S.logins > 1;
-  if (info.mode === 'none') {
-    app.innerHTML = `<div class="login"><div class="brand"><div class="logo">${IC.logo}</div><div class="brand-name">Quadra</div></div><div class="err" data-autherr>The server rejected the request although sign-in is off</div><button class="btn md" data-retry>Retry</button></div>`;
-    bindRetry(app, () => { S.logins = 0; boot(); });
-    ready('login');
-    return;
-  }
-  const setup = !!info.setup;
-  let fx = [];
-  if (!setup && info.fixture_logins) { try { fx = await api('/api/login/fixtures', { noLogin: true }); } catch (_) { fx = []; } }
-  const fields = setup
-    ? loginField('lu', 'Username', 'text', 'username') + loginField('ln', 'Name', 'text', 'name') + loginField('lp', 'Password', 'password', 'new-password') + loginField('lp2', 'Repeat password', 'password', 'new-password')
-    : loginField('lu', 'Username', 'text', 'username') + loginField('lp', 'Password', 'password', 'current-password');
-  app.innerHTML = `<div class="login" data-login="${setup ? 'setup' : 'password'}"><div class="brand"><div class="logo">${IC.logo}</div><div class="brand-name">${setup ? 'Create admin account' : 'Sign in'}</div></div>
-    <form class="login-form" novalidate>${fields}<div class="err" data-autherr>${esc(msg || (loop ? 'Signed in, but the browser did not keep the session cookie' : ''))}</div><button class="btn primary md" type="submit">${setup ? 'Create admin account' : 'Sign in'}</button></form>
-    ${Array.isArray(fx) && fx.length ? `<div class="login-fx">${fx.filter((p) => p.kind === 'human').map((p) => `<button class="who" data-id="${esc(p.id)}"><span class="avatar">${esc(initials(p.name))}</span><span class="grow"><b>${esc(p.name)}</b><div class="muted">${esc(p.title || p.kind)}</div></span></button>`).join('')}</div>` : ''}</div>`;
-  const errEl = $('[data-autherr]', app);
-  const done = (r) => { S.csrf = r.csrf || null; S.signedIn = true; boot(); };
-  const fail = (e) => { errEl.textContent = e.status === 0 ? 'Server unreachable' : e.message; ready('login'); };
-  $('.login-form', app).addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const u = $('#lu', app).value.trim(), pw = $('#lp', app).value;
-    if (!u || !pw) { errEl.textContent = 'Username and password required'; return; }
-    if (setup && pw !== $('#lp2', app).value) { errEl.textContent = 'Passwords do not match'; return; }
-    errEl.textContent = '';
-    try {
-      const body = setup ? { username: u, password: pw, name: $('#ln', app).value.trim() } : { username: u, password: pw };
-      done(await api(setup ? '/api/setup' : '/api/login', { body, noLogin: true }));
-    } catch (e) { fail(e); }
-  });
-  $$('.who', app).forEach((b) => b.addEventListener('click', async () => {
-    try { done(await api('/api/login', { body: { id: b.dataset.id }, noLogin: true })); } catch (e) { fail(e); }
-  }));
-  const first = $('#lu', app);
-  if (first) first.focus();
-  ready('login');
+  return window.QuadraAuth.signIn($('#app'), WB, msg || (loop ? 'Signed in, but the browser did not keep the session cookie' : ''));
 }
 
 function go(url, replace) {
@@ -392,6 +351,11 @@ async function route() {
     if (S.nav) S.nav.abort();
     S.nav = null;
     return window.QuadraGraphView.mount($('#app'), WB);
+  }
+  if (path === '/account' || path === '/settings' || path.startsWith('/settings/')) {
+    if (S.nav) S.nav.abort();
+    S.nav = null;
+    return window.QuadraAuth.mount($('#app'), WB, path, p);
   }
   if (!$('#view')) shell();
   const view = $('#view');
@@ -1292,14 +1256,22 @@ async function vAudit(view, p) {
   ready('audit');
 }
 
-const WB = { api, esc, get csrf() { return S.csrf; }, n, ready, go, theme, toggleTheme, themeIcon, termHref, get inst() { return S.inst; }, get me() { return S.me; }, get head() { return S.head; } };
+const WB = {
+  api, esc, get csrf() { return S.csrf; }, n, ready, go, theme, toggleTheme, themeIcon, termHref,
+  get inst() { return S.inst; }, get me() { return S.me; }, get head() { return S.head; }, get auth() { return S.auth; }, get now() { return S.now; },
+  boot: () => { S.logins = 0; return boot(); },
+  reroute: () => route(),
+  signedIn: (r) => { S.csrf = (r && r.csrf) || null; S.signedIn = true; return boot(); },
+  reboot: (r) => { S.csrf = (r && r.csrf) || null; S.logins = 0; return boot(); },
+  signedOut: () => { S.csrf = null; S.me = null; S.signedIn = false; S.logins = 0; return showLogin(); },
+};
 
 async function boot() {
   try {
     const s = await api('/api/session');
     S.me = s.person; S.inst = s.instance; S.head = s.head; S.counts = s.counts; S.now = new Date(s.now); S.csrf = s.csrf || null; S.auth = s.auth; S.logins = 0;
     document.title = S.inst.name;
-    if (location.pathname !== '/' && location.pathname !== '/graph') shell();
+    if (location.pathname !== '/' && location.pathname !== '/graph' && location.pathname !== '/account' && !location.pathname.startsWith('/settings')) shell();
     await route();
   } catch (e) { if (e.status !== 401) { $('#app').innerHTML = errHtml(e); bindRetry($('#app'), () => boot()); ready(e.status === 0 ? 'unreachable' : 'error'); } }
 }
