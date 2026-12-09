@@ -114,6 +114,9 @@ static void todo(quadra_ctx *x, const char *sql) {
 }
 
 static void reindex_todo(quadra_ctx *x) {
+  X0(x, quadra_replace(A_, "insert into ix_todo select distinct q.s from ix_todo d join quad_head q on q.o = d.term "
+                           "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any({LP})) on conflict do nothing",
+                       "{LP}", ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds))));
   X0(x, "delete from ix using ix_todo d where ix.term = d.term");
   X0(x, build_sql(x));
 }

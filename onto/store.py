@@ -234,6 +234,8 @@ class Store:
         await c.execute("insert into ix_todo " + sql + " on conflict do nothing", args)
 
     async def _reindex_todo(self, c, args):
+        await c.execute("insert into ix_todo select distinct q.s from ix_todo d join quad_head q on q.o = d.term "
+                        "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any(%(lp)s)) on conflict do nothing", args)
         await c.execute("delete from ix using ix_todo d where ix.term = d.term")
         await c.execute(IX_BUILD_SQL, args)
 
