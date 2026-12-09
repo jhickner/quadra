@@ -20,6 +20,8 @@ struct qj {
   };
   const char **k;
   quadra_arena *a;
+  int *hx;
+  int hcap;
 };
 
 qj *qj_null(quadra_arena *a);

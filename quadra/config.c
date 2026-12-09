@@ -14,18 +14,44 @@ static const char *S(const qj *o, const char *k, const char *def) {
 
 quadra_reg *quadra_cfg_reg(quadra_config *c) { return __atomic_load_n(&c->reg, __ATOMIC_ACQUIRE); }
 
-static quadra_reg *reg_clone(quadra_config *c) {
+static qj *obj_clone(quadra_arena *a, const qj *o, int extra) {
+  qj *n = qj_obj(a);
+  if (!o || !o->n) return n;
+  n->cap = o->n + extra + 8;
+  n->v = quadra_alloc(a, sizeof *n->v * (size_t)n->cap);
+  n->k = quadra_alloc(a, sizeof *n->k * (size_t)n->cap);
+  memcpy(n->v, o->v, sizeof *n->v * (size_t)o->n);
+  memcpy(n->k, o->k, sizeof *n->k * (size_t)o->n);
+  n->n = o->n;
+  if (n->n <= 16) return n;
+  int cap = o->hx ? o->hcap : 64;
+  while (cap < (n->n + extra) * 2 + 2) cap *= 2;
+  n->hx = quadra_zalloc(a, sizeof *n->hx * (size_t)cap);
+  n->hcap = cap;
+  if (o->hx && o->hcap == cap) memcpy(n->hx, o->hx, sizeof *n->hx * (size_t)cap);
+  else
+    for (int i = 0; i < n->n; i++) {
+      unsigned h = 2166136261u, m = (unsigned)cap - 1;
+      for (const char *s = n->k[i]; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+      for (h &= m; n->hx[h]; h = (h + 1) & m) {
+      }
+      n->hx[h] = i + 1;
+    }
+  return n;
+}
+
+static quadra_reg *reg_clone_n(quadra_config *c, int extra) {
   quadra_reg *o = quadra_cfg_reg(c), *n = quadra_zalloc(&c->a, sizeof *n);
-  n->graphs = qj_obj(&c->a);
-  n->by_iri = qj_obj(&c->a);
-  for (int i = 0; o && i < o->graphs->n; i++) qj_set(n->graphs, o->graphs->k[i], o->graphs->v[i]);
-  for (int i = 0; o && i < o->by_iri->n; i++) qj_set(n->by_iri, o->by_iri->k[i], o->by_iri->v[i]);
+  n->graphs = obj_clone(&c->a, o ? o->graphs : 0, extra);
+  n->by_iri = obj_clone(&c->a, o ? o->by_iri : 0, extra);
   if (o) {
     n->prefixes = o->prefixes;
     n->onto_ns = o->onto_ns;
   } else n->onto_ns = qj_arr(&c->a);
   return n;
 }
+
+static quadra_reg *reg_clone(quadra_config *c) { return reg_clone_n(c, 1); }
 
 static void reg_publish(quadra_config *c, quadra_reg *r) { __atomic_store_n(&c->reg, r, __ATOMIC_RELEASE); }
 
@@ -132,6 +158,27 @@ qj *quadra_cfg_add_graph(quadra_config *c, const char *key, const qj *extra) {
   }
   pthread_mutex_unlock(&c->mu);
   return g;
+}
+
+void quadra_cfg_add_graphs(quadra_config *c, const qj *keys) {
+  pthread_mutex_lock(&c->mu);
+  quadra_reg *r = 0;
+  qj *k;
+  QJ_EACH(i, k, keys) {
+    const char *key = qj_s(k);
+    if (!key || qj_get((r ? r : quadra_cfg_reg(c))->graphs, key)) continue;
+    if (!r) r = reg_clone_n(c, qj_len(keys));
+    char *kind = quadra_strdup(&c->a, key);
+    char *sl = strchr(kind, '/');
+    if (sl) *sl = 0;
+    qj *mc = qj_get(c->modules, kind);
+    qj *g = new_graph(c, key, kind, S(mc, "steward", c->board), S(mc, "marking", ""), qj_gb(mc, "read_only"), 0);
+    qj_set(g, "iri", qj_str(&c->a, quadra_cfg_graph_iri(c, &c->a, key)));
+    qj_set(r->graphs, key, g);
+    qj_set(r->by_iri, qj_gs(g, "iri"), g);
+  }
+  if (r) reg_publish(c, r);
+  pthread_mutex_unlock(&c->mu);
 }
 
 void quadra_cfg_drop_graph(quadra_config *c, const char *key) {

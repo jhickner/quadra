@@ -11,6 +11,7 @@
 #include "changes.h"
 #include "ix.h"
 #include "links.h"
+#include "mcp.h"
 #include "ontology.h"
 #include "rules.h"
 #include "endpoint.h"
@@ -1267,7 +1268,7 @@ static qj *h_head(call *c) {
     double end = quadra_now_ms() + timeout * 1000;
     long long seq = -1;
     while (h <= atoll(after) && quadra_now_ms() < end) {
-      quadra_wait_seq(x->app, &seq, 1, end - quadra_now_ms());
+      quadra_wait_seq(x->app, &seq, 1, end - quadra_now_ms(), 0);
       h = quadra_head(x);
     }
   }
@@ -1899,11 +1900,11 @@ static qj *h_events(call *c) {
     double wait = qp(c, "wait") ? atof(qp(c, "wait")) : 0;
     if (wait > 30) wait = 30;
     long long seq = -1;
-    quadra_wait_seq(x->app, &seq, 0, 0);
+    quadra_wait_seq(x->app, &seq, 0, 0, 0);
     qj *evs = fetch_events(c, since);
     double end = quadra_now_ms() + wait * 1000;
     while (!qj_len(evs) && quadra_now_ms() < end) {
-      quadra_wait_seq(x->app, &seq, 0, end - quadra_now_ms());
+      quadra_wait_seq(x->app, &seq, 0, end - quadra_now_ms(), 0);
       evs = fetch_events(c, since);
     }
     qj *o = obj(x);
@@ -1913,7 +1914,7 @@ static qj *h_events(call *c) {
   }
   quadra_resp_start(c->r, 200, "text/event-stream", "Cache-Control: no-cache\r\n", -1);
   long long cur = since, seq = -1;
-  quadra_wait_seq(x->app, &seq, 0, 0);
+  quadra_wait_seq(x->app, &seq, 0, 0, 0);
   while (!c->r->gone && !x->app->stopping) {
     qj *evs = fetch_events(c, cur), *e;
     QJ_EACH(i, e, evs) {
@@ -1921,7 +1922,7 @@ static qj *h_events(call *c) {
       char *line = quadra_printf(A_, "id: %lld\nevent: %s\ndata: %s\n\n", cur, S(e, "kind"), qj_text(A_, e));
       if (quadra_resp_write(c->r, line, strlen(line))) break;
     }
-    if (!quadra_wait_seq(x->app, &seq, 0, 15000) && quadra_resp_write(c->r, ": keepalive\n\n", 13)) break;
+    if (!quadra_wait_seq(x->app, &seq, 0, 15000, 0) && quadra_resp_write(c->r, ": keepalive\n\n", 13)) break;
   }
   return 0;
 }
@@ -2347,6 +2348,10 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
       return;
     }
     sparql_ep(&c);
+    return;
+  }
+  if (!strcmp(path, "/mcp")) {
+    quadra_mcp_http(x, r);
     return;
   }
   if (quadra_starts(path, "/web/")) {

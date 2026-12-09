@@ -75,6 +75,10 @@ void quadra_resp_start(quadra_req *r, int status, const char *ctype, const char 
   if (r->started) return;
   r->started = 1;
   r->status = status;
+  if (r->capture) {
+    r->capture_ctype = ctype;
+    return;
+  }
   char h[2048];
   int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\n", status, reason(status));
   if (ctype) n += snprintf(h + n, sizeof h - (size_t)n, "Content-Type: %s\r\n", ctype);
@@ -97,6 +101,10 @@ void quadra_resp_start(quadra_req *r, int status, const char *ctype, const char 
 int quadra_resp_write(quadra_req *r, const void *d, size_t n) {
   if (r->gone) return -1;
   if (!n || r->head_only) return 0;
+  if (r->capture) {
+    quadra_buf_putn(r->capture, d, n);
+    return 0;
+  }
   if (r->chunked_out) {
     char h[32];
     int k = snprintf(h, sizeof h, "%zx\r\n", n);
@@ -107,6 +115,7 @@ int quadra_resp_write(quadra_req *r, const void *d, size_t n) {
 }
 
 void quadra_resp_end(quadra_req *r) {
+  if (r->capture) return;
   if (r->chunked_out && !r->gone && !r->head_only && send_all(r->io->fd, "0\r\n\r\n", 5)) r->gone = 1;
   r->chunked_out = 0;
 }
@@ -189,6 +198,13 @@ static int read_line(quadra_conn_io *io, char *line, size_t cap) {
 
 long quadra_req_read(quadra_req *r, char *buf, size_t n) {
   if (r->body_read) return 0;
+  if (!r->io) {
+    size_t k = r->body_len - (size_t)r->out_bytes < n ? r->body_len - (size_t)r->out_bytes : n;
+    if (k) memcpy(buf, r->body + r->out_bytes, k);
+    r->out_bytes += (long long)k;
+    if (!k) r->body_read = 1;
+    return (long)k;
+  }
   if (r->chunked_in) {
     if (r->content_length <= 0) {
       char line[64];
@@ -224,7 +240,7 @@ long quadra_req_read(quadra_req *r, char *buf, size_t n) {
 }
 
 int quadra_req_body(quadra_req *r, quadra_arena *a, quadra_err *e) {
-  if (r->body) return 0;
+  if (r->body || !r->io) return 0;
   quadra_buf b = {0};
   char tmp[65536];
   long k;
@@ -297,6 +313,13 @@ static int parse_head(quadra_req *r, quadra_arena *a, const char *p, size_t n) {
   r->keep_alive = http10 ? (cn && !strcasecmp(cn, "keep-alive")) : !(cn && strcasestr(cn, "close"));
   r->head_only = !strcmp(r->method, "HEAD");
   return 0;
+}
+
+int quadra_req_parse(quadra_req *r, quadra_arena *a, const char *p, size_t n) {
+  memset(r, 0, sizeof *r);
+  int he = header_end(p, n);
+  if (he < 0) return -1;
+  return parse_head(r, a, p, (size_t)he);
 }
 
 typedef struct {

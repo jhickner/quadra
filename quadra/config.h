@@ -36,6 +36,7 @@ const char *quadra_cfg_dynamic_key_for_iri(quadra_config *c, quadra_arena *a, co
 int quadra_cfg_prefix_graph(quadra_config *c, const char *key);
 qj *quadra_cfg_add_graph(quadra_config *c, const char *key, const qj *extra);
 void quadra_cfg_drop_graph(quadra_config *c, const char *key);
+void quadra_cfg_add_graphs(quadra_config *c, const qj *keys);
 void quadra_cfg_add_prefixes(quadra_config *c, const qj *pairs);
 void quadra_cfg_set_onto_ns(quadra_config *c, const qj *ns);
 qj *quadra_cfg_graph(quadra_config *c, const char *key);

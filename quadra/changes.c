@@ -1827,7 +1827,9 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
   long long v = qj_gi(res, "version", 0);
   qj *vrow = Q1(x, "select m.cs, c.graphs from vmeta m join cs c on c.id = m.cs where m.version = $1", quadra_i(x, v)), *gk;
   long long cid = qj_gi(vrow, "cs", 0);
-  QJ_EACH(i, gk, qj_get(vrow, "graphs")) if (!quadra_cfg_graph(CFG, qj_s(gk)) && quadra_cfg_dynamic_key(CFG, qj_s(gk))) quadra_cfg_add_graph(CFG, qj_s(gk), 0);
+  qj *addg = qj_arr(A_);
+  QJ_EACH(i, gk, qj_get(vrow, "graphs")) if (!quadra_cfg_graph(CFG, qj_s(gk)) && quadra_cfg_dynamic_key(CFG, qj_s(gk))) qj_push(addg, gk);
+  quadra_cfg_add_graphs(CFG, addg);
   qj_set(res, "graphs", qj_int(A_, qj_len(qj_get(vrow, "graphs"))));
   double t = quadra_now_ms();
   quadra_tids_clear(x->app->tids);

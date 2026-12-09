@@ -293,7 +293,7 @@ static void *loop(void *arg) {
     x.jb = &jb;
     if (!setjmp(jb)) quadra_vectors_sync(&x);
     quadra_ctx_reset(&x);
-    quadra_wait_seq(app, &seq, 1, 60000);
+    quadra_wait_seq(app, &seq, 1, 60000, &v->running);
   }
   quadra_ctx_free(&x);
   return 0;

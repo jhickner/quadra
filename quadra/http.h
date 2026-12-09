@@ -16,6 +16,8 @@ typedef struct {
   int started, chunked_out, head_only, status, keep_alive, gone;
   long long out_bytes;
   const char *extra_headers;
+  quadra_buf *capture;
+  const char *capture_ctype;
 } quadra_req;
 
 typedef void (*quadra_handler)(void *ctx, quadra_ctx *x, quadra_req *r);
@@ -37,6 +39,7 @@ qj *quadra_req_params(const quadra_req *r, const char *name);
 int quadra_req_body(quadra_req *r, quadra_arena *a, quadra_err *e);
 long quadra_req_read(quadra_req *r, char *buf, size_t n);
 qj *quadra_parse_query(quadra_arena *a, const char *q, size_t n);
+int quadra_req_parse(quadra_req *r, quadra_arena *a, const char *p, size_t n);
 
 void quadra_resp_start(quadra_req *r, int status, const char *ctype, const char *headers, long long length);
 int quadra_resp_write(quadra_req *r, const void *d, size_t n);

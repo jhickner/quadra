@@ -70,22 +70,63 @@ static void grow(qj *o) {
   o->cap = c;
 }
 
+static unsigned hkey(const char *s) {
+  unsigned h = 2166136261u;
+  while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+  return h;
+}
+
+static void hx_put(qj *o, int i) {
+  unsigned m = (unsigned)o->hcap - 1;
+  for (unsigned h = hkey(o->k[i]) & m;; h = (h + 1) & m)
+    if (!o->hx[h]) {
+      o->hx[h] = i + 1;
+      return;
+    }
+}
+
+static void hx_build(qj *o) {
+  int cap = 64;
+  while (cap < o->n * 2 + 2) cap *= 2;
+  o->hx = quadra_zalloc(o->a, sizeof *o->hx * (size_t)cap);
+  o->hcap = cap;
+  for (int i = 0; i < o->n; i++) hx_put(o, i);
+}
+
+static int find(const qj *o, const char *k) {
+  if (o->hx) {
+    unsigned m = (unsigned)o->hcap - 1;
+    for (unsigned h = hkey(k) & m; o->hx[h]; h = (h + 1) & m)
+      if (!strcmp(o->k[o->hx[h] - 1], k)) return o->hx[h] - 1;
+    return -1;
+  }
+  for (int i = 0; i < o->n; i++)
+    if (!strcmp(o->k[i], k)) return i;
+  return -1;
+}
+
 qj *qj_set(qj *o, const char *k, qj *v) {
   if (!o || o->t != QJ_OBJ) return o;
   if (!v) v = qj_null(o->a);
-  for (int i = 0; i < o->n; i++)
-    if (!strcmp(o->k[i], k)) {
-      o->v[i] = v;
-      return o;
-    }
+  int i = find(o, k);
+  if (i >= 0) {
+    o->v[i] = v;
+    return o;
+  }
   grow(o);
   o->k[o->n] = quadra_strdup(o->a, k);
   o->v[o->n++] = v;
+  if (o->n > 16) {
+    if (!o->hx || o->n * 2 > o->hcap) hx_build(o);
+    else hx_put(o, o->n - 1);
+  }
   return o;
 }
 
 qj *qj_del(qj *o, const char *k) {
   if (!o || o->t != QJ_OBJ) return o;
+  o->hx = 0;
+  o->hcap = 0;
   for (int i = 0; i < o->n; i++)
     if (!strcmp(o->k[i], k)) {
       memmove(o->k + i, o->k + i + 1, sizeof *o->k * (size_t)(o->n - i - 1));
@@ -97,10 +138,9 @@ qj *qj_del(qj *o, const char *k) {
 }
 
 qj *qj_get(const qj *o, const char *k) {
-  if (!o || o->t != QJ_OBJ) return 0;
-  for (int i = 0; i < o->n; i++)
-    if (!strcmp(o->k[i], k)) return o->v[i];
-  return 0;
+  if (!o || o->t != QJ_OBJ || !k) return 0;
+  int i = find(o, k);
+  return i >= 0 ? o->v[i] : 0;
 }
 
 qj *qj_path(const qj *o, const char *dotted) {

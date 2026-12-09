@@ -894,7 +894,9 @@ void quadra_onto_start(quadra_ctx *x) {
   X0(x, SCHEMA_SQL);
   if (x->app->reader_role) X0(x, quadra_printf(A_, "grant select on ontology_pin, ontology_check, data_graph to %s", x->app->reader_role));
   qj *r;
-  QJ_EACH(i, r, Q0(x, "select key from data_graph")) if (quadra_cfg_dynamic_key(CFG, qj_gs(r, "key"))) quadra_cfg_add_graph(CFG, qj_gs(r, "key"), 0);
+  qj *addg = qj_arr(A_);
+  QJ_EACH(i, r, Q0(x, "select key from data_graph")) if (quadra_cfg_dynamic_key(CFG, qj_gs(r, "key"))) qj_push(addg, qj_get(r, "key"));
+  quadra_cfg_add_graphs(CFG, addg);
   if (!CFG->ontology) return;
   quadra_pinned *desired = quadra_onto_resolve(x, 0);
   qj *rows = Q0(x, "select * from ontology_pin order by name");

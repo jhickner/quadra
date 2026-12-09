@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "codelinks.h"
+#include "api.h"
 #include "http.h"
 
 typedef struct {
@@ -128,8 +129,10 @@ static const tool TOOLS[] = {
     {0, 0, 0, 0, 0, 0}};
 
 typedef struct {
+  quadra_ctx *x;
+  quadra_req *outer;
   const char *url, *token, *model, *prompt_hash, *config, *asof, *hide;
-  quadra_arena a;
+  quadra_arena *ap;
   qj *session;
   qj *queries;
 } mcp;
@@ -212,7 +215,7 @@ static qj *schema_for(quadra_arena *a, const tool *t) {
 }
 
 static const char *desc_of(mcp *m, const tool *t) {
-  quadra_arena *a = &m->a;
+  quadra_arena *a = m->ap;
   if (t->desc) return t->desc;
   if (!strcmp(t->name, "onto_sparql")) return SPARQL_DESC;
   qj *acts = qj_arr(a), *ia = qj_path(m->session, "instance.actions");
@@ -238,8 +241,61 @@ static int allowed(mcp *m, const char *name) {
   return ok;
 }
 
+static qj *call_inproc(mcp *m, const char *method, const char *path, const qj *body, const char *raw, size_t rawn, int *text) {
+  quadra_ctx *x = m->x;
+  quadra_arena *a = &x->a;
+  quadra_req r;
+  memset(&r, 0, sizeof r);
+  quadra_buf cap = {0};
+  r.capture = &cap;
+  r.method = method;
+  r.target = path;
+  const char *qm = strchr(path, '?');
+  r.path = qm ? quadra_strndup(a, path, (size_t)(qm - path)) : path;
+  r.query = qm ? qm + 1 : "";
+  r.params = quadra_parse_query(a, r.query, strlen(r.query));
+  r.headers = qj_copy(a, m->outer->headers);
+  if (body) {
+    r.body = qj_text(a, body);
+    r.body_len = strlen(r.body);
+    qj_set(r.headers, "content-type", qj_str(a, "application/json"));
+  } else if (raw) {
+    r.body = quadra_strndup(a, raw, rawn);
+    r.body_len = rawn;
+    qj_set(r.headers, "content-type", qj_str(a, "application/octet-stream"));
+  } else r.body = "";
+  r.content_length = (long long)r.body_len;
+  jmp_buf *jb = x->jb;
+  quadra_api_handle(0, x, &r);
+  x->jb = jb;
+  char *out = quadra_buf_take(&cap, a);
+  size_t n = strlen(out);
+  *text = 0;
+  quadra_err e = {0};
+  if (r.capture_ctype && strstr(r.capture_ctype, "json")) {
+    qj *v = qj_parse(a, out, n, &e);
+    if (!v) v = qj_str(a, out);
+    if (r.status >= 400) {
+      qj *o = qj_obj(a);
+      qj_set(o, "error", qj_get(v, "error") ? qj_get(v, "error") : qj_str(a, out));
+      for (int i = 0; v && v->t == QJ_OBJ && i < v->n; i++)
+        if (strcmp(v->k[i], "error")) qj_set(o, v->k[i], v->v[i]);
+      return o;
+    }
+    return v;
+  }
+  if (r.status >= 400) {
+    qj *o = qj_obj(a);
+    qj_set(o, "error", qj_str(a, out));
+    return o;
+  }
+  *text = 1;
+  return qj_str(a, out);
+}
+
 static qj *call(mcp *m, const char *method, const char *path, const qj *body, const char *raw, size_t rawn, int *text) {
-  quadra_arena *a = &m->a;
+  if (m->x) return call_inproc(m, method, path, body, raw, rawn, text);
+  quadra_arena *a = m->ap;
   qj *h = qj_obj(a);
   qj_set(h, "Authorization", qj_strf(a, "Bearer %s", m->token));
   if (m->model) qj_set(h, "X-Onto-Model", qj_str(a, m->model));
@@ -362,7 +418,7 @@ static const char *val_text(quadra_arena *a, const qj *v) {
 }
 
 static qj *run_tool(mcp *m, const tool *t, qj *args, int *is_error, int *text) {
-  quadra_arena *a = &m->a;
+  quadra_arena *a = m->ap;
   pspec ps[24];
   int n = parse_params(a, t->params, ps, 24);
   qj *v[24];
@@ -484,7 +540,7 @@ static qj *resp(quadra_arena *a, const qj *id, qj *result, int code, const char 
 }
 
 static qj *handle(mcp *m, qj *msg) {
-  quadra_arena *a = &m->a;
+  quadra_arena *a = m->ap;
   const char *method = qj_gs(msg, "method");
   qj *id = qj_get(msg, "id"), *params = qj_get(msg, "params");
   if (!method) return 0;
@@ -573,9 +629,49 @@ static qj *handle(mcp *m, qj *msg) {
   return resp(a, id, 0, -32601, "Method not found");
 }
 
+void quadra_mcp_http(quadra_ctx *x, quadra_req *r) {
+  mcp m;
+  memset(&m, 0, sizeof m);
+  m.x = x;
+  m.ap = &x->a;
+  m.outer = r;
+  m.config = x->app->cfg->path;
+  int text;
+  quadra_err e = {0};
+  if (strcmp(r->method, "POST")) {
+    quadra_resp_send(r, 405, "application/json", "Allow: POST\r\n", "{\"error\": \"method not allowed\"}", 31);
+    return;
+  }
+  if (quadra_req_body(r, &x->a, &e)) {
+    quadra_resp_send(r, 400, "application/json", 0, "{\"error\": \"bad body\"}", 22);
+    return;
+  }
+  m.session = call(&m, "GET", "/api/session", 0, 0, 0, &text);
+  if (!m.session || qj_get(m.session, "error")) {
+    quadra_resp_json(r, 401, m.session, 0);
+    return;
+  }
+  qj *msg = qj_parse(&x->a, r->body ? r->body : "", r->body_len, &e);
+  if (allowed(&m, "onto_sparql")) m.queries = qj_get(call(&m, "GET", "/api/queries?scope=all", 0, 0, 0, &text), "items");
+  qj *out;
+  if (!msg) out = resp(&x->a, 0, 0, -32700, "Parse error");
+  else if (msg->t == QJ_ARR) {
+    out = qj_arr(&x->a);
+    qj *one;
+    QJ_EACH(i, one, msg) {
+      qj *o = handle(&m, one);
+      if (o) qj_push(out, o);
+    }
+  } else out = handle(&m, msg);
+  if (!out || (out->t == QJ_ARR && !out->n)) quadra_resp_send(r, 202, "application/json", 0, "", 0);
+  else quadra_resp_json(r, 200, out, 0);
+}
+
 int quadra_mcp_main(int argc, char **argv) {
   mcp m;
   memset(&m, 0, sizeof m);
+  quadra_arena arena = {0};
+  m.ap = &arena;
   m.url = getenv("ONTO_URL") ? getenv("ONTO_URL") : "http://127.0.0.1:7480";
   m.token = getenv("ONTO_TOKEN");
   m.model = getenv("ONTO_MODEL");
@@ -600,13 +696,13 @@ int quadra_mcp_main(int argc, char **argv) {
   int text;
   m.session = call(&m, "GET", "/api/session", 0, 0, 0, &text);
   if (!m.session || qj_get(m.session, "error")) {
-    fprintf(stderr, "%s\n", qj_text(&m.a, m.session));
+    fprintf(stderr, "%s\n", qj_text(m.ap, m.session));
     return 1;
   }
   if (list) {
-    qj *names = qj_arr(&m.a);
+    qj *names = qj_arr(m.ap);
     for (const tool *t = TOOLS; t->name; t++)
-      if (allowed(&m, t->name)) qj_push(names, qj_str(&m.a, t->name));
+      if (allowed(&m, t->name)) qj_push(names, qj_str(m.ap, t->name));
     qj_sort(names, qj_cmp_str);
     qj *n;
     QJ_EACH(i, n, names) puts(qj_s(n));
@@ -617,8 +713,9 @@ int quadra_mcp_main(int argc, char **argv) {
     m.queries = qj_get(q, "items");
   }
   quadra_buf line = {0};
+  quadra_arena msg_a = {0};
+  m.ap = &msg_a;
   int ch;
-  quadra_arena keep = m.a;
   while ((ch = getchar()) != EOF) {
     if (ch != '\n') {
       quadra_buf_putc(&line, (char)ch);
@@ -626,17 +723,18 @@ int quadra_mcp_main(int argc, char **argv) {
     }
     if (!line.n) continue;
     quadra_err e = {0};
-    qj *msg = qj_parse(&m.a, line.p, line.n, &e);
+    qj *msg = qj_parse(m.ap, line.p, line.n, &e);
     line.n = 0;
-    qj *out = msg ? handle(&m, msg) : resp(&m.a, 0, 0, -32700, "Parse error");
+    qj *out = msg ? handle(&m, msg) : resp(m.ap, 0, 0, -32700, "Parse error");
     if (out) {
-      char *t = qj_text(&m.a, out);
+      char *t = qj_text(m.ap, out);
       fputs(t, stdout);
       fputc('\n', stdout);
       fflush(stdout);
     }
+    quadra_arena_reset(&msg_a);
   }
-  (void)keep;
+  quadra_arena_reset(&arena);
   quadra_buf_free(&line);
   return 0;
 }

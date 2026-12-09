@@ -271,7 +271,7 @@ void quadra_head_changed(quadra_app *app) {
   pthread_mutex_unlock(&app->mu);
 }
 
-int quadra_wait_seq(quadra_app *app, long long *seq, int head, double timeout_ms) {
+int quadra_wait_seq(quadra_app *app, long long *seq, int head, double timeout_ms, const int *cancel) {
   struct timeval now;
   gettimeofday(&now, 0);
   long long ns = (long long)now.tv_usec * 1000 + (long long)(timeout_ms * 1e6);
@@ -280,7 +280,7 @@ int quadra_wait_seq(quadra_app *app, long long *seq, int head, double timeout_ms
   long long *ctr = head ? &app->head_seq : &app->ev_seq;
   if (*seq < 0) *seq = *ctr;
   int got = 0;
-  while (*ctr <= *seq && !app->stopping)
+  while (*ctr <= *seq && !app->stopping && !(cancel && !*cancel))
     if (pthread_cond_timedwait(&app->cv, &app->mu, &until)) break;
   got = *ctr > *seq;
   *seq = *ctr;
@@ -296,11 +296,12 @@ void quadra_sync_graphs(quadra_ctx *x) {
   long long since = x->app->graphs_v;
   pthread_mutex_unlock(&x->app->mu);
   if (h == since) return;
-  qj *r;
+  qj *r, *add = qj_arr(A_);
   QJ_EACH(i, r, Q(x, "select distinct unnest(graphs) as k from vmeta where version > $1", quadra_i(x, since))) {
     const char *k = qj_gs(r, "k");
-    if (k && !quadra_cfg_graph(c, k) && quadra_cfg_dynamic_key(c, k)) quadra_cfg_add_graph(c, k, 0);
+    if (k && !quadra_cfg_graph(c, k) && quadra_cfg_dynamic_key(c, k)) qj_push(add, qj_get(r, "k"));
   }
+  quadra_cfg_add_graphs(c, add);
   pthread_mutex_lock(&x->app->mu);
   x->app->graphs_v = h;
   pthread_mutex_unlock(&x->app->mu);
