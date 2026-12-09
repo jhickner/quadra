@@ -66,6 +66,7 @@ FIXTURE_CONFIG = "pilot/fixture/config.yaml"
 SEEDS = {"pilot": (FIXTURE_CONFIG, "pilot/fixture"), "dgs_fw": ("examples/two-teams/firmware.yaml", "examples/two-teams/firmware"),
          "dgs_ce": ("examples/two-teams/ce.yaml", "examples/two-teams/ce")}
 TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "teammcp", "pin", "deploy", "vector"]
+BULK_GROUPS = ["bulk", "stream"]
 
 
 def seed_hash(schema="pilot"):
@@ -2402,6 +2403,22 @@ async def g_vector(T):
         sql = json.loads(rest or b"{}").get("sql", "")
         check(head.startswith(b"0 ") and "quadra_similar(" in sql and "quad" in sql and ";" not in sql.strip().rstrip(";"),
               f"vector: the translation emits one SQL statement joining quads with quadra_similar() {head} {sql[:200]}")
+        before = (await j(await ce.get("/api/embeddings"))).get("terms", 0)
+        ttl = (f"@prefix ce: <{CEO}> . @prefix t: <{TK}> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix up: <https://example.org/onto/upper#> .\n"
+               't:T-2001 a ce:Ticket ; rdfs:label "Fan speed stuck at maximum after resume" ; ce:severity ce:Low ; ce:status "open" ;\n'
+               '  up:observedIn <https://example.org/data/firmware/release/1.2.4> ; ce:hasLog <https://example.org/data/ce/log/L-2001> .\n')
+        r = await ce.post("/api/load?graph=tickets", content=ttl.encode(), headers={"Content-Type": "text/turtle"})
+        ld = await j(r)
+        st = {}
+        for _ in range(200):
+            st = await j(await ce.get("/api/embeddings"))
+            if st.get("terms", 0) > before:
+                break
+            await asyncio.sleep(0.05)
+        got, rq = await rows('SELECT ?t WHERE { ?t a ce:Ticket } ORDER BY DESC(quadra:similar(?t, "cooling fan runs at full speed")) LIMIT 1')
+        check(r.status_code == 201 and ld.get("adds") == 6 and st.get("terms", 0) > before and [x[0].rsplit("/", 1)[1] for x in got] == ["T-2001"],
+              f"vector: terms from a bulk load get embedded by the background queue {r.status_code} {str(ld)[:200]} {before} {st} {got}")
+        await ce.post("/api/admin/reset", json={"mark": "seed"})
         r = await j(await T.A.as_("dev-fw-lead").post("/api/query", json={"query": "PREFIX quadra: <urn:quadra:> SELECT ?s WHERE { BIND(quadra:similar(<urn:x>, \"rail\") AS ?s) }"}))
         check(not r.get("error") and r.get("rows") == [[None]], f"vector: a term without an embedding leaves the score unbound {r}")
         d = json.loads(subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=ROOT, capture_output=True, text=True).stdout or "{}") if shutil.which("docker") else {}
@@ -2445,9 +2462,271 @@ async def run_teams(groups, db, port):
     return seeded
 
 
+COMP = "https://example.org/fw/component/"
+SHP = "https://example.org/fw/shapes/"
+BULK_N = 20000
+BULK_SHAPES = f"""@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix comp: <{COMP}> .
+@prefix shapes: <{SHP}> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+shapes:WidgetShape a sh:NodeShape ; sh:targetClass comp:Widget ;
+  sh:property [ sh:path comp:name ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path comp:size ; sh:datatype xsd:integer ] ;
+  sh:property [ sh:path comp:part ; sh:class comp:Part ] ;
+  sh:property [ sh:path comp:code ; sh:pattern "^W-[0-9]+$" ] .
+"""
+RDF_T = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
+XINT = "http://www.w3.org/2001/XMLSchema#integer"
+
+
+def bulk_data(d):
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "widgets.nt")
+    with open(p, "w") as f:
+        for k in range(100):
+            f.write(f"<{COMP}P-{k}> {RDF_T} <{COMP}Part> .\n")
+        for i in range(BULK_N):
+            w = f"<{COMP}W-{i}>"
+            f.write(f'{w} {RDF_T} <{COMP}Widget> .\n{w} <{COMP}name> "Widget {i}" .\n{w} <{COMP}size> "{i % 97}"^^<{XINT}> .\n'
+                    f'{w} <{COMP}code> "W-{i}" .\n{w} <{COMP}part> <{COMP}P-{i % 100}> .\n')
+    files = {"shapes.ttl": BULK_SHAPES,
+             "bad.ttl": f"""@prefix comp: <{COMP}> .
+comp:W-bad1 a comp:Widget ; comp:size "big" ; comp:code "X-1" .
+comp:W-bad2 a comp:Widget ; comp:name "Two" ; comp:name "Zwei" ; comp:part comp:W-0 .
+""",
+             "syntax.ttl": f"@prefix comp: <{COMP}> .\ncomp:W-x comp:name \"open\n",
+             "a.ttl": f"@prefix comp: <{COMP}> .\ncomp:K-1 a comp:Part ; comp:name \"Part one\"@en .\ncomp:K-2 a comp:Part .\ncomp:K-3 a comp:Part ; comp:name \"Größe ✓\" .\n",
+             "b.ttl": f"@prefix comp: <{COMP}> .\ncomp:K-1 a comp:Part ; comp:name \"Part one\"@en .\ncomp:K-4 a comp:Part .\n"}
+    for n, t in files.items():
+        with open(os.path.join(d, n), "w") as f:
+            f.write(t)
+    return p
+
+
+def rss_kb(pid):
+    r = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True)
+    return int(r.stdout.strip() or 0)
+
+
+class Bulk:
+    def __init__(self, db, port):
+        self.db = db
+        self.port = free_port(port)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.dir = os.path.join(SHOTS, "bulk")
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_SCHEMA="pilot_bulk", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
+        self.proc = None
+
+    async def cli(self, *args):
+        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", "pilot_bulk", *args], cwd=ROOT, env=self.env,
+                                       capture_output=True, text=True)
+
+    async def start(self):
+        self.nt = await asyncio.to_thread(bulk_data, self.dir)
+        r = await self.cli("init", "--reset")
+        check(r.returncode == 0, f"bulk: init scratch schema {r.stderr[-300:]}")
+        self.proc = subprocess.Popen([PY, "-m", "onto.cli", "--schema", "pilot_bulk", "serve", "--port", str(self.port)], cwd=ROOT, env=self.env,
+                                     stdout=open(os.path.join(SHOTS, "server-bulk.log"), "w"), stderr=subprocess.STDOUT)
+        if not await wait_http(self.base + "/api/login/fixtures", self.proc):
+            raise RuntimeError("bulk server did not start " + open(os.path.join(SHOTS, "server-bulk.log")).read()[-500:])
+        self.A = Api(self.base)
+        self.c = self.A.as_("dev-admin")
+        gs = (await j(await self.c.get("/api/graphs"))).get("graphs") or (await j(await self.c.get("/api/graphs"))).get("items") or []
+        self.giri = {g["key"]: g["iri"] for g in gs if isinstance(g, dict) and "key" in g and "iri" in g}
+
+    async def close(self):
+        if getattr(self, "A", None):
+            await self.A.close()
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+    async def count(self, q):
+        r = await self.c.post("/sparql", content=q, headers={"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"})
+        b = r.json()["results"]["bindings"]
+        return int(b[0]["n"]["value"]) if b else None
+
+
+async def g_bulk(B):
+    c = B.c
+    r = await B.cli("load", "--help")
+    check(r.returncode == 0 and "--replace" in r.stdout and "--graph" in r.stdout, "bulk: load --help lists --graph and --replace")
+    with open(os.path.join(B.dir, "shapes.ttl"), "rb") as f:
+        r = await c.post("/api/load?graph=core/shapes", content=f.read(), headers={"Content-Type": "text/turtle"})
+    sh = await j(r)
+    check(r.status_code == 201 and sh.get("applied") and sh.get("adds", 0) >= 14, f"bulk: API load of the shapes graph {r.status_code} {str(sh)[:300]}")
+    t = time.monotonic()
+    r = await B.cli("load", B.nt, "--graph", "hw/power")
+    wall = time.monotonic() - t
+    res = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
+    want = BULK_N * 5 + 100
+    ok = check(res.get("applied") and res.get("statements") == want and res.get("adds") == want and res.get("retires") == 0,
+               f"bulk: CLI load of {want} quads applies as one version {r.stdout[-300:]} {r.stderr[-300:]}")
+    if ok:
+        ms = res["ms"]
+        B.rate = want / (ms["total"] / 1000)
+        print(f"  bulk load: {want} quads, engine {ms['total'] / 1000:.2f}s (parse {ms['parse']}ms, write {ms['write']}ms, shacl {ms['check']}ms) "
+              f"= {B.rate:,.0f} quads/s; ix {ms.get('index', 0)}ms; CLI wall {wall:.2f}s = {want / wall:,.0f} quads/s", flush=True)
+    import psycopg
+    with psycopg.connect(B.db, autocommit=True) as db:
+        row = db.execute("""select c.action, jsonb_array_length(c.edits), c.adds, c.edit_hash, m.kind, m.adds, v.adds, encode(ch.edit_hash, 'hex'),
+                                   (select count(*) from pilot_bulk.feed f where f.version = v.id), (select count(*) from pilot_bulk.edit e where e.version = v.id)
+                            from pilot_bulk.cs c join pilot_bulk.vmeta m on m.cs = c.id join pilot_bulk.version v on v.id = m.version
+                            join pilot_bulk.changeset ch on ch.id = v.id where c.applied_version = %s""", (res.get("version", -1),)).fetchone()
+    check(row and row[0] == "bulkLoad" and row[1] == 0 and row[2] == want and row[3] == res.get("hash") and row[4] == "load" and row[5] == want
+          and row[6] == want and row[7] == res.get("hash") and row[8] == 1 and row[9] == want,
+          f"bulk: one history entry with counts and the streamed hash, no per-edit JSON in cs.edits {row}")
+    vs = await j(await c.get("/api/versions?size=1"))
+    top = (vs.get("items") or [{}])[0]
+    check(top.get("action") == "bulkLoad" and top.get("adds") == want and top.get("kind") == "load", f"bulk: versions list shows the load {top}")
+    n = await B.count(f"SELECT (COUNT(?w) AS ?n) WHERE {{ ?w a <{COMP}Widget> }}")
+    check(n == BULK_N, f"bulk: SPARQL sees every loaded widget {n}")
+    s = await j(await c.get("/api/search?q=W-19999"))
+    check(any(i.get("iri") == f"{COMP}W-19999" for i in s.get("items", [])), f"bulk: the term index catches up with the load {[i.get('iri') for i in s.get('items', [])][:3]}")
+    r = await B.cli("load", B.nt, "--graph", "hw/power")
+    again = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
+    check(again.get("applied") and again.get("adds") == 0 and again.get("hash") == res.get("hash"), f"bulk: reloading the same file adds nothing and hashes the same {str(again)[:200]}")
+    head = (await j(await c.get("/api/versions/head"))).get("version")
+    with open(os.path.join(B.dir, "bad.ttl"), "rb") as f:
+        r = await c.post("/api/load?graph=hw/power", content=f.read(), headers={"Content-Type": "text/turtle"})
+    bad = await j(r)
+    det = ((bad.get("checks") or [{}])[0]).get("details") or []
+    kinds = sorted({(d.get("focus_iri", "").rsplit("/", 1)[-1], d.get("kind")) for d in det})
+    check(r.status_code == 422 and kinds == [("W-bad1", "datatype"), ("W-bad1", "minCount"), ("W-bad1", "pattern"), ("W-bad2", "class"), ("W-bad2", "maxCount")],
+          f"bulk: SHACL in SQL rejects the load with each violation {r.status_code} {kinds} {str(bad)[:300]}")
+    head2 = (await j(await c.get("/api/versions/head"))).get("version")
+    n = await B.count(f"SELECT (COUNT(*) AS ?n) WHERE {{ <{COMP}W-bad2> ?p ?o }}")
+    check(head2 == head and n == 0, f"bulk: a rejected load rolls back {head} {head2} {n}")
+    with open(os.path.join(B.dir, "syntax.ttl"), "rb") as f:
+        r = await c.post("/api/load?graph=hw/power", content=f.read(), headers={"Content-Type": "text/turtle"})
+    check(r.status_code == 400 and "syntax error" in r.text, f"bulk: a syntax error rejects the load {r.status_code} {r.text[:200]}")
+    r = await B.cli("load", os.path.join(B.dir, "a.ttl"), "--graph", "source/moda-code")
+    a1 = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    r = await B.cli("load", os.path.join(B.dir, "b.ttl"), "--graph", "source/moda-code", "--replace")
+    b1 = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    check(a1.get("adds") == 5 and b1.get("adds") == 1 and b1.get("retires") == 3, f"bulk: --replace retires what the new file leaves out {str(a1)[:120]} {str(b1)[:160]}")
+    gi = B.giri.get("source/moda-code", "")
+    old = await B.count(f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{gi}> {{ ?s ?p ?o }} }}")
+    r = await c.post(f"/sparql?version={a1.get('version')}", content=f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{gi}> {{ ?s ?p ?o }} }}",
+                     headers={"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"})
+    was = int(r.json()["results"]["bindings"][0]["n"]["value"]) if r.status_code == 200 else None
+    check(old == 3 and was == 5, f"bulk: retired quads stay queryable as of the earlier version {old} {was}")
+    nq = os.path.join(B.dir, "q.nq")
+    with open(nq, "w") as f:
+        f.write(f'<{COMP}K-9> {RDF_T} <{COMP}Part> <{B.giri.get("hw/power", "")}> .\n')
+    r = await B.cli("load", nq)
+    q1 = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    with open(nq, "w") as f:
+        f.write(f'<{COMP}K-8> {RDF_T} <{COMP}Part> <https://example.org/elsewhere> .\n')
+    r = await B.cli("load", nq)
+    q2 = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    check(q1.get("adds") == 1 and "outside its target graphs" in (q2.get("error") or ""), f"bulk: N-Quads keep their graph and only configured graphs take writes {str(q1)[:120]} {q2}")
+    r = await B.A.as_("dev-contributor").post("/api/load?graph=hw/power", content=b"<urn:a> <urn:b> <urn:c> .", headers={"Content-Type": "application/n-triples"})
+    check(r.status_code == 403, f"bulk: only the board bulk-loads {r.status_code}")
+    pg = B.giri.get("hw/power", "")
+    up = (f'INSERT {{ GRAPH <{pg}> {{ ?w <{COMP}tag> "t" }} }} WHERE {{ ?w a <{COMP}Widget> }} ; '
+          f'INSERT DATA {{ GRAPH <{pg}> {{ <{COMP}Z-zzzzz> a <{COMP}Widget> }} }}')
+    r = await c.post("/api/validate", json={"action": "sparqlUpdate", "params": {"update": up}})
+    v = await j(r)
+    shc = next((x for x in v.get("checks", []) if x.get("name") == "SHACL"), {})
+    foc = [d.get("focus_iri") for d in shc.get("details", [])]
+    check(shc.get("state") == "failure" and foc == [f"{COMP}Z-zzzzz"], f"bulk: change-set SHACL checks every subject past 2,000 {shc.get('summary')} {foc[:3]}")
+
+
+async def g_stream(B):
+    c = B.c
+    sel = f"SELECT ?w ?name WHERE {{ ?w a <{COMP}Widget> ; <{COMP}name> ?name }}"
+    hq = {"Content-Type": "application/sparql-query"}
+    r = await c.post("/sparql", content=sel, headers=dict(hq, Accept="application/sparql-results+json"))
+    b = r.json()["results"]["bindings"] if r.status_code == 200 else []
+    check(r.headers.get("x-onto-streamed") == "1" and len(b) == BULK_N and b[0]["w"]["type"] == "uri",
+          f"stream: SPARQL JSON returns all {BULK_N} rows past the 10,000-row page {r.status_code} {len(b)} {r.text[:200]}")
+    r = await c.post("/sparql", content=sel, headers=dict(hq, Accept="text/csv"))
+    lines = r.text.split("\r\n")
+    check(lines[0] == "w,name" and len([x for x in lines if x]) == BULK_N + 1, f"stream: CSV streams every row {lines[:2]} {len(lines)}")
+    r = await c.post("/sparql", content=sel, headers=dict(hq, Accept="text/tab-separated-values"))
+    lines = r.text.split("\n")
+    check(lines[0] == "?w\t?name" and len([x for x in lines if x]) == BULK_N + 1, f"stream: TSV streams every row {lines[:2]}")
+    r = await c.post("/sparql", content=sel + " LIMIT 5", headers=dict(hq, Accept="application/sparql-results+xml"))
+    import xml.etree.ElementTree as ET
+    try:
+        n = len(ET.fromstring(r.content).findall(".//{http://www.w3.org/2005/sparql-results#}result"))
+    except ET.ParseError:
+        n = -1
+    check(n == 5, f"stream: SPARQL XML parses {n} {r.text[:200]}")
+    r = await c.post("/sparql", content=f"ASK {{ <{COMP}W-7> a <{COMP}Widget> }}", headers=dict(hq, Accept="application/sparql-results+json"))
+    check(r.status_code == 200 and r.json().get("boolean") is True, f"stream: ASK answers true {r.text[:200]}")
+    r = await c.post("/sparql", content=f"ASK {{ <{COMP}W-x> a <{COMP}Widget> }}", headers=dict(hq, Accept="text/csv"))
+    check(r.text == "false\n", f"stream: ASK as CSV answers false {r.text[:50]}")
+    one = f"CONSTRUCT {{ ?w ?p ?o }} WHERE {{ VALUES ?w {{ <{COMP}W-3> <{COMP}W-4> }} ?w ?p ?o }}"
+    import rdflib
+    got = {}
+    for acc, fmt in (("text/turtle", "turtle"), ("application/n-triples", "nt"), ("application/n-quads", "nquads"), ("application/ld+json", "json-ld")):
+        r = await c.post("/sparql", content=one, headers=dict(hq, Accept=acc))
+        try:
+            got[fmt] = len(rdflib.Dataset().parse(data=r.text, format=fmt)) if fmt in ("nquads", "json-ld") else len(rdflib.Graph().parse(data=r.text, format=fmt))
+        except Exception as e:
+            got[fmt] = f"{type(e).__name__}: {str(e)[:80]}"
+    check(all(v == 10 for v in got.values()), f"stream: CONSTRUCT parses as Turtle, N-Triples, N-Quads and JSON-LD {got}")
+    exp = f"CONSTRUCT {{ ?s ?p ?o }} WHERE {{ GRAPH <{B.giri.get('hw/power', '')}> {{ ?s ?p ?o }} }}"
+    base = rss_kb(B.proc.pid)
+    peak = [base]
+    stop = asyncio.Event()
+
+    async def sample():
+        while not stop.is_set():
+            peak[0] = max(peak[0], await asyncio.to_thread(rss_kb, B.proc.pid))
+            await asyncio.sleep(0.01)
+
+    st = asyncio.ensure_future(sample())
+    t = time.monotonic()
+    n = size = 0
+    async with httpx.AsyncClient(base_url=B.base, headers={"Authorization": "Bearer dev-admin", "Accept-Encoding": "identity"}, timeout=120) as cl:
+        async with cl.stream("POST", "/sparql", content=exp, headers=dict(hq, Accept="application/n-triples")) as r:
+            async for chunk in r.aiter_bytes():
+                size += len(chunk)
+                n += chunk.count(b"\n")
+    dt = time.monotonic() - t
+    stop.set()
+    await st
+    want = BULK_N * 5 + 101
+    grow = (peak[0] - base) / 1024
+    print(f"  stream export: {n} triples, {size / 1e6:.1f} MB in {dt:.2f}s ({n / dt:,.0f} triples/s); server RSS {base / 1024:.0f} MB -> peak {peak[0] / 1024:.0f} MB (+{grow:.1f} MB)", flush=True)
+    check(n == want and grow < max(24.0, size / 1e6 / 4), f"stream: a {n}-triple CONSTRUCT export streams with flat server memory (+{grow:.1f} MB for {size / 1e6:.1f} MB)")
+    r = await c.post("/api/query", json={"query": sel, "size": 100, "page": 2})
+    u = await j(r)
+    check(u.get("truncated") is True and u.get("total") == 10000 and len(u.get("rows", [])) == 100 and u.get("page") == 2,
+          f"stream: the UI query keeps its 10,000-row cap and pages {u.get('total')} {u.get('truncated')} {len(u.get('rows', []))}")
+    r = await c.post("/sparql", content=sel, headers=hq)
+    check(r.headers.get("x-onto-truncated") == "1" and "x-onto-streamed" not in r.headers, f"stream: clients without a SPARQL Accept keep the capped answer {dict(r.headers)}")
+
+
+async def run_bulk(groups, db, port):
+    B = Bulk(db, port)
+    try:
+        t = time.monotonic()
+        await B.start()
+        print(f"bulk setup {time.monotonic() - t:.1f}s, server {B.base}", flush=True)
+        for g, fn in (("bulk", g_bulk), ("stream", g_stream)):
+            if g not in groups and not (g == "bulk" and "stream" in groups):
+                continue
+            t = time.monotonic()
+            try:
+                await fn(B)
+            except Exception as e:
+                import traceback
+                check(False, f"group {g} raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await B.close()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(GROUPS + BULK_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + BULK_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -2559,6 +2838,12 @@ async def main():
             srv.wait(5)
         except subprocess.TimeoutExpired:
             srv.kill()
+    bgroups = [g for g in groups if g in BULK_GROUPS]
+    if bgroups:
+        try:
+            await run_bulk(bgroups, a.db, a.port + 200)
+        except Exception as e:
+            check(False, f"bulk raised {type(e).__name__}: {str(e)[:400]}")
     if tgroups:
         try:
             seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded

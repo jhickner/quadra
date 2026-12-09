@@ -6,6 +6,7 @@ import re
 
 import httpx
 
+from . import shacl
 from . import terms
 from .engine import EngineError
 from .store import action_label
@@ -345,12 +346,12 @@ class Changes:
             return f"Add citation {nm(t)} · {nm(params.get('source'))}"
         return f"{lab} {nm(t)}".strip()
 
-    async def stage(self, text, person, checks=(), mode="stage", expect=None, action=None, params=None):
-        board = self.cfg.board in person.get("groups", []) or person.get("_system")
+    async def stage(self, text, person, checks=(), mode="stage", expect=None, action=None, params=None, sqlcheck=None):
         allow = list(self.cfg.load_allowlist)
         allow.append("file://" + self.adir + "/")
         try:
-            return await self.engine.call("update", list((text,) + tuple(checks)), schema=self.a.schema, mode=mode, expect=expect,
+            return await self.engine.call("update", list((text,) + tuple(checks) + ((sqlcheck,) if sqlcheck else ())), schema=self.a.schema, mode=mode,
+                                          expect=expect, sqlcheck="1" if sqlcheck else None,
                                           allow_load=" ".join(allow), graph_map=self.graph_map(), union_default="1", base=self.cfg.instance.get("base_iri", ""),
                                           action=action, params=json.dumps(params, separators=(",", ":")) if params else None)
         except EngineError as e:
@@ -378,8 +379,8 @@ class Changes:
                     cls = "breaking"
         return sorted(graphs), sorted(subjects), cls
 
-    async def shape_checks(self, subjects):
-        rows = self.a.ontologies.active.shape_rows() if self.a.ontologies.active else await self.a.sparql_rows("""
+    async def shape_rows(self):
+        return self.a.ontologies.active.shape_rows() if self.a.ontologies.active else await self.a.sparql_rows("""
             PREFIX sh: <http://www.w3.org/ns/shacl#>
             PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
             SELECT ?shape ?tc ?path ?min ?max ?dt ?cls ?pat ?ps ?slabel ?msg WHERE {
@@ -387,13 +388,14 @@ class Changes:
                 OPTIONAL { ?ps sh:minCount ?min } OPTIONAL { ?ps sh:maxCount ?max } OPTIONAL { ?ps sh:datatype ?dt }
                 OPTIONAL { ?ps sh:class ?cls } OPTIONAL { ?ps sh:pattern ?pat }
                 OPTIONAL { ?shape rdfs:label ?slabel } OPTIONAL { ?ps sh:message ?msg } } }""")
-        if not rows or not subjects:
-            return [], 0
-        pairs = self.shape_queries(rows, subjects)
-        return pairs, len(pairs)
+
+    def shape_violations(self, names, out, edits):
+        if "error" in out:
+            return [{"shape": None, "kind": "shacl", "error": out["error"]}]
+        return [self.violation(names[int(row[0])][0], names[int(row[0])][1], names[int(row[0])][2], row[1:], edits) for row in out["rows"]]
 
     def shape_queries(self, rows, subjects, limit=None):
-        vv = "VALUES ?this {{ {} }} ".format(" ".join(f"<{s}>" for s in subjects[:2000] if terms.is_iri(s))) if subjects is not None else ""
+        vv = "VALUES ?this {{ {} }} ".format(" ".join(f"<{s}>" for s in subjects if terms.is_iri(s))) if subjects is not None else ""
         lim = f" LIMIT {limit}" if limit else ""
         qs, names = [], []
         for r in rows:
@@ -454,16 +456,14 @@ class Changes:
         res = await self.stage(text, person)
         graphs, subjects, cls = self.analyse(res, text, spec_class)
         checks = []
-        pairs, n = await self.shape_checks([s for s in subjects if self.cfg.graph_key_for(s)])
-        violations = []
-        if pairs:
-            res2 = await self.stage(text, person, checks=[q for q, _ in pairs])
-            for (q, (r, kind, val)), out in zip(pairs, res2["checks"]):
-                if "error" in out:
-                    violations.append({"shape": r["shape"], "kind": kind, "error": out["error"]})
-                    continue
-                for row in out["rows"]:
-                    violations.append(self.violation(r, kind, val, row, res["edits"]))
+        focus = [s for s in subjects if self.cfg.graph_key_for(s)]
+        violations, n = [], 0
+        rows = await self.shape_rows() if focus else []
+        sql, names = shacl.sql_checks(rows, shacl.focus_iris(focus)) if rows else (None, [])
+        if sql:
+            n = len(names)
+            res2 = await self.stage(text, person, sqlcheck=sql)
+            violations = self.shape_violations(names, res2["checks"][-1], res["edits"])
         fis = list({v["focus_iri"] for v in violations if v.get("focus_iri")})
         if fis:
             known = {r["iri"] for r in await self.store.q("select iri from ix where iri = any(%s)", (fis,))}
@@ -876,6 +876,64 @@ class Changes:
                 await self.back_to_review(c, "Edits differ on latest", res)
                 return
             await self.after_apply([c], res)
+
+    SYNTAX = {"ttl": "ttl", "turtle": "ttl", "nt": "nt", "ntriples": "nt", "nq": "nq", "nquads": "nq", "trig": "trig"}
+
+    POST_SQL = """with g as (select coalesce(array_agg(distinct coalesce(m.value, t.lex)), '{}') as keys from (select distinct g from ld_q where g <> 0) x
+                   join term t on t.id = x.g left join jsonb_each_text($6::jsonb) m on m.key = t.lex),
+                  c as (insert into cs (title, action, params, author, author_kind, base_version, status, adds, retires, edit_hash, graphs, checks,
+                                        applied_version, gating, created, updated)
+                        select $7::text, 'bulkLoad', $8::jsonb || jsonb_build_object('statements', $5::bigint, 'hash', $4::text), $9::text, $10::text,
+                               $1::bigint - 1, 'applied', $2::int, $3::int, $4::text, g.keys, $11::jsonb, $1::bigint, '{shacl}', $12::timestamptz,
+                               $12::timestamptz from g returning id, graphs)
+                  insert into vmeta (version, cs, title, author, action, kind, graphs, adds, retires, config, at)
+                  select $1::bigint, c.id, $7::text, $9::text, 'bulkLoad', 'load', c.graphs, $2::int, $3::int, (select max(id) from app_config), $12::timestamptz
+                  from c"""
+
+    async def bulk_load(self, paths, person, graph=None, replace=False, syntax=None, title=None, params=None):
+        if not (self.cfg.board in person.get("groups", []) or person.get("_system")):
+            raise Rejected("bulk loads need the ontology board", 403)
+        syn = self.SYNTAX.get((syntax or "").lower().lstrip(".")) if syntax else None
+        if syntax and not syn:
+            raise Rejected(f"unknown syntax {syntax}; use ttl, nt, nq or trig")
+        gi = await self.graph_param(graph, person) if graph else None
+        if gi and (self.cfg.graph_by_iri[gi].get("read_only") or self.cfg.graph_by_iri[gi].get("ontology")):
+            raise Rejected(f"graph {graph} is read-only", 403)
+        writable = {g["iri"]: g["key"] for g in self.cfg.graphs.values() if g.get("iri") and not g.get("read_only") and not g.get("ontology")}
+        rows = await self.shape_rows()
+        sql, names = shacl.sql_checks(rows, "select id from ld_focus") if rows else (None, [])
+        n = len(names)
+        title = title or ("Bulk load" + (f" into {self.cfg.graph_by_iri[gi]['key']}" if gi else ""))
+        checks = [{"name": "SHACL", "state": "success", "summary": f"SHACL {n}/{n}", "details": [], "label": f"SHACL {n}/{n}"}]
+        pv = dict(params or {}, graph=gi, replace=bool(replace), files=len(paths))
+        post = [json.dumps(writable), title, json.dumps(pv), person["id"], self.cfg.kind_of(person) or "human", json.dumps(checks), self.now().isoformat()]
+        parts = list(paths) + ([sql] if sql else []) + [self.POST_SQL] + post
+        async with self.lock:
+            try:
+                res = await self.engine.call("load", parts, schema=self.a.schema, files=len(paths), graph=gi, graphs=" ".join(writable),
+                                             syntax=syn, replace="1" if replace else None, check="1" if sql else None, post=len(post),
+                                             params=json.dumps(pv, separators=(",", ":")))
+            except EngineError as e:
+                raise Rejected(e.body.get("error", "load failed"), 400)
+            if not res["applied"]:
+                v = self.shape_violations(names, res["check"], [])
+                failed = len({(x.get("shape"), x.get("kind"), x.get("path")) for x in v})
+                raise Rejected(f"{len(v)} shape violation" + ("s" if len(v) != 1 else "") + " · load rolled back", 422,
+                               {"checks": [{"name": "SHACL", "state": "failure", "summary": f"SHACL {n - failed}/{n}", "details": v[:50]}],
+                                "statements": res["statements"], "ms": res["ms"]})
+            v = res["version"]
+            cid = (await self.store.q1("select cs from vmeta where version = %s", (v,)))["cs"]
+            t = asyncio.get_running_loop().time()
+            self.store._ids.clear()
+            await self.store.index()
+            res["ms"]["index"] = round((asyncio.get_running_loop().time() - t) * 1000)
+        await self.event("cs.applied", cid, {"version": v})
+        await self.event("head.moved", cid, {"version": v})
+        self.a.head_changed()
+        self.a.publish()
+        res.update(changeset=ref(cid), id=cid, checks=checks)
+        res.pop("check", None)
+        return res
 
     async def after_apply(self, rows, res, title=None, kind="change"):
         v = res["version"]

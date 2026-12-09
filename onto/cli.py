@@ -68,6 +68,12 @@ def main(argv=None):
     i.add_argument("--example", help="example directory, e.g. examples/two-teams/firmware")
     i.add_argument("--reset", action="store_true", help="drop the dataset schema first")
     i.add_argument("--if-empty", action="store_true", help="seed the example only when the dataset holds no data versions")
+    ld = sub.add_parser("load", help="bulk-load RDF files as one version: streamed through COPY, SHACL-checked in SQL, rolled back on violations")
+    ld.add_argument("files", nargs="+", help="Turtle, N-Triples, N-Quads or TriG files")
+    ld.add_argument("--graph", help="target graph key or IRI for triples (quads keep their own graph)")
+    ld.add_argument("--replace", action="store_true", help="retire quads in the loaded graphs that the files leave out")
+    ld.add_argument("--syntax", choices=["ttl", "nt", "nq", "trig"], help="syntax (default from the file extension)")
+    ld.add_argument("--title", help="version title")
     sub.add_parser("embed", help="embed the label and definition of every term for quadra:similar(); serve keeps them current")
     d = sub.add_parser("db", help="start or stop the local Postgres cluster in var/pg")
     d.add_argument("action", choices=["start", "stop"])
@@ -113,6 +119,8 @@ def main(argv=None):
         return asyncio.run(init(cfg, a))
     if a.cmd == "embed":
         return asyncio.run(embed_cmd(cfg, a))
+    if a.cmd == "load":
+        return asyncio.run(load_cmd(cfg, a))
     if a.cmd == "ontology":
         return asyncio.run(ontology_cmd(cfg, a))
     if a.cmd == "serve":
@@ -203,6 +211,23 @@ def code_cmd(cfg, a):
         return 1
     print(json.dumps(r, default=str))
     return 3 if a.tool == "lint" and r["failures"] else 0
+
+
+async def load_cmd(cfg, a):
+    from .changes import Rejected
+    app = App(cfg, a.db, a.schema, a.engine, register=False, pin_sync=False)
+    await app.start()
+    try:
+        who = {"id": "cli", "_system": True, "groups": [cfg.board]}
+        res = await app.changes.bulk_load([os.path.abspath(f) for f in a.files], who, graph=a.graph, replace=a.replace, syntax=a.syntax, title=a.title,
+                                          params={"filename": " ".join(os.path.basename(f) for f in a.files)})
+        print(json.dumps(res, default=str))
+        return 0
+    except Rejected as e:
+        print(json.dumps(dict({"error": str(e)}, **(e.extra or {})), default=str))
+        return 3
+    finally:
+        await app.stop()
 
 
 async def embed_cmd(cfg, a):

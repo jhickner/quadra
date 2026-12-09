@@ -11,7 +11,7 @@ import os
 import time
 from xml.sax.saxutils import escape as xesc
 
-from psycopg.rows import dict_row
+from psycopg.rows import dict_row, tuple_row
 from psycopg_pool import AsyncConnectionPool
 from starlette.applications import Starlette
 from starlette.middleware.gzip import GZipMiddleware
@@ -191,6 +191,40 @@ class App:
         if version is not None and version_cache:
             self.cache[key] = r
         return r
+
+    async def rewrite(self, text, lim):
+        if not re.search(r"SERVICE", text, re.I):
+            return text, None
+        eps = await self.catalog.endpoints() if self.catalog.on else {}
+        eps.update({u: {} for u in (self.cfg.raw.get("federation") or {}).get("endpoints", [])})
+        try:
+            return await federate.rewrite(text, set(eps), self.catalog.peer_token, timeout=lim["timeout_ms"] / 1000)
+        except federate.FederationError as e:
+            raise EngineError({"error": str(e)})
+
+    async def stream(self, text, person, version=None, batch=2000):
+        lim = self.cfg.limits_for(person)
+        text, _ = await self.rewrite(text, lim)
+        acl = " ".join(["default"] + self.store.readable_graphs(person))
+        await self.prepare(text)
+        plan = await self.engine.call("query", [text], schema=self.schema, union_default="1", acl=acl, as_of=version, plan="1",
+                                      timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], max_cost=lim.get("max_cost") or None,
+                                      base=self.cfg.instance.get("base_iri", ""))
+
+        async def rows():
+            async with self.pool.connection() as c:
+                async with c.transaction():
+                    await c.execute("set local join_collapse_limit = 1")
+                    await c.execute(f"set local statement_timeout = {int(lim['timeout_ms'])}")
+                    async with c.cursor(name="sparql_stream", row_factory=tuple_row) as cur:
+                        cur.itersize = batch
+                        await cur.execute(plan["sql"])
+                        while True:
+                            part = await cur.fetchmany(batch)
+                            if not part:
+                                break
+                            yield part
+        return plan, rows()
 
 
 def j(data, status=200, headers=None):
@@ -657,6 +691,106 @@ def make(app: App):
             return "".join(x), "application/sparql-results+xml"
         return json.dumps(sparql_json(r)), "application/sparql-results+json"
 
+    STREAM_TYPES = ("application/sparql-results+json", "application/sparql-results+xml", "text/csv", "text/tab-separated-values",
+                    "application/n-triples", "application/n-quads", "text/turtle", "application/ld+json")
+
+    def xml_binding(k, x):
+        t = terms.parse(x)
+        if t["type"] == "uri":
+            return f'<binding name="{k}"><uri>{xesc(t["value"])}</uri></binding>'
+        if t["type"] == "bnode":
+            return f'<binding name="{k}"><bnode>{xesc(t["value"])}</bnode></binding>'
+        a = f' xml:lang="{t["xml:lang"]}"' if "xml:lang" in t else (f' datatype="{t["datatype"]}"' if "datatype" in t else "")
+        return f'<binding name="{k}"><literal{a}>{xesc(t["value"])}</literal></binding>'
+
+    def ttl_term(nt):
+        if nt.startswith("<"):
+            q = cfg.prefixes.qname(nt[1:-1])
+            return q if q and re.fullmatch(r"[A-Za-z][\w\-.]*:[\w:][\w\-.:]*", q) and not q.endswith(".") else nt
+        return nt
+
+    def jsonld_node(s, p_, o):
+        t = terms.parse(o)
+        n = {"@id": s[1:-1] if s.startswith("<") else s}
+        if p_ == "<" + terms.RDF_TYPE + ">":
+            n["@type"] = [t["value"]]
+            return n
+        if t["type"] == "uri":
+            v = {"@id": t["value"]}
+        elif t["type"] == "bnode":
+            v = {"@id": "_:" + t["value"]}
+        else:
+            v = {"@value": t["value"]}
+            if t.get("datatype"):
+                v["@type"] = t["datatype"]
+            if t.get("xml:lang"):
+                v["@language"] = t["xml:lang"]
+        n[p_[1:-1]] = [v]
+        return n
+
+    async def stream_result(plan, rows, accept):
+        form, vs = plan["form"], plan["vars"]
+        if form in ("construct", "describe"):
+            if "ld+json" in accept:
+                mt, head, tail = "application/ld+json", "[", "]\n"
+                fmt = lambda r, first: ("" if first else ",\n") + json.dumps(jsonld_node(*r))
+            else:
+                mt = "application/n-quads" if "n-quads" in accept else "application/n-triples" if "n-triples" in accept else "text/turtle"
+                tail = ""
+                if mt == "text/turtle":
+                    head = "".join(f"@prefix {n}: <{i}> .\n" for n, i in sorted(cfg.prefixes.by_name.items())) + "\n"
+                    fmt = lambda r, first: f"{ttl_term(r[0])} {'a' if r[1] == '<' + terms.RDF_TYPE + '>' else ttl_term(r[1])} {ttl_term(r[2])} .\n"
+                else:
+                    head = ""
+                    fmt = lambda r, first: f"{r[0]} {r[1]} {r[2]} .\n"
+        elif form == "ask":
+            mt = "text/csv" if "text/csv" in accept or "tab-separated" in accept else "application/sparql-results+xml" if "results+xml" in accept else "application/sparql-results+json"
+            head = tail = ""
+            fmt = None
+        elif "text/csv" in accept or "tab-separated" in accept:
+            tsv = "tab-separated" in accept
+            mt = "text/tab-separated-values" if tsv else "text/csv"
+            head, tail = ("\t".join("?" + v for v in vs) + "\n") if tsv else (",".join(vs) + "\r\n"), ""
+
+            def fmt(r, first):
+                out = io.StringIO()
+                csv.writer(out, delimiter="\t" if tsv else ",", lineterminator="\n" if tsv else "\r\n").writerow(
+                    [(x or "") if tsv else ((terms.parse(x) or {}).get("value", "") if x else "") for x in r])
+                return out.getvalue()
+        elif "results+xml" in accept:
+            mt = "application/sparql-results+xml"
+            head = '<?xml version="1.0"?>\n<sparql xmlns="http://www.w3.org/2005/sparql-results#"><head>' + "".join(f'<variable name="{v}"/>' for v in vs) + "</head><results>\n"
+            tail = "</results></sparql>\n"
+            fmt = lambda r, first: "<result>" + "".join(xml_binding(k, x) for k, x in zip(vs, r) if x is not None) + "</result>\n"
+        else:
+            mt = "application/sparql-results+json"
+            head, tail = json.dumps({"head": {"vars": vs}})[:-1] + ', "results": {"bindings": [\n', "]}}\n"
+            fmt = lambda r, first: ("" if first else ",\n") + json.dumps({k: terms.parse(x) for k, x in zip(vs, r) if x is not None})
+
+        async def body():
+            if form == "ask":
+                b = False
+                async for part in rows:
+                    b = bool(part and part[0][0])
+                    break
+                if mt == "text/csv":
+                    yield ("true\n" if b else "false\n").encode()
+                elif "xml" in mt:
+                    yield f'<?xml version="1.0"?>\n<sparql xmlns="http://www.w3.org/2005/sparql-results#"><head></head><boolean>{"true" if b else "false"}</boolean></sparql>\n'.encode()
+                else:
+                    yield json.dumps({"head": {}, "boolean": b}).encode()
+                return
+            yield head.encode()
+            first = True
+            async for part in rows:
+                buf = []
+                for r in part:
+                    buf.append(fmt(r, first))
+                    first = False
+                yield "".join(buf).encode()
+            yield tail.encode()
+        return StreamingResponse(body(), media_type=mt, headers={"X-Onto-Truncated": "0", "X-Onto-Streamed": "1"})
+
     async def sparql_ep(req: Request):
         p = who(req)
         if not p:
@@ -682,8 +816,13 @@ def make(app: App):
             if not q:
                 return err("query or update required")
             v = await resolve_version(ver(req))
+            accept = req.headers.get("accept", "") or req.query_params.get("format", "")
+            if any(t in accept for t in STREAM_TYPES):
+                plan, rows = await app.stream(q, p, v)
+                await audit(p, "sparql", "")
+                return await stream_result(plan, rows, accept)
             r = await app.query(q, p, v)
-            body_, mt = fmt_result(r, req.headers.get("accept", "") or req.query_params.get("format", ""))
+            body_, mt = fmt_result(r, accept)
             await audit(p, "sparql", "")
             return Response(body_, media_type=mt, headers={"X-Onto-Truncated": "1" if r.get("truncated") else "0"})
         except Rejected as e:
@@ -897,6 +1036,34 @@ def make(app: App):
             return err("empty body")
         h = app.changes.put_artifact(data)
         return j({"artifact": h, "bytes": len(data)}, 201)
+
+    LOAD_TYPES = {"text/turtle": "ttl", "application/n-triples": "nt", "application/n-quads": "nq", "application/trig": "trig"}
+
+    async def bulk_load(req, p):
+        qp = req.query_params
+        syn = qp.get("syntax") or LOAD_TYPES.get(req.headers.get("content-type", "").split(";")[0].strip()) or "ttl"
+        if qp.get("artifact"):
+            path, h = app.changes.artifact_path(qp["artifact"]), qp["artifact"]
+        else:
+            tmp = os.path.join(app.changes.adir, f".load-{os.getpid()}-{time.monotonic_ns()}")
+            sha, n = hashlib.sha256(), 0
+            try:
+                with open(tmp, "wb") as f:
+                    async for chunk in req.stream():
+                        sha.update(chunk)
+                        n += len(chunk)
+                        f.write(chunk)
+                if not n:
+                    return err("empty body")
+                h = sha.hexdigest()
+                path = os.path.join(app.changes.adir, h)
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+        res = await app.changes.bulk_load([path], p, graph=qp.get("graph"), replace=qp.get("replace") in ("1", "true"), syntax=syn,
+                                          title=qp.get("title"), params={"artifact": h, "filename": os.path.basename(qp.get("filename", ""))})
+        return j(res, 201)
 
     async def artifact_get(req, p):
         path = app.changes.artifact_path(req.path_params["sha"])
@@ -1394,6 +1561,7 @@ def make(app: App):
         Route("/api/changesets/{id}", A(cs_get)),
         Route("/api/changesets/{id}/{act}", A(cs_action, "changeset"), methods=["POST"]),
         Route("/api/artifacts", A(upload, "artifact"), methods=["POST"]),
+        Route("/api/load", A(bulk_load, "load"), methods=["POST"]),
         Route("/api/artifacts/{sha}", A(artifact_get)),
         Route("/api/versions", A(versions)),
         Route("/api/versions/head", A(head)),

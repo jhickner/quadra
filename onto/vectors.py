@@ -65,6 +65,7 @@ class Vectors:
         self.doc_prefix = e.get("document_prefix", "search_document: ")
         self.query_prefix = e.get("query_prefix", "search_query: ")
         self.batch = int(e.get("batch") or 64)
+        self.queue = int(e.get("queue_batch") or 512)
         self.timeout = float(e.get("timeout_s") or 60)
         self.lock = asyncio.Lock()
         self.state = {"model": self.model, "dim": self.dim, "url": self.url, "terms": 0, "embedded": 0, "error": None}
@@ -117,18 +118,18 @@ $$;""")
             st = self.store
             try:
                 await st.x("delete from term_vec v where not exists (select 1 from ix where ix.term = v.term)")
-                rows = await st.q("""select ix.term, ix.label || case when ix.definition <> '' then E'\\n' || ix.definition else '' end as body
-                                     from ix left join term_vec v on v.term = ix.term
-                                     where v.term is null or v.h <> sha256(convert_to(ix.label || case when ix.definition <> '' then E'\\n' || ix.definition else '' end, 'UTF8'))""")
                 n = 0
-                for i in range(0, len(rows), 256):
-                    part = rows[i:i + 256]
+                while True:
+                    part = await st.q("""select ix.term, ix.label || case when ix.definition <> '' then E'\\n' || ix.definition else '' end as body
+                                         from ix left join term_vec v on v.term = ix.term
+                                         where v.term is null or v.h <> sha256(convert_to(ix.label || case when ix.definition <> '' then E'\\n' || ix.definition else '' end, 'UTF8'))
+                                         limit %s""", (self.queue,))
+                    if not part:
+                        break
                     vecs = await self.embed([self.doc_prefix + r["body"] for r in part])
-                    async with st.pool.connection() as c:
-                        async with c.cursor() as cur:
-                            await cur.executemany("""insert into term_vec (term, h, vec) values (%s, %s, %s::public.vector)
-                                                     on conflict (term) do update set h = excluded.h, vec = excluded.vec""",
-                                                  [(r["term"], h(r["body"]), vec_lit(v)) for r, v in zip(part, vecs)])
+                    await st.x("""insert into term_vec (term, h, vec) select t, h, v::public.vector from unnest(%s::bigint[], %s::bytea[], %s::text[]) z(t, h, v)
+                                  on conflict (term) do update set h = excluded.h, vec = excluded.vec""",
+                               ([r["term"] for r in part], [h(r["body"]) for r in part], [vec_lit(v) for v in vecs]))
                     n += len(part)
                 total = (await st.q1("select count(*) as n from term_vec"))["n"]
                 self.state.update(terms=total, embedded=self.state["embedded"] + n, error=None)

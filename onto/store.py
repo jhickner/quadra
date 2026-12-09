@@ -561,7 +561,7 @@ class Store:
 def action_label(key, acts):
     if key in acts:
         return acts[key].get("label", key)
-    return {"importRdf": "Import", "sparqlUpdate": "SPARQL update", "setValue": "Change value", "addValue": "Add value",
+    return {"importRdf": "Import", "bulkLoad": "Bulk load", "sparqlUpdate": "SPARQL update", "setValue": "Change value", "addValue": "Add value",
             "removeValue": "Remove value", "createTerm": "Add term", "deprecate": "Deprecate", "setStatus": "Change status",
             "attachSource": "Add citation", "map": "Add mapping", "promote": "Promote", "revert": "Revert", "migration": "Import",
             "workspace": "Workspace"}.get(key, key)

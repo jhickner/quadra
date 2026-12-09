@@ -33,7 +33,7 @@ $(SB)/lib/libsparql_pg.a: FORCE
 
 $(B)/bin/onto-engine: engine/onto-engine.c $(SB)/lib/libsparql_pg.a
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -g -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -I$(PG_INC) -o $@ $< $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm
+	$(CC) -O2 -g -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm
 
 clean:
 	rm -rf $(B)
