@@ -271,3 +271,4 @@ html[data-clock="frozen"] .wb-spin { animation: none; }
   .wb-pages .wb-ell { display: none; }
 }
 @media (max-width: 760px) { .top .themebtn { display: none; } }
+.qg-ctl[hidden], .qg-cnt[hidden] { display: none; }

@@ -3021,7 +3021,7 @@ async def g_wb_graph(browser, base, theme, w, h):
         ox, oy = f["nodes"][other]
         await pg.mouse.click(cb["x"] + ox, cb["y"] + oy)
         g = await pg.evaluate(WBQG)
-        check(g["sel"] == other and await pg.locator("#wbout .qg-sel a[data-nav]").count() == 1, f"{tag}: clicking a node selects it {g['sel']}")
+        check(g["sel"] == other and await pg.locator("#wbout .qg-sel a[data-nav]").count() == 2, f"{tag}: clicking a node selects it {g['sel']}")
         await pg.screenshot(path=os.path.join(SHOTS, "wb", f"graph-{w}-{theme}.png"))
         await pg.click("#wbview [data-v=json]")
         await pg.wait_for_selector("#wbout .wb-json .js-k")
@@ -3540,6 +3540,461 @@ async def run_bulk(groups, db, port):
             print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
     finally:
         await B.close()
+
+
+GV_FW = "https://example.org/fw/"
+GV_M = "https://example.org/fw/moda/"
+GV_C = "https://example.org/fw/moda/code/"
+GV_R = "https://example.org/fw/component/"
+GV_S = "https://example.org/fw/moda/source/"
+GV_LBL = "<http://www.w3.org/2000/01/rdf-schema#label>"
+RDFS_SEE = "http://www.w3.org/2000/01/rdf-schema#seeAlso"
+GV_FNS = ["clk_ramp_init", "clk_ramp_step", "clk_set_target", "clk_limit_check", "clk_ramp_core", "clk_ramp_abort", "clk_ramp_done", "rail_ramp_hook",
+          "clk_ramp_tick", "clk_ramp_wait", "clk_ramp_cfg", "clk_ramp_dbg"]
+GV_TICKETS = 1206
+
+
+def gv_data(d):
+    os.makedirs(d, exist_ok=True)
+    fw = lambda x: f"<{GV_FW}{x}>"
+    m = lambda x: f"<{GV_M}{x}>"
+    c = lambda x: f"<{GV_C}{x}>"
+    r = lambda x: f"<{GV_R}{x}>"
+    sp = lambda x: f"<{GV_S}{x}>"
+    lit = lambda x: '"' + str(x) + '"'
+    out = {"feature/moda": [], "source/moda-code": [], "hw/power": [], "source/moda-docs": []}
+    def t(g, s, p, o):
+        out[g].append(f"{s} {p} {o} .")
+    T = RDF_T
+    t("feature/moda", m("module-a"), T, fw("Module"))
+    t("feature/moda", m("module-a"), GV_LBL, lit("Module A"))
+    fa = m("feature-a")
+    t("feature/moda", fa, T, fw("Feature"))
+    t("feature/moda", fa, GV_LBL, lit("Feature A"))
+    t("feature/moda", fa, "<http://www.w3.org/2000/01/rdf-schema#comment>", lit("Clock ramp"))
+    t("feature/moda", fa, fw("partOf"), m("module-a"))
+    t("feature/moda", fa, fw("owner"), lit("Power team"))
+    for i in range(30):
+        f = m(f"feature-{i:02d}")
+        t("feature/moda", f, T, fw("Feature"))
+        t("feature/moda", f, GV_LBL, lit(f"Feature {i:02d}"))
+        t("feature/moda", f, fw("partOf"), m("module-a"))
+        for k in range(6):
+            fn = c(f"fn_{i:02d}_{k}")
+            t("source/moda-code", fn, T, fw("Function"))
+            t("source/moda-code", fn, GV_LBL, lit(f"fn_{i:02d}_{k}"))
+            t("feature/moda", f, fw("implementedBy"), fn)
+            t("source/moda-code", fn, fw("calls"), c(f"fn_{(i + 1) % 30:02d}_{(k + 1) % 6}"))
+    for i, n in enumerate(GV_FNS):
+        fn = c(n)
+        t("source/moda-code", fn, T, fw("Function"))
+        t("source/moda-code", fn, GV_LBL, lit(n))
+        t("source/moda-code", fn, fw("file"), lit("src/power/rail_ctrl.c"))
+        t("source/moda-code", fn, fw("line"), lit(100 + i * 28))
+        t("source/moda-code", fn, fw("owner"), lit("Power team"))
+        t("feature/moda", fa, fw("implementedBy"), fn)
+        for k in range(i % 4):
+            t("source/moda-code", fn, fw("calls"), c(GV_FNS[(i + k + 1) % len(GV_FNS)]))
+    step = c("clk_ramp_step")
+    regs = ["RAMP_CTRL", "RAMP_STEP", "CLK_STATUS", "CLK_DIV", "CLK_SRC", "PLL_LOCK", "VOLT_TGT", "RAIL_EN", "RAMP_LIM"]
+    for i, n in enumerate(regs):
+        rg = r(n)
+        t("hw/power", rg, T, fw("Register"))
+        t("hw/power", rg, GV_LBL, lit(n))
+        t("hw/power", rg, fw("address"), lit(f"0x{0x1A0 + i * 4:X}"))
+        t("hw/power", rg, fw("width"), lit(32))
+        t("source/moda-code", step if i < 3 else c(GV_FNS[i % len(GV_FNS)]), fw("writes"), rg)
+    for n in regs[3:9]:
+        t("source/moda-code", step, fw("reads"), r(n))
+    for k in range(14):
+        t("source/moda-code", step, fw("calls"), c(f"fn_{k:02d}_{k % 6}"))
+    for k in range(9):
+        t("source/moda-code", c(f"fn_{k + 10:02d}_{k % 6}"), fw("calls"), step)
+    for n in ("4.2", "4.3", "7.1"):
+        s_ = sp("spec-" + n.replace(".", "-"))
+        t("source/moda-docs", s_, T, fw("SpecSection"))
+        t("source/moda-docs", s_, GV_LBL, lit("Spec " + n))
+        t("feature/moda", fa, "<http://www.w3.org/ns/prov#wasDerivedFrom>", s_)
+    for k in range(41):
+        dd = sp(f"doc-{k:02d}")
+        t("source/moda-docs", dd, T, fw("Document"))
+        t("source/moda-docs", dd, GV_LBL, lit(f"Doc {k:02d}"))
+        t("feature/moda", fa, "<http://www.w3.org/2000/01/rdf-schema#seeAlso>", dd)
+    for k in range(GV_TICKETS):
+        tk = m(f"ticket/T-{1000 + k}")
+        t("feature/moda", tk, T, fw("Ticket"))
+        t("feature/moda", tk, GV_LBL, lit(f"T-{1000 + k}"))
+        t("feature/moda", tk, fw("affects"), fa)
+        t("feature/moda", tk, fw("affects"), m(f"feature-{k % 30:02d}"))
+        if k < 38:
+            t("feature/moda", tk, fw("affects"), step)
+    files = {}
+    for g, lines in out.items():
+        fp = os.path.join(d, g.replace("/", "-") + ".nt")
+        with open(fp, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        files[g] = fp
+    return files
+
+
+GV_GROUPS = ["gview"]
+GV_SIZES = [(1440, 900), (1024, 768), (390, 844)]
+GV_F = GV_M + "feature-a"
+GV_STEP = GV_C + "clk_ramp_step"
+GV_HOOD = {"in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
+           "out https://example.org/fw/implementedBy": len(GV_FNS), "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1}
+GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
+GV_K = lambda d, p: f"{d} {p}"
+
+
+class GView:
+    def __init__(self, db, port):
+        self.db = db
+        self.port = free_port(port)
+        self.eport = free_port(self.port + 1)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.ebase = f"http://127.0.0.1:{self.eport}"
+        self.dir = os.path.join(SHOTS, "gview")
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
+        self.procs = []
+
+    async def cli(self, schema, *args):
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", schema, *args), cwd=ROOT, env=self.env, capture_output=True, text=True)
+
+    async def start(self):
+        files = await asyncio.to_thread(gv_data, self.dir)
+        rs = await asyncio.gather(self.cli("pilot_gview", "init", "--reset"), self.cli("pilot_gview0", "init", "--reset"))
+        check(all(r.returncode == 0 for r in rs), f"gview: init scratch schemas {[r.stderr[-200:] for r in rs]}")
+        for g, fp in files.items():
+            r = await self.cli("pilot_gview", "load", fp, "--graph", g)
+            res = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
+            check(res.get("applied"), f"gview: load {g} {r.stdout[-200:]} {r.stderr[-200:]}")
+        for schema, port, name in (("pilot_gview", self.port, "gview"), ("pilot_gview0", self.eport, "gview0")):
+            p = subprocess.Popen(cli_cmd("--schema", schema, "serve", "--port", str(port)), cwd=ROOT, env=self.env,
+                                 stdout=open(os.path.join(SHOTS, f"server-{name}.log"), "w"), stderr=subprocess.STDOUT)
+            self.procs.append(p)
+            if not await wait_http(f"http://127.0.0.1:{port}/api/login/fixtures", p):
+                raise RuntimeError(f"{name} server did not start " + open(os.path.join(SHOTS, f"server-{name}.log")).read()[-500:])
+        self.A = Api(self.base)
+        self.c = self.A.as_("dev-admin")
+        self.E = Api(self.ebase)
+
+    async def close(self):
+        for a in (getattr(self, "A", None), getattr(self, "E", None)):
+            if a:
+                await a.close()
+        for p in self.procs:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    async def count(self, text):
+        r = await j(await self.c.post("/api/query", json={"query": text, "size": 1}))
+        return int(r["rows"][0][0]["value"]) if r.get("rows") else None
+
+
+async def gv_ctx(browser, base, w, h, theme):
+    ctx = await browser.new_context(viewport={"width": w, "height": h})
+    ctx.set_default_timeout(8000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    await ctx.add_init_script(f"if (!sessionStorage.getItem('pilot-init')) {{ sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.theme', '{theme}'); }}")
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    return ctx, pg, errs
+
+
+async def gv_wait(pg, after):
+    await wait_ready(pg, "gv", after)
+    await pg.wait_for_function(GV_IDLE)
+
+
+async def gv_open(pg, base, path):
+    s = await seq(pg)
+    await pg.goto(base + path)
+    await gv_wait(pg, 0 if s == 0 else -1)
+
+
+async def gv_do(pg, fn, view="gv"):
+    s = await seq(pg)
+    await fn()
+    if view == "gv":
+        await gv_wait(pg, s)
+    else:
+        await wait_ready(pg, view, s)
+
+
+async def gv_st(pg):
+    return await pg.evaluate("window.__gv")
+
+
+async def gv_click_node(pg, iri):
+    xy = await pg.evaluate("(u) => QuadraGraphView.state.qg.screen(u)", iri)
+    b = await pg.locator("#gvstage canvas").bounding_box()
+    await pg.mouse.click(b["x"] + xy[0], b["y"] + xy[1])
+
+
+async def gv_select(pg, mode, iri):
+    if mode == "a":
+        await gv_do(pg, lambda: gv_click_node(pg, iri))
+    elif mode == "b":
+        await gv_do(pg, lambda: pg.click(f".gv-ring [data-id='{iri}']"))
+    else:
+        await gv_do(pg, lambda: pg.click(f".gv-cg[data-key='{GV_K('out', GV_FW + 'implementedBy')}']"))
+        await gv_do(pg, lambda: pg.click(f".gv-ci[data-pick='{iri}']"))
+
+
+GV_FIT_JS = """() => { const r = document.documentElement; const over = [...document.querySelectorAll('.gv *')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && (b.right > innerWidth + 1 || b.left < -1) && !e.closest('.gv-cols, .gv-path, .gv-fchips, .gv-stage, .gv-res'); }).map((e) => typeof e.className === 'string' ? e.className : e.tagName).slice(0, 5); return { sw: r.scrollWidth, w: innerWidth, over }; }"""
+
+
+async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
+    ctx, pg, errs = await gv_ctx(browser, G.base, w, h, theme)
+    tag = f"gview {mode} {theme} {w}"
+    try:
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": mode}))
+        st = await gv_st(pg)
+        check(st["mode"] == mode and st["focus"] == GV_F and await pg.locator(f".gv-modes [data-mode={mode}].on").count() == 1, f"{tag}: opens on the focus node with its mode tab on {st['mode']} {st['focus']}")
+        check(await pg.get_attribute("html", "data-theme") == theme, f"{tag}: theme {theme}")
+        fit = await pg.evaluate(GV_FIT_JS)
+        check(fit["sw"] <= fit["w"] and not fit["over"], f"{tag}: nothing overflows the viewport {fit}")
+        if mode == "c":
+            got = await pg.evaluate("Object.fromEntries([...document.querySelectorAll('.gv-col.gv-nd .gv-cg')].map((b) => [b.dataset.key, +b.querySelector('.n').textContent.replace(/,/g, '')]))")
+            check(got == GV_HOOD, f"{tag}: the root column counts each predicate group {got}")
+        else:
+            groups = {g["key"]: (g["n"], g["state"], g["shown"]) for g in st["groups"]}
+            check({k: v[0] for k, v in groups.items()} == GV_HOOD, f"{tag}: predicate groups carry neighbor counts {groups}")
+            aff = groups.get(GV_K("in", GV_FW + "affects"), (0, ""))
+            check(aff[1] == "count", f"{tag}: the 1,206-ticket group starts collapsed to a count {aff}")
+            cnt = (await pg.inner_text("#gvcnt")) if await pg.locator("#gvcnt").count() else ""
+            hood = sum(GV_HOOD.values())
+            check(" ".join(cnt.split()).endswith(f"of {hood:,} {'drawn' if mode == 'b' else 'nodes'}") and cnt.split()[0] == str(len(st["drawn"])), f"{tag}: the count shows drawn of {hood:,} {cnt!r} {len(st['drawn'])}")
+            if mode == "a":
+                q = await pg.evaluate("QuadraGraphView.state.qg.state()")
+                ids = set(q["nodes"])
+                check(f"chip:{GV_K('in', GV_FW + 'affects')}" in ids and f"chip:{GV_K('out', GV_FW + 'implementedBy')}" in ids, f"{tag}: count and +N chips are drawn {sorted(i for i in ids if i.startswith('chip:'))}")
+                bx = q["box"]
+                check(bx[0] >= 0 and bx[1] >= 0 and bx[2] <= q["w"] and bx[3] <= q["h"], f"{tag}: the neighborhood fits the canvas {bx} {q['w']}x{q['h']}")
+            else:
+                n = await pg.locator(".gv-ring [data-id]").count()
+                chip = await pg.text_content(f".gv-ring [data-chip='{GV_K('in', GV_FW + 'affects')}']") or ""
+                hops = await pg.eval_on_selector_all("[data-hn]", "els => els.map((e) => e.textContent)")
+                check(n == len(st["drawn"]) and "1,206" in chip, f"{tag}: rings draw every node and a 1,206 ticket band {n} {chip!r}")
+                check(hops[0] == f"{hood:,}" and all(x not in ("…", "—") for x in hops), f"{tag}: hop chips count 1, 2 and 3 hops {hops}")
+        await gv_select(pg, mode, GV_STEP)
+        st = await gv_st(pg)
+        title = (await pg.inner_text("#gvpanel .gv-dt")) if mode != "c" or w >= 820 else (await pg.inner_text(".gv-nhead .gv-dt"))
+        check(st["sel"] == GV_STEP and title == "clk_ramp_step", f"{tag}: selecting a node opens its panel {st['sel']} {title!r}")
+        if w >= 820:
+            tot = await pg.inner_text("#gvpanel .gv-edges .gv-sh .mono")
+            check(tot == f"{step_edges:,}", f"{tag}: the panel counts the node's edges {tot} want {step_edges}")
+        acts = await pg.eval_on_selector_all("#gvpanel .gv-acts .gv-btn, .gv-cbar .gv-btn", "els => els.filter((e) => e.offsetParent).map((e) => e.textContent)")
+        check(acts[-3:] == ["Focus", "Expand", "Query"], f"{tag}: Focus, Expand and Query in the panel {acts}")
+        fit = await pg.evaluate(GV_FIT_JS)
+        check(fit["sw"] <= fit["w"] and not fit["over"], f"{tag}: nothing overflows with the panel open {fit}")
+        await pg.screenshot(path=os.path.join(SHOTS, "gv", f"{mode}-{w}-{theme}.png"))
+        res = None
+        if w == 1440:
+            res = await pg.evaluate(WB_CONTRAST_JS)
+            check(res["n"] > 0 and not res["fails"], f"{tag}: text meets WCAG AA {res['fails'][:4]}")
+        check(not errs, f"{tag}: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
+async def g_gv_flow(browser, G):
+    ctx, pg, errs = await gv_ctx(browser, G.base, 1440, 900, "dark")
+    T = lambda x: GV_K("out", GV_FW + x)
+    try:
+        await gv_open(pg, G.base, "/graph")
+        st = await gv_st(pg)
+        check(bool(st["focus"]) and st["mode"] == "a", f"gview flow: with no focus the view opens on a node in Canvas {st['focus']} {st['mode']}")
+        await gv_do(pg, lambda: pg.fill(".gv-search input", "clk_ramp_st"))
+        first = await pg.get_attribute(".gv-res [data-pick] >> nth=0", "data-pick")
+        check(first == GV_STEP, f"gview flow: node search lists matches {first}")
+        await gv_do(pg, lambda: pg.press(".gv-search input", "Enter"))
+        st = await gv_st(pg)
+        check(st["focus"] == GV_STEP and urllib.parse.quote(GV_STEP, safe="") in pg.url, f"gview flow: Enter focuses the first match {st['focus']} {pg.url}")
+        await gv_do(pg, lambda: pg.fill(".gv-search input", "zzqx"))
+        check("0 matches" in await pg.inner_text(".gv-res"), "gview flow: a search with no hits shows 0 matches")
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F}))
+        n1 = len((await gv_st(pg))["drawn"])
+        await gv_do(pg, lambda: pg.click("#gvrail [data-hop='2']"))
+        st = await gv_st(pg)
+        check(st["hops"] == 2 and len(st["drawn"]) > n1, f"gview flow: 2 hops adds second-hop nodes {n1} -> {len(st['drawn'])}")
+        await gv_do(pg, lambda: pg.click(f"#gvrail [data-cls='{GV_FW}Function']"))
+        st = await gv_st(pg)
+        fns = [u for u in st["drawn"] if u.startswith(GV_C)]
+        check(st["cls"].get(GV_FW + "Function") is False and not fns, f"gview flow: turning a class off hides its nodes {fns[:3]}")
+        await gv_do(pg, lambda: pg.click("#gvrail [data-dir='out']"))
+        st = await gv_st(pg)
+        check(all(g["state"] == "off" for g in st["groups"] if g["key"].startswith("in ")), f"gview flow: Out hides incoming groups {[(g['key'], g['state']) for g in st['groups']]}")
+        for m in ("b", "c"):
+            await gv_do(pg, lambda: pg.click(f".gv-modes [data-mode={m}]"))
+            s2 = await gv_st(pg)
+            check(s2["mode"] == m and s2["focus"] == GV_F and s2["hops"] == 2 and s2["dir"] == "out" and s2["cls"] == st["cls"], f"gview flow: switching to {m} keeps focus and filters {s2['mode']} {s2['hops']} {s2['dir']} {s2['cls']}")
+        await pg.reload()
+        await gv_wait(pg, 0)
+        s2 = await gv_st(pg)
+        check(s2["mode"] == "c" and s2["cls"] == st["cls"] and s2["focus"] == GV_F, f"gview flow: mode and filters persist across reload {s2['mode']} {s2['cls']}")
+        await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=a]"))
+        await gv_do(pg, lambda: pg.click(f"#gvrail [data-cls='{GV_FW}Function']"))
+        await gv_do(pg, lambda: pg.click("#gvrail [data-dir='both']"))
+        await gv_do(pg, lambda: pg.click("#gvrail [data-hop='1']"))
+        st = await gv_st(pg)
+        g = {x["key"]: x for x in st["groups"]}[T("implementedBy")]
+        check(g["shown"] == 8 and g["rest"] == len(GV_FNS) - 8, f"gview flow: a group shows 8 neighbors and a +N chip {g}")
+        await gv_do(pg, lambda: gv_click_node(pg, "chip:" + T("implementedBy")))
+        g = {x["key"]: x for x in (await gv_st(pg))["groups"]}[T("implementedBy")]
+        check(g["shown"] == len(GV_FNS) and g["rest"] == 0, f"gview flow: the +N chip draws the rest {g}")
+        await gv_do(pg, lambda: gv_click_node(pg, "chip:" + GV_K("in", GV_FW + "affects")))
+        st = await gv_st(pg)
+        check(st["mode"] == "c" and st["cols"][-1].get("key") == GV_K("in", GV_FW + "affects"), f"gview flow: the 1,206 count chip opens the paged list {st['mode']} {st['cols']}")
+        rng = await pg.inner_text(".gv-col.gv-lst .gv-colf .mono")
+        size = int(rng.split("–")[1].split()[0].replace(",", ""))
+        check(rng == f"1–{size} of 1,206" and size >= 8 and await pg.locator(".gv-col.gv-lst .gv-ci").count() == size, f"gview flow: the list pages 1,206 neighbors {rng!r}")
+        await gv_do(pg, lambda: pg.click(".gv-col.gv-lst [data-cpg] >> nth=1"))
+        rng2 = await pg.inner_text(".gv-col.gv-lst .gv-colf .mono")
+        check(rng2.startswith(f"{size + 1:,}–"), f"gview flow: next page {rng2!r}")
+        await gv_do(pg, lambda: pg.fill(".gv-col.gv-lst [data-cfilter]", "t-11"))
+        rng3 = await pg.inner_text(".gv-col.gv-lst .gv-colf .mono")
+        check(rng3.endswith("of 100"), f"gview flow: the column filter counts matches {rng3!r}")
+        await gv_do(pg, lambda: pg.click(".gv-col.gv-lst .gv-ci >> nth=0"))
+        st = await gv_st(pg)
+        path = await pg.eval_on_selector_all(".gv-path .gv-pn", "els => els.map((e) => e.textContent)")
+        check(len(st["cols"]) == 3 and len(path) == 2 and path[0] == "Feature A" and path[1].startswith("T-11"), f"gview flow: picking a neighbor extends the path {path}")
+        await gv_do(pg, lambda: pg.click("#gvsparql"), "wb")
+        tab = await pg.inner_text("#wbtabs .wb-tab.on .nm")
+        src = await pg.input_value("#wbsrc")
+        check(tab.startswith("Path from") and f"<{GV_FW}affects>" in src and "?n1" in src, f"gview flow: As SPARQL opens the path query in the workbench {tab!r}")
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": "a"}))
+        await gv_select(pg, "a", GV_STEP)
+        await gv_do(pg, lambda: pg.click("#gvpanel [data-act=expand]"))
+        st = await gv_st(pg)
+        check(GV_R + "RAMP_CTRL" in st["drawn"] and {"iri": GV_STEP, "key": None} in st["exp"], f"gview flow: Expand adds the selected node's neighbors {len(st['drawn'])}")
+        await gv_do(pg, lambda: pg.click(f"#gvpanel [data-ek='{T('writes')}']"))
+        st = await gv_st(pg)
+        check({"iri": GV_STEP, "key": T("writes")} in st["exp"], f"gview flow: an edge row expands that predicate {st['exp']}")
+        await gv_do(pg, lambda: pg.click("#gvpanel [data-act=query]"), "wb")
+        tab = await pg.inner_text("#wbtabs .wb-tab.on .nm")
+        await pg.wait_for_selector("#wbgraph:not(.hidden)")
+        check(tab == "Node code:clk_ramp_step", f"gview flow: Query opens the node in a workbench tab {tab!r}")
+        check(await pg.locator(".wb-top .gv-nav a[data-k=graph]").count() == 1, "gview flow: the workbench header links to Graph")
+        await gv_do(pg, lambda: pg.click("#wbgraph"))
+        st = await gv_st(pg)
+        check(st["focus"] == GV_STEP and "/graph" in pg.url, f"gview flow: the Node tab's Graph view link focuses the node {st['focus']}")
+        check(not errs, f"gview flow: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
+async def g_gv_narrow(browser, G):
+    ctx, pg, errs = await gv_ctx(browser, G.base, 390, 844, "dark")
+    try:
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": "a"}))
+        await pg.click(".gv-fc[data-sheet=pred]")
+        await pg.wait_for_selector("#gvsheet:not(.hidden) [data-pred]")
+        check(await pg.locator("#gvsheet:not(.hidden) [data-pred]").count() == len(GV_HOOD), "gview narrow: the Predicates chip opens a sheet of predicate toggles")
+        await gv_do(pg, lambda: pg.click(f"#gvsheet [data-pred='{GV_K('out', RDFS_SEE)}']"))
+        st = await gv_st(pg)
+        g = {x["key"]: x for x in st["groups"]}[GV_K("out", RDFS_SEE)]
+        check(g["state"] == "show" and await pg.locator("#gvsheet:not(.hidden)").count() == 1, f"gview narrow: a sheet toggle shows the group and the sheet stays open {g}")
+        await gv_do(pg, lambda: pg.click("#gvsheet [data-close]"))
+        await pg.click(".gv-top [data-burger]")
+        links = await pg.eval_on_selector_all(".gv-pop a", "els => els.map((e) => e.textContent)")
+        check(links == ["Workbench", "Graph", "Changes"], f"gview narrow: the menu links the views {links}")
+        await pg.keyboard.press("Escape")
+        await pg.mouse.click(5, 300)
+        await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=b]"))
+        check(await pg.locator(".gv-sectors.gv-sht").is_visible(), "gview narrow: Rings shows the sectors sheet")
+        await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=c]"))
+        await gv_do(pg, lambda: pg.click(f".gv-cg[data-key='{GV_K('out', GV_FW + 'implementedBy')}']"))
+        await gv_do(pg, lambda: pg.click(f".gv-ci[data-pick='{GV_STEP}']"))
+        await gv_do(pg, lambda: pg.click(".gv-path [data-back]"))
+        st = await gv_st(pg)
+        check(len(st["cols"]) == 2 and await pg.locator(".gv-col.gv-lst").count() == 1, f"gview narrow: Back returns to the list column {st['cols']}")
+        check(not errs, f"gview narrow: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
+async def g_gv_empty(browser, G, w, h):
+    ctx, pg, errs = await gv_ctx(browser, G.ebase, w, h, "dark")
+    tag = f"gview empty {w}"
+    try:
+        for i, m in enumerate(("a", "b", "c")):
+            if i == 0:
+                await gv_open(pg, G.ebase, "/graph?mode=a")
+            else:
+                await gv_do(pg, lambda: pg.click(f".gv-modes [data-mode={m}]"))
+            st = await gv_st(pg)
+            check(st["focus"] is None and st["mode"] == m and not st["drawn"], f"{tag} {m}: an empty database opens with no focus {st['focus']} {st['mode']}")
+            fit = await pg.evaluate(GV_FIT_JS)
+            check(fit["sw"] <= fit["w"] and not fit["over"], f"{tag} {m}: nothing overflows {fit}")
+            if m != "c":
+                cnt = await pg.inner_text("#gvcnt")
+                check(cnt.startswith("0 of 0"), f"{tag} {m}: counts read 0 {cnt!r}")
+            if m == "b":
+                hops = await pg.eval_on_selector_all("[data-hn]", "els => els.map((e) => e.textContent)")
+                check(hops == ["0", "0", "0"], f"{tag}: hop chips read 0 {hops}")
+            if m == "a" and w >= 820:
+                sh = await pg.eval_on_selector_all("#gvrail .gv-sh", "els => els.map((e) => [...e.children].map((c) => c.textContent.trim()).join(' '))")
+                check(sh[0] == "Predicates 0" and sh[1] == "Classes 0" and sh[2].startswith("Named graphs 0 of"), f"{tag}: rail sections count 0 {sh}")
+            if await pg.locator(".gv-search input").count():
+                await gv_do(pg, lambda: pg.fill(".gv-search input", "clk"))
+                check("0 matches" in await pg.inner_text(".gv-res"), f"{tag} {m}: search finds 0 matches")
+                await pg.fill(".gv-search input", "")
+            await pg.screenshot(path=os.path.join(SHOTS, "gv", f"empty-{m}-{w}.png"))
+        check(not errs, f"{tag}: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
+async def g_gview(G):
+    from playwright.async_api import async_playwright
+    import base64
+    d = os.path.join(SHOTS, "gv")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    e = await j(await G.E.as_("dev-admin").get("/api/graphs"))
+    check(sum(x.get("triples", 0) for x in e.get("items", [])) == 0, "gview: the empty server holds 0 triples")
+    step = await G.count(f"SELECT (COUNT(*) AS ?n) WHERE {{ {{ <{GV_STEP}> ?p ?x FILTER(isIRI(?x) && ?p != {RDF_T}) }} UNION {{ ?x ?p <{GV_STEP}> }} }}")
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        jobs = [g_gv_mode(browser, G, m, th, w, h, step) for m in ("a", "b", "c") for th in ("dark", "light") for (w, h) in GV_SIZES]
+        jobs += [g_gv_flow(browser, G), g_gv_narrow(browser, G)] + [g_gv_empty(browser, G, w, h) for (w, h) in ((1440, 900), (390, 844))]
+        res = await asyncio.gather(*jobs, return_exceptions=True)
+        for r in res:
+            if isinstance(r, Exception):
+                import traceback
+                check(False, f"gview raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-4:]}")
+        ctx = await browser.new_context(viewport={"width": 800, "height": 600})
+        pg = await ctx.new_page()
+        for m in ("a", "b", "c"):
+            for w, h in GV_SIZES:
+                a, b = (os.path.join(d, f"{m}-{w}-{th}.png") for th in ("dark", "light"))
+                if not (os.path.exists(a) and os.path.exists(b)):
+                    continue
+                src = [base64.b64encode(open(x, "rb").read()).decode() for x in (a, b)]
+                await pg.set_viewport_size({"width": w * 2 + 24, "height": h})
+                await pg.set_content(f"<body style='margin:0;display:flex;gap:24px;background:#777'>{''.join(f'<img src=\"data:image/png;base64,{s}\" width={w} height={h}>' for s in src)}</body>")
+                await pg.screenshot(path=os.path.join(d, f"pair-{m}-{w}.png"))
+        await ctx.close()
+        await browser.close()
+
+
+async def run_gview(groups, db, port):
+    G = GView(db, port)
+    try:
+        t = time.monotonic()
+        await G.start()
+        print(f"gview setup {time.monotonic() - t:.1f}s, server {G.base}, empty {G.ebase}", flush=True)
+        t = time.monotonic()
+        await g_gview(G)
+        print(f"group gview {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await G.close()
 
 
 VEC = "https://example.org/vec/"
@@ -4350,7 +4805,7 @@ async def run_srv(groups, db, port):
 
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + GV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + GV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -4528,6 +4983,12 @@ async def main():
             await run_query(qgroups, a.db, a.port + 400)
         except Exception as e:
             check(False, f"query raised {type(e).__name__}: {str(e)[:400]}")
+    ggroups = [g for g in groups if g in GV_GROUPS]
+    if ggroups:
+        try:
+            await run_gview(ggroups, a.db, a.port + 600)
+        except Exception as e:
+            check(False, f"gview raised {type(e).__name__}: {str(e)[:400]}")
     sgroups = [g for g in groups if g in SRV_GROUPS]
     if sgroups:
         try:
