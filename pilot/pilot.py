@@ -2,6 +2,7 @@ import argparse
 import datetime as dt
 from urllib.parse import parse_qs, urlparse
 import asyncio
+import glob
 import hashlib
 import json
 import math
@@ -6059,8 +6060,9 @@ async def g_win(S):
     warn = sorted(set(re.findall(r"-W(?:error=)?([a-z-]+)\]", out)))
     head = open(gexe, "rb").read(2) if os.path.exists(gexe) else b""
     check(r.returncode == 0 and head == b"MZ" and not warn, f"win: mingw gcc builds quadra.exe with -Wall -Wextra -Werror (clobbered, format, use-after-free) {r.returncode} {warn} {out[-600:]}")
-    nm = subprocess.run([gcc[:-3] + "nm", gexe], capture_output=True, text=True).stdout if head else ""
-    check(head and "__mingw_vsnprintf" not in nm and "__mingw_printf" not in nm, "win: quadra.exe formats through the UCRT printf, not mingw's")
+    objs = glob.glob(os.path.join(gb, "obj", "quadra", "*.o")) + [os.path.join(gb, "obj", n) for n in ("qshacl.o", "assets.o")]
+    nm = subprocess.run([gcc[:-3] + "nm", "-u"] + objs, capture_output=True, text=True).stdout if head else ""
+    check(head and "printf" in nm and not re.search(r"__mingw_\w*printf", nm), "win: quadra's own objects format through the UCRT printf, not mingw's")
 
 
 SRV_GROUPS = ["gprefix", "localonto", "win"]
