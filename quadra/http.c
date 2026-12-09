@@ -1,4 +1,5 @@
 #include "http.h"
+#include "tls.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -630,9 +631,10 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
   return 0;
 }
 
-static int parse_url(quadra_arena *a, const char *url, char **host, char **port, char **path) {
-  if (!quadra_starts(url, "http://")) return -1;
-  const char *h = url + 7;
+static int parse_url(quadra_arena *a, const char *url, char **host, char **port, char **path, int *tls) {
+  *tls = quadra_starts(url, "https://");
+  if (!*tls && !quadra_starts(url, "http://")) return -1;
+  const char *h = url + (*tls ? 8 : 7);
   const char *sl = strchr(h, '/');
   char *hp = sl ? quadra_strndup(a, h, (size_t)(sl - h)) : quadra_strdup(a, h);
   *path = quadra_strdup(a, sl ? sl : "/");
@@ -643,7 +645,7 @@ static int parse_url(quadra_arena *a, const char *url, char **host, char **port,
   if (col) {
     *col = 0;
     *port = col + 1;
-  } else *port = "80";
+  } else *port = *tls ? "443" : "80";
   if (hp[0] == '[') {
     hp++;
     char *rb = strchr(hp, ']');
@@ -665,7 +667,8 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
                         quadra_http_resp *out, quadra_err *e) {
   memset(out, 0, sizeof *out);
   char *host, *port, *path;
-  if (parse_url(a, url, &host, &port, &path)) return quadra_fail(e, 400, "unsupported URL %s (http:// only)", url);
+  int tls;
+  if (parse_url(a, url, &host, &port, &path, &tls)) return quadra_fail(e, 400, "unsupported URL %s (http:// or https:// only)", url);
   struct addrinfo hints = {0}, *ai = 0;
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -693,6 +696,11 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
   int one = 1;
   setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
+  quadra_tls *t = 0;
+  if (tls && !(t = quadra_tls_open(fd, host, timeout_ms, e))) {
+    sock_close(fd);
+    return -1;
+  }
   quadra_buf req = {0};
   quadra_buf_printf(&req, "%s %s HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\nAccept-Encoding: identity\r\n", method, path, host, port);
   for (int i = 0; headers && i < headers->n; i++)
@@ -706,6 +714,12 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
   size_t off = 0;
   int bad = 0;
   while (off < req.n && !bad) {
+    if (t) {
+      long k = quadra_tls_send(t, req.p + off, req.n - off);
+      if (k < 0) bad = k == -2 ? 2 : 1;
+      else off += (size_t)k;
+      continue;
+    }
     if (wait_fd(fd, POLLOUT, timeout_ms)) {
       bad = 1;
       break;
@@ -717,11 +731,21 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
   quadra_buf_free(&req);
   quadra_buf resp = {0};
   while (!bad) {
+    char tmp[65536];
+    if (t) {
+      long k = quadra_tls_recv(t, tmp, sizeof tmp);
+      if (k == 0) break;
+      if (k < 0) {
+        bad = k == -2 ? 2 : 1;
+        break;
+      }
+      quadra_buf_putn(&resp, tmp, (size_t)k);
+      continue;
+    }
     if (wait_fd(fd, POLLIN, timeout_ms)) {
       bad = 2;
       break;
     }
-    char tmp[65536];
     ssize_t k = recv(fd, tmp, sizeof tmp, 0);
     if (k == 0) break;
     if (k < 0) {
@@ -731,6 +755,7 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
     }
     quadra_buf_putn(&resp, tmp, (size_t)k);
   }
+  quadra_tls_close(t);
   sock_close(fd);
   if (bad) {
     quadra_buf_free(&resp);

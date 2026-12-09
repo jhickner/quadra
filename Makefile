@@ -8,6 +8,10 @@ PG_INC := $(shell pg_config --includedir)
 PG_LIB := $(shell pg_config --libdir)
 PG_SHARE := $(shell pg_config --sharedir)
 PGVECTOR_REV ?= v0.8.1
+MBED_VER := 3.6.8
+MBED_SHA := bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
+MBED_SRC := $(abspath build)/mbedtls-$(MBED_VER)
+MBED_INC := -isystem $(MBED_SRC)/include -DMBEDTLS_USER_CONFIG_FILE='"tls_config.h"'
 EMBED ?= $(if $(EXE),0,1)
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 WIN_CC ?= zig cc -target x86_64-windows-gnu
@@ -30,11 +34,12 @@ QS := vendor/quadra-shacl
 WARN := -std=c11 -Wall -Wextra -Wpedantic -Werror
 DEFS := -D_GNU_SOURCE -D_DARWIN_C_SOURCE -DQUADRA_SHACL $(if $(filter 1,$(EMBED)),-DQUADRA_EMBED)
 INC := -Iquadra -I$(B)/gen -I$(SRC)/lib/include -I$(SRC)/core/include -I$(SRC)/dialects/pg -I$(SRC)/mappings/quad -I$(SRC)/mappings/quad/pg \
-       -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -I$(QS)/include $(if $(filter 1,$(EMBED)),-I$(QEMBED)/embed)
+       -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -I$(QS)/include $(if $(filter 1,$(EMBED)),-I$(QEMBED)/embed) $(MBED_INC)
 QSRC := $(wildcard quadra/*.c)
 QOBJ := $(QSRC:quadra/%.c=$(B)/obj/quadra/%.o)
 WEB := $(wildcard web/*)
 EMBED_LIBS := $(if $(filter 1,$(EMBED)),$(shell $(MAKE) -s -C $(QEMBED)/embed ldflags 2>/dev/null))
+MBED := $(B)/mbedtls/libmbedtls.a
 EMBED_LIB := $(QEMBED)/build/embed/libqembed.a
 EMBED_MODEL := $(QEMBED)/build/models/nomic-embed-text.gguf
 
@@ -93,7 +98,7 @@ $(B)/gen/embed.flag: FORCE
 
 $(B)/obj/quadra/embed.o: $(B)/gen/embed.flag
 
-$(B)/obj/quadra/%.o: quadra/%.c quadra/*.h
+$(B)/obj/quadra/%.o: quadra/%.c quadra/*.h $(MBED_SRC)/library/ssl_tls.c
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) $(WARN) $(DEFS) $(INC) -c $< -o $@
 
@@ -105,15 +110,32 @@ $(B)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -Iquadra -c $< -o $@
 
+$(MBED_SRC)/library/ssl_tls.c:
+	@mkdir -p $(dir $(MBED_SRC))
+	curl -fsSL -o $(MBED_SRC).tar.bz2 https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$(MBED_VER)/mbedtls-$(MBED_VER).tar.bz2
+	@sum=$$( (shasum -a 256 $(MBED_SRC).tar.bz2 2>/dev/null || sha256sum $(MBED_SRC).tar.bz2) | cut -d' ' -f1); \
+	if [ "$$sum" != "$(MBED_SHA)" ]; then echo "mbedtls sha256 $$sum, expected $(MBED_SHA)"; rm -f $(MBED_SRC).tar.bz2; exit 1; fi
+	tar -xjf $(MBED_SRC).tar.bz2 -C $(dir $(MBED_SRC)) && rm -f $(MBED_SRC).tar.bz2 && touch $@
+
+define mbed_lib
+$(1): $(MBED_SRC)/library/ssl_tls.c quadra/tls_config.h
+	@mkdir -p $$(dir $$@)/o
+	cd $$(dir $$@)/o && for f in $(MBED_SRC)/library/*.c; do $(2) -std=c99 -I$(MBED_SRC)/include -I$(MBED_SRC)/library -I$(CURDIR)/quadra -DMBEDTLS_USER_CONFIG_FILE='"tls_config.h"' -c $$$$f -o $$$$(basename $$$$f .c).o || exit 1; done
+	rm -f $$@ && $(3) rcs $$@ $$(dir $$@)/o/*.o
+endef
+
+$(eval $(call mbed_lib,$(MBED),$(CC) $(OPT),ar))
+$(eval $(call mbed_lib,$(WB)/mbedtls/libmbedtls.a,$(WIN_CC) -O2,$(WIN_AR)))
+
 $(EMBED_LIB):
 	$(MAKE) -C $(QEMBED)/embed lib
 
 $(EMBED_MODEL):
 	$(MAKE) -C $(QEMBED)/embed model
 
-$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/lib/libsparql_pg.a $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
+$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
+	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/lib/libsparql_pg.a $(MBED) -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
 
 $(B)/bin/onto-engine$(EXE): engine/onto-engine.c $(B)/lib/libsparql_pg.a
 	@mkdir -p $(dir $@)
@@ -137,6 +159,8 @@ FSAN := -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-f
 
 fuzz: $(FUZZERS:%=$(FB)/bin/fuzz-%)
 
+$(eval $(call mbed_lib,$(FB)/mbedtls/libmbedtls.a,$(FUZZ_CC) -O1 -g,ar))
+
 $(LF_SRC)/FuzzerLoop.cpp:
 	rm -rf $(FB)/llvm
 	git clone -q --depth 1 --filter=blob:none --sparse --branch $(LLVM_TAG) https://github.com/llvm/llvm-project.git $(FB)/llvm
@@ -150,10 +174,10 @@ $(FB)/libFuzzer.a: $(LF_SRC)/FuzzerLoop.cpp
 $(FB)/sparql-c/lib/libsparql_pg.a: FORCE
 	@$(MAKE) -s -C $(SRC) CC="$(FUZZ_CC)" B=$(FB)/sparql-c OPT="-O1 -g $(FSAN) $(SANCOV)" $(FB)/sparql-c/lib/libsparql_pg.a
 
-$(FB)/bin/fuzz-%: quadra/fuzz/fuzz_%.c $(FUZZ_LIB) $(B)/gen/assets.c $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a
+$(FB)/bin/fuzz-%: quadra/fuzz/fuzz_%.c $(FUZZ_LIB) $(B)/gen/assets.c $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a $(FB)/mbedtls/libmbedtls.a
 	@mkdir -p $(dir $@)
 	$(FUZZ_CXX) -x c -std=c11 -O1 -g $(FSAN) $(SANCOV) $(WARN) $(filter-out -DQUADRA_EMBED,$(DEFS)) $(INC) -I$(QS)/src -o $@ $< $(FUZZ_LIB) $(QS)/src/qshacl.c $(B)/gen/assets.c \
-	  -x none $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a -L$(PG_LIB) -lpq -lm -lpthread -lc++
+	  -x none $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a $(FB)/mbedtls/libmbedtls.a -L$(PG_LIB) -lpq -lm -lpthread -lc++
 
 WOBJ := $(QSRC:quadra/%.c=$(WB)/obj/quadra/%.o)
 
@@ -162,7 +186,7 @@ $(WB)/sparql-c/lib/libsparql_pg.a: FORCE
 	@printf '#!/bin/sh\nexec $(WIN_AR) "$$@"\n' > $(WB)/tools/ar && chmod +x $(WB)/tools/ar
 	PATH="$(WB)/tools:$$PATH" $(MAKE) -s -C $(SRC) B=$(WB)/sparql-c CC="$(WIN_CC)" $(WB)/sparql-c/lib/libsparql_pg.a
 
-$(WB)/obj/quadra/%.o: quadra/%.c quadra/*.h
+$(WB)/obj/quadra/%.o: quadra/%.c quadra/*.h $(MBED_SRC)/library/ssl_tls.c
 	@mkdir -p $(dir $@)
 	$(WIN_CC) -O2 $(WARN) -D_POSIX_C_SOURCE=200809L -DQUADRA_SHACL $(INC) -c $< -o $@
 
@@ -174,9 +198,9 @@ $(WB)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 	@mkdir -p $(dir $@)
 	$(WIN_CC) -O2 -Iquadra -c $< -o $@
 
-$(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/sparql-c/lib/libsparql_pg.a
+$(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a
 	@mkdir -p $(dir $@)
-	$(WIN_CC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/sparql-c/lib/libsparql_pg.a -L$(WIN_PQ) -lpq -lws2_32 -lpthread
+	$(WIN_CC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
 
 clean:
 	rm -rf build build-san build-fuzz

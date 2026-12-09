@@ -503,6 +503,98 @@ async def sh(args, inp=""):
     return p.returncode, out.decode(), err.decode()
 
 
+TLS_SAN = "subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n"
+
+
+def tls_certs(d):
+    def run(*a):
+        subprocess.run(["openssl", *a], cwd=d, check=True, capture_output=True)
+    run("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=Pilot Test CA")
+    for name, san in (("srv", TLS_SAN), ("other", TLS_SAN.replace("DNS:localhost,IP:127.0.0.1", "DNS:other.test"))):
+        open(os.path.join(d, f"{name}.ext"), "w").write(san)
+        run("req", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}")
+        run("x509", "-req", "-in", f"{name}.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", f"{name}.pem", "-days", "2", "-extfile", f"{name}.ext")
+
+
+def tls_server(d, cert, port):
+    import http.server
+    import ssl
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = json.dumps({"tls": True, "path": self.path, "auth": self.headers.get("Authorization"), "mcp": {"tools": ["*"]}, "pad": "x" * 300000}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(os.path.join(d, f"{cert}.pem"), os.path.join(d, f"{cert}.key"))
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+async def mcp_over(url, env):
+    lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pilot", "version": "1"}}},
+             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "onto_audit", "arguments": {}}}]
+    exe, args = mcp_cmd()
+    p = await asyncio.create_subprocess_exec(exe, *args, cwd=ROOT, env=dict(env, ONTO_URL=url, ONTO_TOKEN="pilot-tls"), stdin=asyncio.subprocess.PIPE,
+                                             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await asyncio.wait_for(p.communicate("".join(json.dumps(x) + "\n" for x in lines).encode()), 30)
+    first = {}
+    for ln in (out.decode() + "\n" + err.decode()).splitlines():
+        try:
+            m = json.loads(ln)
+        except ValueError:
+            continue
+        if not first and isinstance(m, dict) and m.get("error") and "jsonrpc" not in m:
+            first = m
+        if m.get("id") == 2:
+            txt = "".join(c.get("text", "") for c in m.get("result", {}).get("content", []))
+            try:
+                return json.loads(txt), err.decode()
+            except ValueError:
+                return {"text": txt}, err.decode()
+    return first, err.decode()
+
+
+async def g_tls():
+    import tempfile
+    d = tempfile.mkdtemp(prefix="pilot-tls-")
+    await asyncio.to_thread(tls_certs, d)
+    ports = []
+    p = 18443
+    while len(ports) < 2:
+        if port_free(p):
+            ports.append(p)
+        p += 1
+    good, other = tls_server(d, "srv", ports[0]), tls_server(d, "other", ports[1])
+    env = {k: v for k, v in os.environ.items() if k != "SSL_CERT_FILE"}
+    ca = dict(env, SSL_CERT_FILE=os.path.join(d, "ca.pem"))
+    try:
+        r = await asyncio.gather(mcp_over(f"https://127.0.0.1:{ports[0]}", ca), mcp_over(f"https://localhost:{ports[0]}", ca),
+                                 mcp_over(f"https://127.0.0.1:{ports[0]}", env), mcp_over(f"https://127.0.0.1:{ports[1]}", ca))
+        (ip, _), (host, _), (sysroots, _), (mism, _) = r
+        check(ip.get("tls") is True and ip.get("path", "").startswith("/api/audit") and ip.get("auth") == "Bearer pilot-tls" and len(ip.get("pad", "")) == 300000,
+              f"tls: the HTTP client fetches a 300 KB JSON body over https from a server whose IP is in the certificate {str(ip)[:200]}")
+        check(host.get("tls") is True and len(host.get("pad", "")) == 300000, f"tls: https by host name verifies the DNS name in the certificate {str(host)[:200]}")
+        check("certificate verify failed" in str(sysroots.get("error", "")) and "tls" not in sysroots,
+              f"tls: a certificate from an unknown CA is rejected with the system roots {str(sysroots)[:300]}")
+        check("certificate verify failed" in str(mism.get("error", "")) and "CN" in str(mism.get("error", "")) and "tls" not in mism,
+              f"tls: a certificate for another host name is rejected {str(mism)[:300]}")
+    finally:
+        good.shutdown()
+        other.shutdown()
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def cosine(a, b):
     return sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
 
@@ -3634,7 +3726,7 @@ async def run_srv(groups, db, port):
 
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -3681,6 +3773,23 @@ async def main():
         os.makedirs(sdir)
         os.environ["ASAN_OPTIONS"] = f"halt_on_error=1:abort_on_error=0:detect_leaks=0:quarantine_size_mb=1:thread_local_quarantine_size_kb=64:log_path={sdir}/asan"
         os.environ["UBSAN_OPTIONS"] = f"halt_on_error=1:print_stacktrace=1:log_path={sdir}/ubsan"
+    tls_task = None
+    if "tls" in groups:
+        groups.remove("tls")
+
+        async def run_tls():
+            t = time.monotonic()
+            try:
+                await g_tls()
+            except Exception as e:
+                check(False, f"group tls raised {type(e).__name__}: {str(e)[:300]}")
+            print(f"group tls {time.monotonic() - t:.1f}s", flush=True)
+        if not groups:
+            await run_tls()
+            dt = time.monotonic() - t0
+            print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {a.budget:.0f}s)")
+            return 1 if FAILS or dt > a.budget else 0
+        tls_task = asyncio.create_task(run_tls())
     env = dict(os.environ, ONTO_PG_URL=a.db, ONTO_SCHEMA="pilot", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
     if subprocess.run(["pg_isready", "-d", a.db], capture_output=True).returncode != 0:
         subprocess.run(cli_cmd("db", "start"), cwd=ROOT, env=env, check=True)
@@ -3806,6 +3915,8 @@ async def main():
             check(False, f"teams raised {type(e).__name__}: {str(e)[:400]}")
     if embed_task:
         await embed_task
+    if tls_task:
+        await tls_task
     if MODE["san"]:
         sdir = os.path.join(SHOTS, "san")
         reports = sorted(os.listdir(sdir)) if os.path.isdir(sdir) else []
