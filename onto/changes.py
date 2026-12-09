@@ -80,7 +80,7 @@ class Changes:
 
     def route_import(self, path, default_graph=None, derived="exclude"):
         stage = "urn:onto:staging:" + hashlib.sha1(path.encode()).hexdigest()[:12]
-        parts = [f"LOAD <file://{path}> INTO GRAPH <{stage}>"]
+        parts = [f"LOAD <{terms.furl(path)}> INTO GRAPH <{stage}>"]
         dg = self.derived_rules()
         dcond = " || ".join(d["cond"] for d in dg) or "false"
         if derived == "only":
@@ -264,7 +264,7 @@ class Changes:
             dk = self.cfg.dynamic_key(dg) or self.cfg.dynamic_key_for_iri(dg or "")
             if dk:
                 gi = await self.graph_param(dg, person)
-                text = f"LOAD <file://{path}> INTO GRAPH <{gi}>"
+                text = f"LOAD <{terms.furl(path)}> INTO GRAPH <{gi}>"
                 return text, params.get("title") or ("Import " + (params.get("filename") or params["artifact"][:12]) + " into " + self.cfg.graph_by_iri[gi]["key"]), "additive"
             if dg and dg in self.cfg.graphs:
                 dg = self.cfg.graphs[dg]["iri"]
@@ -348,7 +348,7 @@ class Changes:
 
     async def stage(self, text, person, checks=(), mode="stage", expect=None, action=None, params=None, sqlcheck=None):
         allow = list(self.cfg.load_allowlist)
-        allow.append("file://" + self.adir + "/")
+        allow.append(terms.furl(self.adir) + "/")
         try:
             return await self.engine.call("update", list((text,) + tuple(checks) + ((sqlcheck,) if sqlcheck else ())), schema=self.a.schema, mode=mode,
                                           expect=expect, sqlcheck="1" if sqlcheck else None,
@@ -1025,7 +1025,7 @@ class Changes:
             arts = it.get("artifacts") or ([it["artifact"]] if it.get("artifact") else [])
             if arts and self.cfg.dynamic_key(it.get("graph")):
                 gi = await self.graph_param(it["graph"], person)
-                text = " ;\n".join(f"LOAD <file://{self.artifact_path(a)}> INTO GRAPH <{gi}>" for a in arts)
+                text = " ;\n".join(f"LOAD <{terms.furl(self.artifact_path(a))}> INTO GRAPH <{gi}>" for a in arts)
                 action = "importRdf"
             elif arts:
                 modes = ["exclude", "only"] if it.get("derived") == "include" else [it.get("derived", "exclude")]

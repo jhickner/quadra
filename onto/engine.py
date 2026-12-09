@@ -119,6 +119,13 @@ class Engine:
         return body
 
 
+def engines_size():
+    v = (os.environ.get("ONTO_ENGINES") or "").strip()
+    if v.isdigit() and int(v) > 0:
+        return int(v)
+    return max(4, min(32, os.cpu_count() or 4))
+
+
 def default_path():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.environ.get("ONTO_ENGINE", os.path.join(here, "build", "bin", "onto-engine"))
+    return os.environ.get("ONTO_ENGINE", os.path.join(here, "build", "bin", "onto-engine" + (".exe" if os.name == "nt" else "")))

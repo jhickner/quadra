@@ -316,7 +316,7 @@ class Ontologies:
         for p in pinned.parts:
             g = self.cfg.graphs[self.graph_key(p["name"])]["iri"]
             art = ch.put_artifact(p["graph"].serialize(format="nt", encoding="utf-8"))
-            parts.append(f"DROP SILENT GRAPH <{g}> ;\nLOAD <file://{ch.artifact_path(art)}> INTO GRAPH <{g}>")
+            parts.append(f"DROP SILENT GRAPH <{g}> ;\nLOAD <{terms.furl(ch.artifact_path(art))}> INTO GRAPH <{g}>")
         for n in set(old) - {p["name"] for p in pinned.parts}:
             parts.append(f"DROP SILENT GRAPH <{old[n]['graph']}>")
         sysp = {"id": "data-graph-server", "_system": True, "groups": [self.cfg.board]}

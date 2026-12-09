@@ -9,6 +9,10 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include "serd/serd.h"
 
@@ -1131,9 +1135,28 @@ bad:
   return ok ? 0 : fail(c, out);
 }
 
+static long long read_line(char **line, size_t *cap, FILE *f) {
+  size_t n = 0;
+  int ch;
+  while ((ch = getc(f)) != EOF) {
+    if (n + 2 > *cap) {
+      size_t m = *cap ? *cap * 2 : 4096;
+      char *p = realloc(*line, m);
+      if (!p) abort();
+      *line = p;
+      *cap = m;
+    }
+    (*line)[n++] = (char)ch;
+    if (ch == '\n') break;
+  }
+  if (!n) return -1;
+  (*line)[n] = 0;
+  return (long long)n;
+}
+
 static int read_req(req *r, char **line, size_t *cap) {
   memset(r, 0, sizeof *r);
-  ssize_t n = getline(line, cap, stdin);
+  long long n = read_line(line, cap, stdin);
   if (n <= 0) return 0;
   while (n && ((*line)[n - 1] == '\n' || (*line)[n - 1] == '\r')) (*line)[--n] = 0;
   char *p = *line;
@@ -1193,6 +1216,10 @@ int main(int argc, char **argv) {
     return 1;
   }
   PQclear(PQexec(conn, "set client_min_messages = warning"));
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
   char *line = 0;
   size_t cap = 0;
   req r;

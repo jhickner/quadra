@@ -28,7 +28,7 @@ from . import store as storemod
 from . import terms
 from .changes import Changes, Rejected, data_update, ref
 from . import rules as rules_mod
-from .engine import Engine, EngineError
+from .engine import engines_size, Engine, EngineError
 from .vectors import FN as vectors_fn, Vectors
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,7 +60,8 @@ class App:
         self.pin_sync = pin_sync
         self.register = register
         self.tasks = []
-        self.engine = Engine(engine_path, db, size=int(os.environ.get("ONTO_ENGINES", "3")))
+        self.graphs_v = 0
+        self.engine = Engine(engine_path, db, size=engines_size())
         self.clock = clock or Clock()
         self.pool = None
         self.cond = asyncio.Condition()
