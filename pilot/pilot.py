@@ -4980,7 +4980,7 @@ async def run_empty(groups, db, port):
         from playwright.async_api import async_playwright
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True)
-            sem = asyncio.Semaphore(1)
+            sem = asyncio.Semaphore(3)
 
             async def one(th, w, h):
                 async with sem:
@@ -5036,6 +5036,7 @@ async def main():
     t0 = time.monotonic()
     os.makedirs(SHOTS, exist_ok=True)
     subprocess.run(["make", "-s"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    os.environ.setdefault("PGGSSENCMODE", "disable")
     if MODE["server"] == "c":
         os.environ.setdefault("QUADRA_EMBED_MODEL", os.path.join(ROOT, "build", "models", "nomic-embed-text.gguf"))
     if MODE["san"]:
