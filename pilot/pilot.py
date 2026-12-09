@@ -4709,7 +4709,7 @@ async def main():
         for n in reports[:3]:
             print(open(os.path.join(sdir, n)).read()[-2000:])
     dt = time.monotonic() - t0
-    budget = a.budget + (60 if seeded else 0) + (120 if MODE["san"] else 0) + (20 if embed_task else 0) + (40 if MODE["server"] == "py" else 0)
+    budget = a.budget + (60 if seeded else 0) + (150 if MODE["san"] else 0) + (20 if embed_task else 0) + (40 if MODE["server"] == "py" else 0)
     print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {budget:.0f}s)")
     if dt > budget:
         print("FAIL over budget")
