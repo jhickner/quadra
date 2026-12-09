@@ -2642,13 +2642,14 @@ def free_port(p):
     return p
 
 
-async def wait_http(url, proc=None, n=600):
+async def wait_http(url, proc=None, n=600, log=None):
+    path = urllib.parse.urlparse(url).path
     async with httpx.AsyncClient() as c:
         for _ in range(n):
             if proc is not None and proc.poll() is not None:
                 return False
             try:
-                if (await c.get(url)).status_code < 500:
+                if (await c.get(url)).status_code < 500 and (not log or f"api GET {path} " in open(log).read()):
                     return True
             except httpx.HTTPError:
                 pass
@@ -4158,12 +4159,23 @@ class GView:
             r = await self.cli("pilot_gview", "load", fp, "--graph", g)
             res = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
             check(res.get("applied"), f"gview: load {g} {r.stdout[-200:]} {r.stderr[-200:]}")
-        for schema, port, name in (("pilot_gview", self.port, "gview"), ("pilot_gview0", self.eport, "gview0")):
-            p = subprocess.Popen(cli_cmd("--schema", schema, "serve", "--port", str(port)), cwd=ROOT, env=self.env,
-                                 stdout=open(os.path.join(SHOTS, f"server-{name}.log"), "w"), stderr=subprocess.STDOUT)
+        for schema, name in (("pilot_gview", "gview"), ("pilot_gview0", "gview0")):
+            log = os.path.join(SHOTS, f"server-{name}.log")
+            port = self.port if name == "gview" else self.eport
+            for _ in range(5):
+                p = subprocess.Popen(cli_cmd("--schema", schema, "serve", "--port", str(port)), cwd=ROOT, env=self.env, stdout=open(log, "w"), stderr=subprocess.STDOUT)
+                if await wait_http(f"http://127.0.0.1:{port}/api/login/fixtures", p, log=log):
+                    break
+                if p.poll() is None:
+                    p.kill()
+                port = free_port(port + 2)
+            else:
+                raise RuntimeError(f"{name} server did not start " + open(log).read()[-500:])
             self.procs.append(p)
-            if not await wait_http(f"http://127.0.0.1:{port}/api/login/fixtures", p):
-                raise RuntimeError(f"{name} server did not start " + open(os.path.join(SHOTS, f"server-{name}.log")).read()[-500:])
+            if name == "gview":
+                self.port, self.base = port, f"http://127.0.0.1:{port}"
+            else:
+                self.eport, self.ebase = port, f"http://127.0.0.1:{port}"
         self.A = Api(self.base)
         self.c = self.A.as_("dev-admin")
         self.E = Api(self.ebase)
@@ -5032,7 +5044,7 @@ class TermScale:
             seeded = True
         self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_ts", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
                                      stdout=open(os.path.join(SHOTS, "server-ts.log"), "w"), stderr=subprocess.STDOUT)
-        if not await wait_http(self.base + "/api/login/fixtures", self.proc):
+        if not await wait_http(self.base + "/api/login/fixtures", self.proc, n=2400, log=os.path.join(SHOTS, "server-ts.log")):
             raise RuntimeError("terms scale server did not start " + open(os.path.join(SHOTS, "server-ts.log")).read()[-500:])
         return seeded
 
