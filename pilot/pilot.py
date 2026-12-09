@@ -36,7 +36,7 @@ def engine_app(run):
     return "quadra-run:%" + run if MODE["server"] == "c" else "onto-engine-%" + str(MODE["srv_pid"]) + "-%"
 SHOTS = os.path.join(ROOT, "var", "pilot")
 T0 = "2026-11-11T16:00:00+00:00"
-GROUPS = ["api", "rules", "reindex", "notfound", "ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks"]
+GROUPS = ["api", "rules", "reindex", "notfound", "ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks", "terms"]
 
 FAILS = []
 PASSES = [0]
@@ -1396,7 +1396,7 @@ async def g_inst(browser, base):
     api = lambda path: pg.evaluate("(u) => fetch(u, {credentials: 'same-origin'}).then((r) => r.json())", path)
     from urllib.parse import quote
     fac = (await api("/api/search?size=1"))["facets"]["type"]
-    cls = fac[0]["value"]
+    cls = max(fac, key=lambda o: o["n"])["value"]
     t = await api("/api/terms?iri=" + quote(cls, safe=""))
     cnt = await pg.evaluate("(q) => fetch('/api/session', {credentials: 'same-origin'}).then((r) => r.json()).then((s) => fetch('/api/query', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': s.csrf || ''}, body: JSON.stringify({query: q})})).then((r) => r.json())",
                             "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?i a <%s> } }" % cls)
@@ -1719,7 +1719,7 @@ async def g_termload(browser, base, A):
     key = lambda f: (f["p"]["iri"], f["value"].get("nt"), f["graph"])
     check(len(allf["items"]) >= 5 and [key(f) for f in walk] == [key(f) for f in allf["items"]] and pages == (len(allf["items"]) + 1) // 2,
           f"termload: facts keyset pages of 2 walk every fact once ({len(walk)} in {pages} pages)")
-    cls = (await j(await tb.get("/api/search", params={"size": 1})))["facets"]["type"][0]["value"]
+    cls = max((await j(await tb.get("/api/search", params={"size": 1})))["facets"]["type"], key=lambda o: o["n"])["value"]
     l1 = await j(await tb.get("/api/terms/facts", params={"iri": cls, "dir": "in"}))
     l2 = await j(await tb.get("/api/terms/facts", params={"iri": cls, "dir": "in", "after": l1["next"]}))
     k1, k2 = {key(f) for f in l1["items"]}, {key(f) for f in l2["items"]}
@@ -1792,11 +1792,11 @@ async def g_termload(browser, base, A):
         await pg.click(f"[data-tab={tab}]")
         await wait_ready(pg, "term", s)
         got = [r for r in reqs if r.startswith("/api/terms") or r.startswith("/api/comments") or r.startswith("/api/impact")]
-        check(got[:1] == ["/api/terms"] and sorted(got[1:]) == sorted([ep, "/api/terms/count"]), f"termload: {tab} tab queries {ep} and its count only when opened ({got})")
+        check(sorted(got) == sorted([ep, "/api/terms/count"]), f"termload: {tab} tab queries {ep} and its count only when opened ({got})")
         lab = await pg.evaluate("[...document.querySelectorAll('.tabs button')].filter((b) => b.querySelector('.n')).map((b) => b.dataset.tab)")
         hd = await pg.evaluate("(document.querySelector('#tmain .tph .n') || {}).textContent || ''")
         lt = await pg.evaluate(f"(document.querySelector('.tabs [data-tab={tab}] .n') || {{}}).textContent || ''")
-        check(lab == [tab] and hd and hd == lt, f"termload: {tab} tab label and panel header show its count ({lab}, {hd!r}, {lt!r})")
+        check(tab in lab and hd and hd == lt, f"termload: {tab} tab label and panel header show its count ({lab}, {hd!r}, {lt!r})")
     s = await seq(pg)
     await pg.click("[data-tab=changesets]")
     await wait_ready(pg, "term", s)
@@ -1817,6 +1817,95 @@ async def g_termload(browser, base, A):
     await pg.screenshot(path=os.path.join(SHOTS, "termload-390.png"))
     check(await pg.locator("table[data-list=history] tbody tr").count() >= 2, "termload: narrow history tab")
     check(not errs, f"termload: no page errors {errs[:2]}")
+    await ctx.close()
+
+def fsorted(lst):
+    keys = [((o.get("label") or "").encode().lower(), (o.get("value") or "").encode()) for o in lst]
+    return keys == sorted(keys)
+
+
+async def rects(pg, sels):
+    return await pg.evaluate("(ss) => ss.map((s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; })", sels)
+
+
+async def g_terms(browser, base, A):
+    c = A.as_("dev-admin")
+    for q in ("", "rail", "register"):
+        r = await j(await c.get("/api/search", params={"q": q} if q else {}))
+        fs = r.get("facets") or {}
+        for d in ("prefix", "type", "status", "owner"):
+            check(fsorted(fs.get(d) or []), f"terms: {d} facet sorted by label for q={q!r} {[o.get('label') for o in (fs.get(d) or [])][:8]}")
+    r = await j(await c.get("/api/search"))
+    check(all(len(r["facets"][d]) >= 2 for d in ("prefix", "type", "owner")), f"terms: facets list several values {[len(r['facets'][d]) for d in r['facets']]}")
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 520})
+    ctx.set_default_timeout(8000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await nav(pg, base, "/search?more=1", "search")
+    ui = await pg.evaluate("() => Object.fromEntries([...document.querySelectorAll('.fgroup')].map((g) => [g.dataset.fg, [...g.querySelectorAll('.fopt .k')].map((k) => k.textContent)]))")
+    keyed = lambda xs: [x.encode().lower() for x in xs]
+    check(all(keyed(ui.get(d) or []) == sorted(keyed(ui.get(d) or [])) for d in ("prefix", "type", "owner")), f"terms: UI facet lists alphabetical {ui}")
+    scroll = await pg.evaluate("() => { const f = document.querySelector('.facets'); f.__mark = 1; f.scrollTop = f.scrollHeight; return [f.scrollTop, f.scrollHeight - f.clientHeight]; }")
+    check(scroll[0] > 40, f"terms: facet column scrolls {scroll}")
+    fstate = "() => { const f = document.querySelector('.facets'); return {top: f.scrollTop, mark: f.__mark || 0, vals: [...f.querySelectorAll('.fopt')].map((l) => l.dataset.v)}; }"
+    rowtop = "(v) => { const l = [...document.querySelectorAll('.fopt')].find((x) => x.dataset.v === v); return l ? Math.round(l.getBoundingClientRect().top) : null; }"
+    picks = await pg.evaluate("() => { const out = []; for (const g of ['owner', 'status', 'prefix']) { const l = [...document.querySelectorAll(`.fgroup[data-fg=${g}] .fopt`)].reverse().find((x) => { const r = x.getBoundingClientRect(); return r.top > 0 && r.bottom < innerHeight; }); if (l) out.push([g, l.dataset.v]); } return out; }")
+    check(len(picks) >= 2, f"terms: visible facet rows to toggle {picks}")
+    seq_ = [picks[0], picks[1] if len(picks) > 1 else picks[0], picks[0]]
+    for i, (g, v) in enumerate(seq_):
+        b = await pg.evaluate(fstate)
+        y0 = await pg.evaluate(rowtop, v)
+        sel = f".fgroup[data-fg={g}] .fopt[data-v=\"{v}\"] input"
+        was = await pg.is_checked(sel)
+        s = await seq(pg)
+        await pg.click(sel)
+        await wait_ready(pg, "search", s)
+        a = await pg.evaluate(fstate)
+        y1 = await pg.evaluate(rowtop, v)
+        check(a["top"] == b["top"] and a["mark"] == 1, f"terms: facet toggle {i} keeps column node and scrollTop {b['top']} -> {a['top']} mark={a['mark']}")
+        check(y0 == y1 and y0 is not None, f"terms: toggled row {g}={v} stays put {y0} -> {y1}")
+        check(a["vals"] == b["vals"], f"terms: facet rows keep order and set on toggle {i}")
+        check(await pg.is_checked(sel) != was, f"terms: toggle {i} applied {pg.url}")
+    hold = Hold()
+    await pg.route("**/api/search?*", hold)
+    g, v = picks[0]
+    b = await pg.evaluate(fstate)
+    r0 = await rects(pg, ["#view", ".rhead", f".fopt[data-v=\"{v}\"]"])
+    s = await seq(pg)
+    await pg.click(f".fgroup[data-fg={g}] .fopt[data-v=\"{v}\"] input")
+    await wait_ready(pg, "nav-busy", s)
+    r1 = await rects(pg, ["#view", ".rhead", f".fopt[data-v=\"{v}\"]"])
+    check(r0 == r1 and await pg.is_visible("#navbusy"), f"terms: busy strip overlays, layout unchanged {r0} -> {r1}")
+    await hold.release()
+    await pg.unroute("**/api/search?*")
+    await wait_ready(pg, "search", s)
+    a = await pg.evaluate(fstate)
+    check(a["top"] == b["top"] and await rects(pg, ["#view", ".rhead", f".fopt[data-v=\"{v}\"]"]) == r0, "terms: held facet toggle keeps scroll and layout")
+    await nav(pg, base, "/term?iri=https://example.org/fw/moda/rail-up-gating", "term")
+    await pg.evaluate("() => { const p = document.querySelector('.page'); p.scrollTop = 60; }")
+    ptop = await pg.evaluate("document.querySelector('.page').scrollTop")
+    tsel = [".tabs", "#tmain"]
+    for tab in ("history", "links", "facts"):
+        r0 = await rects(pg, tsel)
+        hold = Hold()
+        await pg.route("**/api/terms/**", hold)
+        s = await seq(pg)
+        await pg.click(f".tabs [data-tab={tab}]")
+        await wait_ready(pg, "tab-busy", s)
+        r1 = await rects(pg, tsel)
+        busy = await pg.is_visible("#tmain > .tbusy")
+        await hold.release()
+        await pg.unroute("**/api/terms/**")
+        await wait_ready(pg, "term", s)
+        r2 = await rects(pg, tsel)
+        check(busy and r0 == r1 and [x[:2] for x in r0] == [x[:2] for x in r2], f"terms: tab {tab} loading overlays, tab bar and panel stay put {r0} {r1} {r2}")
+        check(await pg.evaluate("document.querySelector('.page').scrollTop") == ptop and f"tab={tab}" in pg.url and await pg.locator(f".tabs [data-tab={tab}].on").count() == 1,
+              f"terms: tab {tab} keeps page scroll {ptop}")
+        check(await pg.locator(f"table.facts[data-list={tab}], #tmain .empty").count() >= 1, f"terms: tab {tab} content shown")
+    await pg.screenshot(path=os.path.join(SHOTS, "terms-tabs.png"))
+    check(not errs, f"terms: no page errors {errs[:2]}")
     await ctx.close()
 
 
@@ -4897,7 +4986,7 @@ def lonto_files(d, ext_classes):
             with open(os.path.join(src, name, ver, n)) as f:
                 t = f.read()
             if n == "ontology.yaml":
-                t = re.sub(r"imports:\n(  - .*\n?)+", "imports:\n  - {local: ../upper}\n", t)
+                t = re.sub(r"imports:\n(  - .*\n?)+", lambda _: "imports:\n  - {local: '..\\upper'}\n", t)
             with open(os.path.join(od, n), "w") as f:
                 f.write(t)
     with open(os.path.join(d, "ext.ttl"), "w") as f:
@@ -4905,7 +4994,7 @@ def lonto_files(d, ext_classes):
                 + "".join(f'ext:{c} a owl:Class ; rdfs:label "{c}" .\n' for c in ext_classes))
     with open(os.path.join(ROOT, "examples", "two-teams", "ce.yaml")) as f:
         t = f.read()
-    t = re.sub(r"ontology:\n(  .*\n)+", "ontology:\n  local: ce\n  imports:\n    - {local: ext.ttl, name: ext, prefix: ext, namespace: \"https://example.org/onto/ext#\"}\n", t)
+    t = re.sub(r"ontology:\n(  .*\n)+", lambda _: f"ontology:\n  local: ./ce\n  imports:\n    - {{local: '{os.path.join(d, 'ext.ttl')}', name: ext, prefix: ext, namespace: \"https://example.org/onto/ext#\"}}\n", t)
     t = re.sub(r"catalog:\n(  .*\n)+", "", t)
     t = re.sub(r"embeddings:\n(  .*\n)+", "", t)
     p = os.path.join(d, "config.yaml")
@@ -5123,6 +5212,25 @@ async def g_win(S):
     qexe = exes[-1]
     img = open(qexe, "rb").read().lower() if os.path.exists(qexe) else b""
     check(b"api-ms-win-crt-stdio" in img and b"msvcrt.dll" not in img, f"win: quadra.exe links the UCRT runtime, not msvcrt ({os.path.basename(qexe)}, {len(img)} bytes)")
+    gcc = shutil.which("x86_64-w64-mingw32-gcc")
+    if not gcc:
+        check(False, "win: x86_64-w64-mingw32-gcc available to cross-compile with gcc warnings")
+        return
+    gb = os.path.join(ROOT, "build", "win-gcc")
+    gexe = os.path.join(gb, "bin", "quadra.exe")
+    shutil.rmtree(os.path.join(gb, "obj", "quadra"), ignore_errors=True)
+    if os.path.exists(os.path.join(gb, "obj", "qshacl.o")):
+        os.remove(os.path.join(gb, "obj", "qshacl.o"))
+    if os.path.exists(gexe):
+        os.remove(gexe)
+    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_AR={gcc[:-3]}ar", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
+                                cwd=ROOT, capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    warn = sorted(set(re.findall(r"-W(?:error=)?([a-z-]+)\]", out)))
+    head = open(gexe, "rb").read(2) if os.path.exists(gexe) else b""
+    check(r.returncode == 0 and head == b"MZ" and not warn, f"win: mingw gcc builds quadra.exe with -Wall -Wextra -Werror (clobbered, format, use-after-free) {r.returncode} {warn} {out[-600:]}")
+    nm = subprocess.run([gcc[:-3] + "nm", gexe], capture_output=True, text=True).stdout if head else ""
+    check(head and "__mingw_vsnprintf" not in nm and "__mingw_printf" not in nm, "win: quadra.exe formats through the UCRT printf, not mingw's")
 
 
 SRV_GROUPS = ["gprefix", "localonto", "win"]
@@ -6238,7 +6346,7 @@ async def main():
                 print(f"group approve {time.monotonic() - t:.1f}s", flush=True)
                 await tb.post("/api/admin/reset", json={"mark": "seed"})
                 await tb.post("/api/admin/clock", json={"set": T0})
-            par = [g for g in groups if g in ("ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff")]
+            par = [g for g in groups if g in ("ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "terms")]
             if par:
                 from playwright.async_api import async_playwright
                 t = time.monotonic()
@@ -6275,6 +6383,8 @@ async def main():
                         jobs.append(g_rowclick(browser, base))
                     if "vdiff" in par:
                         jobs.append(g_vdiff(browser, base, A, a.db))
+                    if "terms" in par:
+                        jobs.append(g_terms(browser, base, A))
                     res = await asyncio.gather(*jobs, return_exceptions=True)
                     for g, r in zip(par, res):
                         if isinstance(r, Exception):

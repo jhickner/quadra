@@ -279,7 +279,7 @@ def resolve(cfg_ontology, base, cache, ref=None):
 
 
 def local_path(base, p):
-    p = os.path.expanduser(expand(p))
+    p = os.path.expanduser(expand(p)).replace("\\", "/")
     return p if os.path.isabs(p) else os.path.normpath(os.path.join(os.path.abspath(base), p))
 
 

@@ -91,7 +91,7 @@ class App:
             await c.execute(f"set search_path = {self.schema}, {lib}, public")
             await c.commit()
 
-        self.pool = AsyncConnectionPool(self.db, min_size=2, max_size=8, kwargs={"row_factory": dict_row, "autocommit": True},
+        self.pool = AsyncConnectionPool(self.db, min_size=2, max_size=8, kwargs={"row_factory": dict_row, "autocommit": True, "cursor_factory": storemod.TimedCursor},
                                         configure=configure, open=False)
         await self.pool.open()
         self.store = storemod.Store(self.cfg, self.pool, self.schema)
@@ -155,7 +155,7 @@ class App:
             await c.execute("begin read write; select sp_ro_session(); commit")
 
         self.rpool = AsyncConnectionPool(enginemod.with_params(self.read_db, options=opts), min_size=1, max_size=8,
-                                         kwargs={"row_factory": dict_row, "autocommit": True}, configure=configure, open=False)
+                                         kwargs={"row_factory": dict_row, "autocommit": True, "cursor_factory": storemod.TimedCursor}, configure=configure, open=False)
         await self.rpool.open()
 
     async def whoami(self):
@@ -2225,13 +2225,22 @@ def make(app: App):
     async def asgi(scope, receive, send):
         if scope["type"] != "http":
             return await inner(scope, receive, send)
+        st = [500]
 
         async def snd(msg):
             if msg["type"] == "http.response.start":
+                st[0] = msg["status"]
                 msg = dict(msg)
                 msg["headers"] = list(msg.get("headers", [])) + [(b"x-onto-now", app.clock.now().isoformat().encode())]
             await send(msg)
-        return await inner(scope, receive, snd)
+        path = scope["path"]
+        if not (path.startswith("/api/") or path.startswith("/sparql")):
+            return await inner(scope, receive, snd)
+        t0 = time.perf_counter()
+        try:
+            return await inner(scope, receive, snd)
+        finally:
+            storemod.log(f"api {scope['method']} {path} {st[0]} {(time.perf_counter() - t0) * 1000:.0f}ms")
     return asgi
 
 

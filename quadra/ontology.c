@@ -244,7 +244,8 @@ static char *repo_show(quadra_ctx *x, const char *repo, const char *commit, cons
 
 static const char *join_repo(quadra_ctx *x, const char *base, const char *rel) {
   rel = quadra_env_expand(A_, rel);
-  if (is_url(rel) || rel[0] == '/') return rel;
+  if (is_url(rel)) return rel;
+  if (quadra_path_abs(rel)) return quadra_path_resolve(A_, 0, rel);
   if (is_url(base)) {
     const char *sep = strstr(base, "://");
     const char *head = sep ? quadra_strndup(A_, base, (size_t)(sep - base)) : "";
@@ -270,31 +271,14 @@ static const char *join_repo(quadra_ctx *x, const char *base, const char *rel) {
     char *j = quadra_buf_take(&b, A_);
     return *head ? quadra_printf(A_, "%s://%s", head, j) : j;
   }
-  char cwd[4096];
-  const char *absb = base[0] == '/' ? base : quadra_printf(A_, "%s/%s", getcwd(cwd, sizeof cwd) ? cwd : ".", base);
-  char *joined = quadra_printf(A_, "%s/%s", absb, rel);
-  char *parts[256];
-  int np = 0;
-  char *save = 0;
-  for (char *t = strtok_r(joined, "/", &save); t && np < 256; t = strtok_r(0, "/", &save)) {
-    if (!strcmp(t, ".")) continue;
-    if (!strcmp(t, "..")) {
-      if (np) np--;
-      continue;
-    }
-    parts[np++] = t;
-  }
-  quadra_buf b = {0};
-  for (int i = 0; i < np; i++) quadra_buf_printf(&b, "/%s", parts[i]);
-  return quadra_buf_take(&b, A_);
+  return quadra_path_resolve(A_, base, rel);
 }
 
 static const char *local_path(quadra_ctx *x, const char *base, const char *p) {
   p = quadra_env_expand(A_, p);
   char *home = getenv("HOME");
   if (p[0] == '~' && home) p = quadra_printf(A_, "%s%s", home, p + 1);
-  if (p[0] == '/') return p;
-  return join_repo(x, base, p);
+  return is_url(base) ? join_repo(x, base, p) : quadra_path_resolve(A_, base, p);
 }
 
 static const char *S(const qj *o, const char *k, const char *d) {
@@ -502,7 +486,7 @@ static quadra_pinned *resolve_cfg(quadra_ctx *x, const qj *co, const char *ref) 
   if (qj_gs(co, "local")) visit_local(&rv, local_path(x, o->base, qj_gs(co, "local")), co, 0, "config");
   else {
     const char *root = quadra_env_expand(A_, S(co, "repo", ""));
-    if (!is_url(root) && root[0] != '/') root = join_repo(x, o->base, root);
+    if (!is_url(root)) root = join_repo(x, o->base, root);
     qj *t = qj_get(co, "tag") ? qj_get(co, "tag") : qj_get(co, "ref");
     const char *r = ref ? ref : qj_s(t) ? qj_s(t) : t ? qj_text(A_, t) : "None";
     visit(&rv, root, r, qj_gs(co, "path"), 0, "config");
@@ -513,7 +497,7 @@ static quadra_pinned *resolve_cfg(quadra_ctx *x, const qj *co, const char *ref) 
     if (qj_gs(imp, "local")) visit_local(&rv, local_path(x, o->base, qj_gs(imp, "local")), imp, up, "config");
     else {
       const char *r = quadra_env_expand(A_, S(imp, "repo", ""));
-      if (!is_url(r) && r[0] != '/') r = join_repo(x, o->base, r);
+      if (!is_url(r)) r = join_repo(x, o->base, r);
       qj *t = qj_get(imp, "tag") ? qj_get(imp, "tag") : qj_get(imp, "ref");
       visit(&rv, r, qj_s(t) ? qj_s(t) : qj_text(A_, t), qj_gs(imp, "path"), up, "config");
     }
@@ -890,8 +874,7 @@ void quadra_onto_start(quadra_ctx *x) {
     o->base = quadra_strdup(&app->perm, CFG->dir);
     const char *cache = getenv("DGS_ONTOLOGY_CACHE");
     cache = quadra_env_expand(A_, cache && *cache ? cache : "var/ontology-cache");
-    char cwd[4096];
-    if (cache[0] != '/' && getcwd(cwd, sizeof cwd)) cache = quadra_printf(A_, "%s/%s", cwd, cache);
+    cache = quadra_path_resolve(A_, 0, cache);
     o->cache = quadra_strdup(&app->perm, cache);
     app->onto = o;
   }

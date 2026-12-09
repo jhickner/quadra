@@ -174,6 +174,7 @@ create table if not exists ix (
 create index if not exists ix_search on ix using gin (search);
 create index if not exists ix_label_trgm on ix using gin (lower(label) gin_trgm_ops);
 create index if not exists ix_iri_trgm on ix using gin (lower(iri) gin_trgm_ops);
+create index if not exists ix_qname_trgm on ix using gin (lower(qname) gin_trgm_ops);
 create index if not exists ix_types on ix using gin (types);
 
 create table if not exists approval_rule (

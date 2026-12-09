@@ -20,16 +20,16 @@
   "                     and substr(t.lex, length(n.base) + 1) ~ '^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$' and right(t.lex, 1) <> '.' " \
   "                   order by length(n.base) desc limit 1) pf on true " \
   "cross join lateral (select " \
-  "  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%1$s) " \
-  "                   order by array_position(%1$s, q.p), o.lang <> 'en', o.lex limit 1), ''), " \
+  "  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any({LP}) " \
+  "                   order by array_position({LP}, q.p), o.lang <> 'en', o.lex limit 1), ''), " \
   "           substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label, " \
-  "  coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%2$s) " \
-  "            order by array_position(%2$s, q.p), o.lex limit 1), '') as def, " \
-  "  array(select z.lex from (select distinct o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %3$lld) z " \
-  "        order by z.lex like 'http://www.w3.org/%%', z.lex) as types, " \
-  "  nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %4$lld limit 1), '') as status, " \
-  "  exists (select 1 from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %5$lld and o.lex = 'true') as dep, " \
-  "  (select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %6$lld limit 1) as rby, " \
+  "  coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any({DP}) " \
+  "            order by array_position({DP}, q.p), o.lex limit 1), '') as def, " \
+  "  array(select z.lex from (select distinct o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {TY}) z " \
+  "        order by z.lex like 'http://www.w3.org/%', z.lex) as types, " \
+  "  nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {ST} limit 1), '') as status, " \
+  "  exists (select 1 from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {DE} and o.lex = 'true') as dep, " \
+  "  (select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {RB} limit 1) as rby, " \
   "  (select min(added_in) from quad_head q where q.s = t.id) as since) x " \
   "where exists (select 1 from quad_head q where q.s = t.id)"
 
@@ -43,8 +43,15 @@ static const char *ids_lit(quadra_ctx *x, const qj *ids) { return quadra_printf(
 
 static const char *build_sql(quadra_ctx *x) {
   quadra_config *c = x->app->cfg;
-  return quadra_printf(A_, IX_BUILD_SQL, ids_lit(x, quadra_tids_of(x, c->label_preds)), ids_lit(x, quadra_tids_of(x, c->def_preds)), quadra_tid(x, Q_RDF_TYPE),
-                       quadra_tid(x, Q_STATUS), quadra_tid(x, Q_DEPRECATED), quadra_tid(x, Q_REPLACED_BY));
+  const char *sub[][2] = {{"{LP}", ids_lit(x, quadra_tids_of(x, c->label_preds))},
+                          {"{DP}", ids_lit(x, quadra_tids_of(x, c->def_preds))},
+                          {"{TY}", quadra_printf(A_, "%lld", quadra_tid(x, Q_RDF_TYPE))},
+                          {"{ST}", quadra_printf(A_, "%lld", quadra_tid(x, Q_STATUS))},
+                          {"{DE}", quadra_printf(A_, "%lld", quadra_tid(x, Q_DEPRECATED))},
+                          {"{RB}", quadra_printf(A_, "%lld", quadra_tid(x, Q_REPLACED_BY))}};
+  char *s = (char *)IX_BUILD_SQL;
+  for (size_t i = 0; i < sizeof sub / sizeof *sub; i++) s = quadra_replace(A_, s, sub[i][0], sub[i][1]);
+  return s;
 }
 
 static void ix_rows(quadra_ctx *x, qj **ns, qj **pf) {
@@ -282,16 +289,33 @@ static const char *filters(quadra_ctx *x, const qj *f, const qj *person, const c
   return quadra_buf_take(&b, A_);
 }
 
+static int ci_cmp(const char *a, const char *b) {
+  for (;; a++, b++) {
+    unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+    if (ca >= 'A' && ca <= 'Z') ca += 32;
+    if (cb >= 'A' && cb <= 'Z') cb += 32;
+    if (ca != cb || !ca) return ca - cb;
+  }
+}
+
+static int facet_cmp(const void *pa, const void *pb) {
+  const qj *a = *(qj *const *)pa, *b = *(qj *const *)pb;
+  const char *la = qj_gs(a, "label"), *lb = qj_gs(b, "label"), *va = qj_gs(a, "value"), *vb = qj_gs(b, "value");
+  int c = ci_cmp(la ? la : "", lb ? lb : "");
+  return c ? c : strcmp(va ? va : "", vb ? vb : "");
+}
+
 static qj *facet(quadra_ctx *x, const char *dim, const qj *f, const qj *person) {
   quadra_params p = {.a = A_};
   const char *w = filters(x, f, person, dim, &p);
   long long cap = QCAP(x);
   const char *sql =
       !strcmp(dim, "type")
-          ? quadra_printf(A_, "with s as (select types from ix where %s limit %lld) select k, count(*) as n, (select count(*) from s) > %lld as capped "
-                              "from s, unnest(s.types) k group by k order by n desc, k limit 200", w, cap + 1, cap)
+          ? quadra_printf(A_, "with s as (select types from ix where %s limit %lld), c as (select k, count(*) as n from s, unnest(s.types) k group by k) "
+                              "select c.k, c.n, (select count(*) from s) > %lld as capped from c left join ix l on l.iri = c.k "
+                              "order by lower(coalesce(l.label, substring(c.k from '[#/:]([^#/:]+)$'), c.k)) collate \"C\", c.k collate \"C\" limit 500", w, cap + 1, cap)
           : quadra_printf(A_, "with s as (select %s as k from ix where %s limit %lld) select k, count(*) as n, (select count(*) from s) > %lld as capped "
-                              "from s group by k order by n desc, k", dim, w, cap + 1, cap);
+                              "from s group by k", dim, w, cap + 1, cap);
   return quadra_qp(x, sql, &p);
 }
 
@@ -359,6 +383,7 @@ qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long pag
       qj_set(e, "capped", qj_get(r, "capped"));
       qj_push(lst, e);
     }
+    if (lst->n > 1) qsort(lst->v, (size_t)lst->n, sizeof *lst->v, facet_cmp);
     qj_set(fo, dims[i], lst);
   }
   qj_set(out, "facets", fo);

@@ -201,8 +201,40 @@ qj *quadra_pg_rows(quadra_arena *a, PGresult *r) {
   return out;
 }
 
-qj *quadra_exec(quadra_arena *a, PGconn *c, const char *sql, int n, const char *const *params, quadra_err *e) {
+static double slow_ms(void) {
+  static double v = -1;
+  if (v < 0) {
+    const char *s = getenv("QUADRA_SLOW_MS");
+    v = s && *s ? atof(s) : 200;
+  }
+  return v;
+}
+
+static PGresult *timed(PGconn *c, const char *sql, int n, const char *const *params) {
+  double t0 = quadra_now_ms();
   PGresult *r = n ? PQexecParams(c, sql, n, 0, params, 0, 0, 0) : PQexec(c, sql);
+  double ms = quadra_now_ms() - t0;
+  if (ms >= slow_ms()) {
+    char b[304];
+    size_t k = 0;
+    int sp = 0;
+    for (const char *s = sql; *s && k < 300; s++) {
+      if (*s == ' ' || *s == '\n' || *s == '\t' || *s == '\r') {
+        sp = k > 0;
+        continue;
+      }
+      if (sp) b[k++] = ' ';
+      sp = 0;
+      if (k < 300) b[k++] = *s;
+    }
+    b[k] = 0;
+    quadra_log(QUADRA_INFO, "slow sql %.0fms %s", ms, b);
+  }
+  return r;
+}
+
+qj *quadra_exec(quadra_arena *a, PGconn *c, const char *sql, int n, const char *const *params, quadra_err *e) {
+  PGresult *r = timed(c, sql, n, params);
   ExecStatusType st = PQresultStatus(r);
   if (st != PGRES_TUPLES_OK && st != PGRES_COMMAND_OK) {
     quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
@@ -215,7 +247,7 @@ qj *quadra_exec(quadra_arena *a, PGconn *c, const char *sql, int n, const char *
 }
 
 int quadra_exec_cmd(PGconn *c, const char *sql, int n, const char *const *params, long long *rows, quadra_err *e) {
-  PGresult *r = n ? PQexecParams(c, sql, n, 0, params, 0, 0, 0) : PQexec(c, sql);
+  PGresult *r = timed(c, sql, n, params);
   ExecStatusType st = PQresultStatus(r);
   if (st != PGRES_TUPLES_OK && st != PGRES_COMMAND_OK) {
     quadra_fail(e, 400, "%s", PQresultErrorMessage(r));

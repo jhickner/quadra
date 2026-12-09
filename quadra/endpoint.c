@@ -203,7 +203,7 @@ static void engine_fail(quadra_ctx *x, quadra_err *e, int cancelled) {
   quadra_raise_extra(x, 400, e->extra, "%s", e->msg);
 }
 
-qj *quadra_app_query(quadra_ctx *x, const char *text, const qj *person, long long version, long long limit, const char *run) {
+qj *quadra_app_query(quadra_ctx *x, const char *text0, const qj *person, long long version, long long limit, const char *run) {
   int cancelled = run && *run ? run_begin(x->app, run, 0) : 0;
   if (cancelled) engine_fail(x, &x->err, 1);
   jmp_buf jb, *old = x->jb;
@@ -224,7 +224,7 @@ qj *quadra_app_query(quadra_ctx *x, const char *text, const qj *person, long lon
     if (run_conn(x->app, run, c->pg)) quadra_raise(x, 400, "Query cancelled");
   }
   qj *lim = quadra_cfg_limits_for(CFG, A_, person), *fed;
-  text = rewrite(x, text, lim, &fed);
+  const char *text = rewrite(x, text0, lim, &fed);
   quadra_query_opts o;
   quadra_query_opts_init(&o);
   o.as_of = version;
