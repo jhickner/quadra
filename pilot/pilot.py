@@ -112,6 +112,8 @@ async def ensure_seed(env, db, schema="pilot"):
     with psycopg.connect(db, autocommit=True) as c:
         c.execute(f"insert into {schema}.meta values ('pilot_seed', %s) on conflict (key) do update set val = excluded.val", (want,))
         c.execute(f"delete from {schema}.admin_mark where name <> 'seed'")
+        for (t,) in c.execute("select tablename from pg_tables where schemaname = %s", (schema,)).fetchall():
+            c.execute(f"analyze {schema}.{t}")
     return True
 
 
