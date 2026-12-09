@@ -257,7 +257,9 @@ static qj *h_search(call *c) {
   long long size = qint(c, "size", qj_gi(CFG->limits, "search_page", 50));
   if (size > 200) size = 200;
   if (size < 1) size = 1;
-  return quadra_ix_search(x, f, c->p, page, size, qp(c, "sort") ? qp(c, "sort") : "relevance");
+  qj *r = quadra_ix_search(x, f, c->p, page, size, qp(c, "sort") ? qp(c, "sort") : "relevance");
+  if (quadra_ix_rebuilding(x->app)) qj_set(r, "index", qj_str(A_, "rebuilding"));
+  return r;
 }
 
 static qj *h_similar(call *c) { return quadra_ix_similar(c->x, qp(c, "text") ? qp(c, "text") : "", c->p, qint(c, "limit", 10)); }
@@ -2059,6 +2061,36 @@ static qj *h_admin_clock(call *c) {
   return o;
 }
 
+static const char *ix_key(quadra_ctx *x, const qj *o, const char *w) {
+  if (!strchr(w, ':')) return S(o, "state");
+  return quadra_printf(A_, "%s:%s", S(o, "state"), qj_gb(o, "held") ? "held" : "");
+}
+
+static qj *h_index_status(call *c) {
+  quadra_ctx *x = c->x;
+  const char *w = qp(c, "while");
+  double timeout = qp(c, "timeout") ? atof(qp(c, "timeout")) : 0;
+  if (timeout > 30) timeout = 30;
+  qj *o = quadra_ix_status(x);
+  if (w && *w) {
+    double end = quadra_now_ms() + timeout * 1000;
+    long long seq = -1;
+    quadra_wait_seq(x->app, &seq, 0, 0, 0);
+    while (!strcmp(ix_key(x, o, w), w) && quadra_now_ms() < end && !x->app->stopping) {
+      quadra_wait_seq(x->app, &seq, 0, end - quadra_now_ms(), 0);
+      o = quadra_ix_status(x);
+    }
+  }
+  return o;
+}
+
+static qj *h_admin_ix(call *c) {
+  quadra_ctx *x = c->x;
+  if (!qj_gb(CFG->dev, "clock")) quadra_raise(x, 404, "not found");
+  if (qj_gb(body(c), "release")) quadra_ix_release(x->app);
+  return quadra_ix_status(x);
+}
+
 static qj *h_embeddings(call *c) {
   quadra_ctx *x = c->x;
   int on = quadra_vectors_on(x->app);
@@ -2840,6 +2872,8 @@ static const route ROUTES[] = {
     {"GET", "/api/embeddings", h_embeddings, 1, 0},
     {"POST", "/api/admin/embed", h_admin_embed, 1, "embed"},
     {"POST", "/api/admin/clock", h_admin_clock, 1, 0},
+    {"POST", "/api/admin/ix", h_admin_ix, 1, 0},
+    {"GET", "/api/index/status", h_index_status, 1, 0},
     {"POST", "/api/admin/reset", h_admin_reset, 1, "reset"},
     {"POST", "/api/admin/mark", h_admin_mark, 1, 0},
     {"POST", "/api/admin/migrate", h_admin_migrate, 1, "migrate"},

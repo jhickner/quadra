@@ -8,6 +8,11 @@ void quadra_ix_catch_up_txn(quadra_ctx *x);
 void quadra_ix_rebuild(quadra_ctx *x);
 void quadra_ix_reindex_since(quadra_ctx *x, long long to);
 void quadra_ix_reset_end(quadra_ctx *x, long long to);
+void quadra_ix_start(quadra_app *app);
+void quadra_ix_stop(quadra_app *app);
+void quadra_ix_release(quadra_app *app);
+qj *quadra_ix_status(quadra_ctx *x);
+int quadra_ix_rebuilding(quadra_app *app);
 
 const char *quadra_qsrc(quadra_ctx *x, long long version);
 qj *quadra_readable_gids(quadra_ctx *x, const qj *person);

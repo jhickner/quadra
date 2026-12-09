@@ -438,6 +438,21 @@ function patchFacets(oldF, newF) {
   }
 }
 
+async function ixWatch() {
+  if (S.ixw) return;
+  S.ixw = true;
+  try {
+    let st = { state: 'rebuilding' };
+    const signal = new AbortController().signal;
+    while (st.state === 'rebuilding') st = await api('/api/index/status?while=rebuilding&timeout=25', { signal });
+  } catch (e) {
+    S.ixw = false;
+    return;
+  }
+  S.ixw = false;
+  if (S.view === 'search' && $('#ixbadge')) route();
+}
+
 async function vSearch(view, p) {
   const qs = new URLSearchParams();
   for (const k of ['q', 'page', 'sort']) if (p.get(k)) qs.set(k, p.get(k));
@@ -479,7 +494,7 @@ async function vSearch(view, p) {
     <div class="facets br scroll">${facet('prefix', 'Namespace', 0)}${facet('type', 'Type', 5)}${facet('status', 'Status', 0)}${facet('owner', 'Owner', 6)}</div>
     <div class="col grow">
       <div class="mfacets">${[['prefix', 'Namespace'], ['type', 'Type'], ['status', 'Status'], ['owner', 'Owner']].map(([k, l]) => { const c = p.getAll(k).length; return `<button data-mf="${k}" class="${c ? 'on' : ''}">${l}${c ? ' ' + c : ''}</button>`; }).join('')}</div>
-      <div class="rhead"><span class="big" id="total">${nc(r.total, r.total_capped)}</span><span class="muted">terms</span>${active.map((a) => `<span class="tag">${a ? esc(a) + ':' : '(none)'}<button data-rm="${esc(a)}" aria-label="Remove namespace">${IC.x}</button></span>`).join('')}${typeTags}<span class="grow"></span><span class="muted" style="font-size:12px">Sort</span><select class="sortsel" id="sort">${[['relevance', 'Relevance'], ['label', 'Label'], ['recent', 'Recent']].map(([v, l]) => `<option value="${v}" ${(p.get('sort') || 'relevance') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="rhead"><span class="big" id="total">${nc(r.total, r.total_capped)}</span><span class="muted">terms</span>${active.map((a) => `<span class="tag">${a ? esc(a) + ':' : '(none)'}<button data-rm="${esc(a)}" aria-label="Remove namespace">${IC.x}</button></span>`).join('')}${typeTags}<span class="grow"></span>${r.index === 'rebuilding' ? '<span class="chip ixbadge" id="ixbadge">Index rebuilding</span>' : ''}<span class="muted" style="font-size:12px">Sort</span><select class="sortsel" id="sort">${[['relevance', 'Relevance'], ['label', 'Label'], ['recent', 'Recent']].map(([v, l]) => `<option value="${v}" ${(p.get('sort') || 'relevance') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="list" id="results">${rows || '<div class="empty">No terms</div>'}</div>
       ${pager(r.total, r.page, r.size, null, r.total_capped)}
     </div>
@@ -523,6 +538,7 @@ async function vSearch(view, p) {
     if (e.key === 'Enter' && i >= 0) go(termHref(rs[i].dataset.iri));
   });
   if (sel && !narrow()) await preview(sel); else $('#preview', view).innerHTML = '';
+  if (r.index === 'rebuilding') ixWatch();
   ready('search');
 }
 

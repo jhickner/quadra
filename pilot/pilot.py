@@ -84,7 +84,8 @@ async def j(r):
 
 FIXTURE_CONFIG = "pilot/fixture/config.yaml"
 SEEDS = {"pilot": (FIXTURE_CONFIG, "pilot/fixture"), "dgs_fw": ("examples/two-teams/firmware.yaml", "examples/two-teams/firmware"),
-         "dgs_ce": ("examples/two-teams/ce.yaml", "examples/two-teams/ce")}
+         "dgs_ce": ("examples/two-teams/ce.yaml", "examples/two-teams/ce"), "pilot_ixboot": (FIXTURE_CONFIG, "pilot/fixture"),
+         "pilot_ixfw": ("examples/two-teams/firmware.yaml", "examples/two-teams/firmware")}
 TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "wb", "teammcp", "pin", "deploy", "vector"]
 BULK_GROUPS = ["bulk", "stream"]
 QUERY_GROUPS = ["qvalid", "qacl", "qfilter"]
@@ -4027,6 +4028,8 @@ RDFS_SEE = "http://www.w3.org/2000/01/rdf-schema#seeAlso"
 GV_FNS = ["clk_ramp_init", "clk_ramp_step", "clk_set_target", "clk_limit_check", "clk_ramp_core", "clk_ramp_abort", "clk_ramp_done", "rail_ramp_hook",
           "clk_ramp_tick", "clk_ramp_wait", "clk_ramp_cfg", "clk_ramp_dbg"]
 GV_TICKETS = 1206
+GV_OBS = "SWDEV-0001"
+GV_OB = "https://example.org/fw/moda/observation/SWDEV-0001/"
 
 
 def gv_data(d):
@@ -4103,6 +4106,18 @@ def gv_data(d):
         t("feature/moda", tk, fw("affects"), m(f"feature-{k % 30:02d}"))
         if k < 38:
             t("feature/moda", tk, fw("affects"), step)
+    ot = m("ticket/" + GV_OBS)
+    t("feature/moda", ot, T, fw("Ticket"))
+    t("feature/moda", ot, GV_LBL, lit(GV_OBS))
+    for k, (kd, kl) in enumerate((("hang", "Hang"), ("timeout", "Timeout"))):
+        t("feature/moda", fw("kind/" + kd), T, fw("ObservationKind"))
+        t("feature/moda", fw("kind/" + kd), GV_LBL, lit(kl))
+    for k in range(4):
+        ob = f"<{GV_OB}{21231 + k}>"
+        t("feature/moda", ob, T, fw("Observation"))
+        t("feature/moda", ob, fw("observedTicket"), ot)
+        t("feature/moda", ob, fw("observationKind"), fw("kind/" + ("hang", "timeout")[k % 2]))
+        t("feature/moda", ob, fw("observedValue"), lit(f"{3.2 + k / 10:.1f} ms"))
     files = {}
     for g, lines in out.items():
         fp = os.path.join(d, g.replace("/", "-") + ".nt")
@@ -4118,7 +4133,7 @@ GV_F = GV_M + "feature-a"
 GV_STEP = GV_C + "clk_ramp_step"
 GV_HOOD = {"in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
            "out https://example.org/fw/implementedBy": len(GV_FNS), "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1}
-GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvpanel[data-pend], .gv-res[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
+GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
 GV_K = lambda d, p: f"{d} {p}"
 
 
@@ -4289,6 +4304,127 @@ async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
         await ctx.close()
 
 
+async def g_gv_labels(browser, G, theme, w, h):
+    ctx, pg, errs = await gv_ctx(browser, G.base, w, h, theme)
+    ot, ob = GV_M + "ticket/" + GV_OBS, GV_OB + "21231"
+    want = ("Hang: 3.2 ms", "Observation", "21231")
+    tag = f"gview labels {theme} {w}"
+    row_js = "(e) => [e.querySelector('.nm').textContent, (e.querySelector('.gv-ty') || {}).textContent, (e.querySelector('.gv-ln') || {}).textContent]"
+    try:
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": ot, "mode": "c"}))
+        e = await pg.evaluate("(q) => fetch('/api/graph/nb?' + q).then((r) => r.json())", urllib.parse.urlencode({"iri": ot, "p": GV_FW + "observedTicket", "dir": "in", "size": 10}))
+        labs = sorted(r["x"]["label"] for r in e["rows"])
+        check(labs == ["Observation · Hang: 3.2 ms", "Observation · Hang: 3.4 ms", "Observation · Timeout: 3.3 ms", "Observation · Timeout: 3.5 ms"],
+              f"{tag}: unlabeled nodes get class plus kind and value labels from the server {labs}")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-nd .gv-cg[data-key='in {GV_FW}observedTicket']"))
+        rows = await pg.eval_on_selector_all(".gv-col.gv-lst .gv-ci", f"els => els.map({row_js})")
+        check(len(rows) == 4 and all(r[1] == "Observation" and r[2] and r[2].isdigit() and ":" in r[0] for r in rows), f"{tag}: Columns rows show kind and value, a type tag and the local name {rows}")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-lst .gv-ci[data-pick='{ob}']"))
+        hd = await pg.eval_on_selector_all(".gv-col.gv-nd .gv-ct", f"els => els.map((e) => [e.querySelector('.t').textContent, (e.querySelector('.gv-ty') || {{}}).textContent])")
+        check(["Hang: 3.2 ms", "Observation"] in hd, f"{tag}: the node column header shows the label and type tag {hd}")
+        sel = "#gvpanel .gv-dt" if w >= 820 else ".gv-nhead .gv-dt"
+        if await pg.locator(sel).count():
+            dt = await pg.inner_text(sel)
+            check(dt == "Hang: 3.2 ms", f"{tag}: the detail header names the node by kind and value {dt!r}")
+        chips = await pg.eval_on_selector_all(".gv-path .gv-pn", f"els => els.map({row_js})")
+        await pg.screenshot(path=os.path.join(SHOTS, "gv", f"labels-{w}-{theme}.png"))
+        check(list(want) in [list(c) for c in chips], f"{tag}: the path chip shows label, local name and type tag {chips}")
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": ot, "mode": "b"}))
+        ring = await pg.eval_on_selector_all(".gv-ring .gv-n:not(.focus) .nl", "els => els.map((e) => [e.textContent, (e.querySelector('.ty') || {}).textContent])")
+        check(sum(1 for r in ring if r[1] == "Observation" and ("Hang: " in r[0] or "Timeout: " in r[0])) == 4, f"{tag}: Rings labels show kind and value with a type tag {ring}")
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": ob, "mode": "a"}))
+        txt = await pg.evaluate("() => QuadraGraphView.state.qg.state().text")
+        check(txt.get(ob) == ["Hang: 3.2 ms", "Observation"] and txt.get(ot, [""])[1] == "Ticket", f"{tag}: Canvas labels carry the label and type tag {txt.get(ob)} {txt.get(ot)}")
+        await gv_do(pg, lambda: pg.fill(".gv-search input", "timeout 3.5"))
+        res = await pg.eval_on_selector_all(".gv-res [data-pick]", f"els => els.map({row_js})")
+        check(res[:1] == [["Timeout: 3.5 ms", "Observation", "21234"]], f"{tag}: search results show the derived label with type tag and local name {res[:2]}")
+        fit = await pg.evaluate(GV_FIT_JS)
+        check(fit["sw"] <= fit["w"] + 1 and not fit["over"], f"{tag}: labels and tags fit the width {fit}")
+        check(not errs, f"{tag}: no page errors {errs[:2]}")
+    finally:
+        await ctx.close()
+
+
+async def g_gv_busy(browser, G, theme, w, h):
+    ctx, pg, errs = await gv_ctx(browser, G.base, w, h, theme)
+    tag = f"gview busy {theme} {w}"
+    held, arm, got, failed = [], {"pat": None}, asyncio.Event(), []
+    async def gate(route):
+        if arm["pat"] and arm["pat"] in route.request.url:
+            f = asyncio.get_running_loop().create_future()
+            held.append((route.request.url, f))
+            got.set()
+            await f
+        try:
+            await route.continue_()
+        except Exception:
+            pass
+    await pg.route("**/api/**", gate)
+    pg.on("requestfailed", lambda r: failed.append(r.url))
+    BUSY = "() => { const b = document.querySelector('#gvbusy'); if (!b) return null; const c = getComputedStyle(b); return b.classList.contains('on') && c.visibility === 'visible' && c.position === 'absolute' && +c.opacity > 0; }"
+    BOX = "() => { const e = document.querySelector('#gvbody'); const r = e.getBoundingClientRect(); const v = e.querySelector('#gvstage canvas, #gvstage svg, .gv-cols'); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height), e.firstElementChild ? e.firstElementChild.className : '', !!v]; }"
+    def release(match=None):
+        for u, f in list(held):
+            if (match is None or match in u) and not f.done():
+                f.set_result(None)
+                held.remove((u, f))
+    async def hold(what, act, pat="/api/graph/"):
+        await pg.evaluate("() => QuadraGraphView.state.cache.clear()")
+        b0 = await pg.evaluate(BOX)
+        got.clear()
+        arm["pat"] = pat
+        s = await seq(pg)
+        await act()
+        await asyncio.wait_for(got.wait(), 8)
+        on, b1 = await pg.evaluate(BUSY), await pg.evaluate(BOX)
+        check(on and b1 == b0 and b1[5], f"{tag}: {what} shows the loading overlay over the current view, layout unchanged {on} {b0} {b1}")
+        arm["pat"] = None
+        release()
+        await gv_wait(pg, s)
+        check(await pg.evaluate(BUSY) is False, f"{tag}: {what} clears the loading overlay")
+    async def pick(text, iri):
+        await pg.fill(".gv-search input", text)
+        await pg.wait_for_function("(u) => { const r = document.querySelector('.gv-res'); return r && r.dataset.pend === undefined && (r.querySelector('[data-pick]') || {}).dataset?.pick === u; }", arg=iri)
+        await pg.press(".gv-search input", "Enter")
+    try:
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": "a"}))
+        check(await pg.evaluate(BUSY) is False, f"{tag}: idle view shows no loading overlay")
+        node = next(u for u in (await gv_st(pg))["drawn"] if u != GV_F)
+        await hold("node click", lambda: gv_click_node(pg, node))
+        if await pg.locator("#gvrail [data-hop='2']").count():
+            await hold("hop change", lambda: pg.click("#gvrail [data-hop='2']"))
+        await hold("switch to Rings", lambda: pg.click(".gv-modes [data-mode=b]"))
+        await hold("3-hop count chip", lambda: pg.click("#gvhops [data-hop='3']"))
+        await hold("switch to Columns", lambda: pg.click(".gv-modes [data-mode=c]"))
+        await hold("opening a neighbor list", lambda: pg.click(f".gv-col.gv-nd .gv-cg[data-key='in {GV_FW}affects']"))
+        await hold("neighbor paging", lambda: pg.click(".gv-col.gv-lst [data-cpg][data-to='1']"))
+        await hold("path chip", lambda: pg.click(".gv-path .gv-pn.root"))
+        await hold("switch to Canvas", lambda: pg.click(".gv-modes [data-mode=a]"))
+        await hold("search", lambda: pg.fill(".gv-search input", "Feature 0"), "/api/search")
+        a, b = GV_M + "feature-03", GV_M + "feature-04"
+        await hold("focus from search", lambda: pick("Feature 03", a))
+        await pg.evaluate("() => QuadraGraphView.state.cache.clear()")
+        got.clear()
+        arm["pat"] = "/api/graph/"
+        await pick("Feature 05", GV_M + "feature-05")
+        await asyncio.wait_for(got.wait(), 8)
+        s = await seq(pg)
+        await pick("Feature 04", b)
+        release(urllib.parse.quote(b, safe=""))
+        arm["pat"] = None
+        await pg.wait_for_function("(u) => window.__gv && window.__gv.focus === u && !document.querySelector('#gvbody.loading')", arg=b)
+        release()
+        await gv_wait(pg, s)
+        st = await gv_st(pg)
+        nm = await pg.evaluate("() => QuadraGraphView.state.model && QuadraGraphView.state.model.f.name")
+        check(st["focus"] == b and nm == "Feature 04" and await pg.evaluate(BUSY) is False, f"{tag}: a stale response never overwrites the newer focus {st['focus']} {nm}")
+        check(any("feature-05" in u for u in failed), f"{tag}: the superseded request is aborted {[u[-60:] for u in failed][:3]}")
+        check(not errs, f"{tag}: no page errors {errs[:2]}")
+    finally:
+        release()
+        await ctx.close()
+
+
 async def g_gv_flow(browser, G):
     ctx, pg, errs = await gv_ctx(browser, G.base, 1440, 900, "dark")
     T = lambda x: GV_K("out", GV_FW + x)
@@ -4348,7 +4484,7 @@ async def g_gv_flow(browser, G):
         check(rng3.endswith("of 100"), f"gview flow: the column filter counts matches {rng3!r}")
         await gv_do(pg, lambda: pg.click(".gv-col.gv-lst .gv-ci >> nth=0"))
         st = await gv_st(pg)
-        path = await pg.eval_on_selector_all(".gv-path .gv-pn", "els => els.map((e) => e.textContent)")
+        path = await pg.eval_on_selector_all(".gv-path .gv-pn .nm", "els => els.map((e) => e.textContent)")
         check(len(st["cols"]) == 3 and len(path) == 2 and path[0] == "Feature A" and path[1].startswith("T-11"), f"gview flow: picking a neighbor extends the path {path}")
         await gv_do(pg, lambda: pg.click("#gvsparql"), "wb")
         tab = await pg.inner_text("#wbtabs .wb-tab.on .nm")
@@ -4417,7 +4553,7 @@ async def g_gv_cycle(browser, G, theme, w, h):
     async def path_ok(want_len):
         st = await gv_st(pg)
         nodes = [c["iri"] for c in st["cols"] if not c.get("key")]
-        names = await pg.eval_on_selector_all(".gv-path .gv-pn", "els => els.map((e) => e.textContent)")
+        names = await pg.eval_on_selector_all(".gv-path .gv-pn .nm", "els => els.map((e) => e.textContent)")
         check(len(nodes) == want_len and len(set(nodes)) == len(nodes) and len(set(names)) == len(names), f"{tag}: the path holds each node once {nodes} {names}")
         return st
     try:
@@ -4508,6 +4644,8 @@ async def g_gview(G):
         browser = await pw.chromium.launch(headless=True)
         jobs = [g_gv_mode(browser, G, m, th, w, h, stepc if m == "c" else step) for m in ("a", "b", "c") for th in ("dark", "light") for (w, h) in GV_SIZES]
         jobs += [g_gv_cycle(browser, G, th, w, h) for th in ("dark", "light") for (w, h) in ((1440, 900), (390, 844))]
+        jobs += [g_gv_labels(browser, G, th, w, h) for th, (w, h) in (("dark", (1440, 900)), ("light", (390, 844)))]
+        jobs += [g_gv_busy(browser, G, th, w, h) for th, (w, h) in (("dark", (1440, 900)), ("light", (390, 844)))]
         jobs += [g_gv_flow(browser, G), g_gv_narrow(browser, G)] + [g_gv_empty(browser, G, w, h) for (w, h) in ((1440, 900), (390, 844))]
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
@@ -6720,9 +6858,201 @@ async def run_empty(groups, db, port):
         await E.close()
 
 
+IX_GROUPS = ["ixboot"]
+IXQ = "Core array clock gating"
+
+
+class IxSrv:
+    def __init__(self, db, port):
+        self.db, self.port, self.procs = db, port, {}
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_SCHEMA="pilot_ixboot", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
+        self.env.pop("QUADRA_IX_HOLD", None)
+
+    def sql(self, q, args=()):
+        import psycopg
+        with psycopg.connect(self.db, autocommit=True) as d:
+            cur = d.execute(q, args)
+            return cur.fetchone() if cur.description else None
+
+    async def serve(self, name, hold, schema="pilot_ixboot", env=None):
+        self.port = free_port(self.port + 1)
+        env = env or self.env
+        env = dict(env, QUADRA_IX_HOLD="1") if hold else env
+        log = os.path.join(SHOTS, f"server-ix-{name}.log")
+        p = subprocess.Popen(cli_cmd("--schema", schema, "serve", "--port", str(self.port)), cwd=ROOT, env=env, stdout=open(log, "w"), stderr=subprocess.STDOUT)
+        self.procs[name] = (p, log)
+        base = f"http://127.0.0.1:{self.port}"
+        t = time.monotonic()
+        if not await wait_http(base + "/api/login/fixtures", p):
+            raise RuntimeError(f"ixboot {name} server did not start " + open(log).read()[-600:])
+        return base, time.monotonic() - t
+
+    def stop(self, name):
+        p, _ = self.procs.pop(name, (None, None))
+        if p and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    def log(self, name):
+        return open(os.path.join(SHOTS, f"server-ix-{name}.log")).read()
+
+    def close(self):
+        for n in list(self.procs):
+            self.stop(n)
+
+
+async def ix_wait(c, wh, timeout=20):
+    r = await c.get("/api/index/status", params={"while": wh, "timeout": timeout}, timeout=timeout + 10)
+    return await j(r)
+
+
+async def ix_badge(browser, base, theme, w, h):
+    tag = f"ixboot {w} {theme}"
+    ctx = await browser.new_context(viewport={"width": w, "height": h})
+    ctx.set_default_timeout(8000)
+    await ctx.add_init_script(f"try {{ localStorage.setItem('quadra.theme', '{theme}') }} catch (_) {{}}")
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await nav(pg, base, "/search", "search")
+    b = pg.locator("#ixbadge")
+    shown = await b.count() == 1 and (await b.inner_text()).strip() == "Index rebuilding"
+    box = await b.bounding_box() if shown else None
+    check(shown and box and box["x"] >= 0 and box["x"] + box["width"] <= w and box["height"] <= 24, f"{tag}: Terms header shows the Index rebuilding badge in view {box}")
+    head = await pg.locator(".rhead").bounding_box()
+    lst = await pg.locator("#results").bounding_box()
+    await pg.screenshot(path=os.path.join(SHOTS, f"ixboot-{w}-{theme}.png"))
+    return ctx, pg, errs, head, lst
+
+
+async def ix_badge_after(pg, errs, head, lst, tag, want):
+    await pg.wait_for_selector("#ixbadge", state="detached", timeout=20000)
+    await pg.wait_for_function("() => (document.documentElement.dataset.ready || '').startsWith('search:')")
+    h2 = await pg.locator(".rhead").bounding_box()
+    l2 = await pg.locator("#results").bounding_box()
+    check(abs(h2["height"] - head["height"]) < 0.5 and abs(l2["y"] - lst["y"]) < 0.5, f"{tag}: badge clears with no layout shift ({head['height']}->{h2['height']}, list {lst['y']}->{l2['y']})")
+    tot = int((await pg.inner_text("#total")).replace(",", "").rstrip("+"))
+    check(tot == want, f"{tag}: Terms list refreshes after the rebuild ({tot} terms, want {want})")
+    check(not errs, f"{tag}: no page errors {errs[:2]}")
+
+
+async def g_ixboot(X):
+    from playwright.async_api import async_playwright
+    n0 = X.sql("select count(*) from pilot_ixboot.ix")[0]
+    X.sql("update pilot_ixboot.ix_state set config = 'pilot-stale' where id = 1")
+    base, up = await X.serve("a", hold=True)
+    A = Api(base)
+    try:
+        c = A.as_("dev-admin")
+        st = await ix_wait(c, "starting")
+        check(st.get("state") == "rebuilding" and st.get("reason") == "config", f"ixboot: server answers while the stale index rebuilds ({up:.2f}s to listen) {st}")
+        st = await ix_wait(c, "rebuilding:")
+        check(st.get("held") is True, f"ixboot: rebuild reaches the hold point {st}")
+        t = time.monotonic()
+        r = await j(await c.get("/api/search", params={"q": IXQ}, timeout=5))
+        dt = time.monotonic() - t
+        check(dt < 2 and r.get("index") == "rebuilding" and any(i["label"].startswith(IXQ) for i in r.get("items", [])),
+              f"ixboot: search reads the previous index during the rebuild ({dt:.2f}s, {r.get('total')} hits, index={r.get('index')})")
+        uniq = hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:10]
+        lab = f"Ixboot fresh term {uniq}"
+        t = time.monotonic()
+        ld = await c.post("/api/load?graph=hw/power", content=f'<urn:pilot:ixboot:{uniq}> <http://www.w3.org/2000/01/rdf-schema#label> "{lab}" .\n'.encode(),
+                          headers={"Content-Type": "application/n-triples"}, timeout=10)
+        dt = time.monotonic() - t
+        check(ld.status_code < 300 and dt < 3, f"ixboot: a write during the rebuild returns without waiting on it ({ld.status_code}, {dt:.2f}s) {ld.text[:200]}")
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            views = await asyncio.gather(*[ix_badge(browser, base, th, w, h) for th, w, h in (("dark", 1440, 700), ("light", 1440, 700), ("light", 390, 800), ("dark", 390, 800))])
+            await c.post("/api/admin/ix", json={"release": True})
+            st = await ix_wait(c, "rebuilding")
+            check(st.get("state") == "ready" and st.get("finished"), f"ixboot: rebuild finishes {st}")
+            await asyncio.gather(*[ix_badge_after(pg, errs, head, lst, f"ixboot {w} {th}", n0 + 1)
+                                   for (th, w, _), (_, pg, errs, head, lst) in zip((("dark", 1440, 0), ("light", 1440, 0), ("light", 390, 0), ("dark", 390, 0)), views)])
+            for v in views:
+                await v[0].close()
+            await browser.close()
+        r = await j(await c.get("/api/search", params={"q": lab}))
+        check(any(i["label"] == lab for i in r.get("items", [])) and "index" not in r, f"ixboot: the write made during the rebuild is indexed after it ({r.get('total')})")
+        n1, cfgv = X.sql("select (select count(*) from pilot_ixboot.ix), (select config from pilot_ixboot.ix_state where id = 1)")
+        check(n1 == n0 + 1 and cfgv != "pilot-stale", f"ixboot: index holds every term after the rebuild ({n0} -> {n1})")
+        check(X.log("a").count("ix rebuild config") == 1, "ixboot: one full rebuild logged on start")
+        X.stop("a")
+        base_b, _ = await X.serve("b", hold=False)
+        ab = Api(base_b)
+        st = await ix_wait(ab.as_("dev-admin"), "starting")
+        await ab.close()
+        check(st.get("state") == "ready" and "ix rebuild" not in X.log("b"), f"ixboot: restart with a current index skips the rebuild {st}")
+        X.stop("b")
+        X.sql("delete from pilot_ixboot.ix_state")
+        X.sql("delete from pilot_ixboot.ix")
+        base_c, _ = await X.serve("c", hold=True)
+        cc = Api(base_c)
+        c3 = cc.as_("dev-admin")
+        await ix_wait(c3, "starting")
+        st = await ix_wait(c3, "rebuilding:")
+        t = time.monotonic()
+        r = await j(await c3.get("/api/search", params={"q": IXQ}, timeout=5))
+        dt = time.monotonic() - t
+        check(st.get("reason") == "new" and dt < 2 and r.get("total") == 0 and r.get("index") == "rebuilding",
+              f"ixboot: with no index, search answers at once and reports the rebuild ({dt:.2f}s, {r.get('total')}, {st})")
+        base_d, _ = await X.serve("d", hold=False)
+        cd = Api(base_d)
+        c4 = cd.as_("dev-admin")
+        st4 = await ix_wait(c4, "starting", timeout=10)
+        check(st4.get("state") == "rebuilding", f"ixboot: a second server on the same DB waits on the first one's rebuild {st4}")
+        await c3.post("/api/admin/ix", json={"release": True})
+        st = await ix_wait(c3, "rebuilding")
+        st4 = await ix_wait(c4, "rebuilding")
+        check(st.get("state") == "ready" and st4.get("state") == "ready", f"ixboot: both servers report ready ({st.get('state')}, {st4.get('state')})")
+        logs = X.log("c") + X.log("d")
+        check(logs.count("ix rebuild new") == 1 and "ix rebuild config" not in X.log("d"), f"ixboot: two servers starting together rebuild once ({logs.count('ix rebuild')})")
+        r = await j(await c4.get("/api/search", params={"q": IXQ}))
+        n2 = X.sql("select count(*) from pilot_ixboot.ix")[0]
+        check(n2 == n1 and any(i["label"].startswith(IXQ) for i in r.get("items", [])), f"ixboot: Terms results match after a rebuild from nothing ({n2} vs {n1})")
+        await cc.close()
+        await cd.close()
+    finally:
+        await A.close()
+
+
+async def g_ixrestart(X):
+    repos = os.path.join(SHOTS, "ix-ontologies")
+    env = dict(X.env, ONTO_SCHEMA="pilot_ixfw", ONTO_CONFIG=os.path.join(ROOT, "examples/two-teams/firmware.yaml"), DGS_ONTOLOGY_REPOS=repos,
+               DGS_ONTOLOGY_CACHE=os.path.join(SHOTS, "ix-ontology-cache"), DGS_CATALOG_URL=f"http://127.0.0.1:{free_port(X.port + 50)}", DGS_CATALOG_TOKEN="pilot-catalog")
+    if not os.path.isdir(os.path.join(repos, "firmware")):
+        r = await asyncio.to_thread(subprocess.run, cli_cmd("example-repos", "--out", repos), cwd=ROOT, env=env, capture_output=True, text=True)
+        check(r.returncode == 0, f"ixrestart: example-repos {r.stderr[-300:]}")
+    await ensure_seed(env, X.db, "pilot_ixfw")
+    for name in ("e", "f"):
+        base, up = await X.serve(name, False, "pilot_ixfw", env)
+        a = Api(base)
+        st = await ix_wait(a.as_("dev-fw-lead"), "starting")
+        await a.close()
+        X.stop(name)
+        if name == "f":
+            check(st.get("state") == "ready" and "ix rebuild" not in X.log("f") and "insert into ix" not in X.log("f"),
+                  f"ixrestart: restart of an ontology-pinned server with unchanged data does no index work ({up:.2f}s to listen) {st} {[l for l in X.log('f').splitlines() if 'ix' in l][:3]}")
+
+
+async def run_ix(db, port):
+    X = IxSrv(db, port)
+    try:
+        t = time.monotonic()
+        await ensure_seed(X.env, db, "pilot_ixboot")
+        await g_ixboot(X)
+        await g_ixrestart(X)
+        print(f"group ixboot {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        X.close()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -6812,7 +7142,7 @@ async def main():
     if subprocess.run(["pg_isready", "-d", a.db], capture_output=True).returncode != 0:
         subprocess.run(cli_cmd("db", "start"), cwd=ROOT, env=env, check=True)
     tgroups = [g for g in groups if g in TEAM_GROUPS]
-    seeded = await ensure_seed(env, a.db) if any(g not in EMPTY_GROUPS for g in groups) else False
+    seeded = await ensure_seed(env, a.db) if any(g not in EMPTY_GROUPS + IX_GROUPS for g in groups) else False
     async def run_main():
         port = a.port
         while not port_free(port):
@@ -6944,6 +7274,8 @@ async def main():
         runners.append(guard("srv", run_srv(sgroups, a.db, a.port + 500)))
     if "empty" in groups:
         runners.append(guard("empty", run_empty(groups, a.db, a.port + 600)))
+    if "ixboot" in groups:
+        runners.append(guard("ixboot", run_ix(a.db, a.port + 1000)))
     if tgroups:
         runners.append(guard("teams", run_teams(tgroups, a.db, a.port + 100)))
     res = await asyncio.gather(*runners)

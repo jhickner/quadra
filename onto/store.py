@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ left join lateral (select n.name || ':' || substr(t.lex, length(n.base) + 1) as 
 cross join lateral (select
   coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%(lp)s)
                    order by array_position(%(lp)s, q.p), o.lang <> 'en', o.lex limit 1), ''),
+           (select nullif(concat_ws(' · ', f.c, coalesce(f.k || ': ' || f.v, f.k, f.v, case when f.c is not null then substring(t.lex from '[#/:]([^#/:]+)$') end)), '') from (select (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any(%(lp)s) order by array_position(%(lp)s, lq.p), l.lang <> 'en', l.lex limit 1), substring(ct.lex from '[#/:]([^#/:]+)$'), ct.lex) from quad_head q join term ct on ct.id = q.o where q.s = t.id and q.p = %(ty)s and ct.kind = 1 and not starts_with(ct.lex, 'http://www.w3.org/') order by ct.lex limit 1) as c, (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any(%(lp)s) order by array_position(%(lp)s, lq.p), l.lang <> 'en', l.lex limit 1), substring(o.lex from '[#/:]([^#/:]+)$'), o.lex) from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 1 and q.p <> %(ty)s and pt.lex ~* '(kind|type|category|status|severity|role|state)$' order by pt.lex, o.lex limit 1) as k, (select o.lex from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 3 and q.p <> all(%(lp)s) and q.p <> all(%(dp)s) and length(o.lex) between 1 and 80 and strpos(o.lex, chr(10)) = 0 order by pt.lex !~* '(name|title|value|code|key|id|number|summary)$', pt.lex, o.lex limit 1) as v) f), 
            substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label,
   coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%(dp)s)
             order by array_position(%(dp)s, q.p), o.lex limit 1), '') as def,
@@ -97,6 +99,15 @@ class Store:
         self._meta_n = -1
         self._meta_lock = None
         self.cap = int((cfg.limits or {}).get("count_cap", 10000))
+        self.ix_bg = False
+        self.ix = {"full": False, "failed": False, "held": False, "reason": "", "started": None, "finished": None, "terms": 0, "error": "", "passes": 0}
+        self.ix_hold = asyncio.Event()
+        self.ix_hold.set()
+        self.ix_now = lambda: None
+        self.ix_changed = lambda: None
+        self.ix_done = lambda: None
+        self._ix_dirty = asyncio.Event()
+        self._ix_task = None
 
     async def q(self, sql, args=None):
         async with self.pool.connection() as c:
@@ -220,7 +231,7 @@ class Store:
 
     def ix_hash(self):
         ns, pf = self.ix_rows()
-        return hashlib.sha256(json.dumps([ns, pf, self.cfg.label_preds, self.cfg.def_preds]).encode()).hexdigest()
+        return hashlib.sha256(json.dumps([ns, pf, self.cfg.label_preds, self.cfg.def_preds, "label2"]).encode()).hexdigest()
 
     async def _ix_args(self):
         return {"lp": await self.tids(self.cfg.label_preds), "dp": await self.tids(self.cfg.def_preds),
@@ -233,6 +244,8 @@ class Store:
         await c.execute("insert into ix_todo " + sql + " on conflict do nothing", args)
 
     async def _reindex_todo(self, c, args):
+        await c.execute("insert into ix_todo select distinct q.s from ix_todo d join quad_head q on q.o = d.term "
+                        "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any(%(lp)s)) on conflict do nothing", args)
         await c.execute("delete from ix using ix_todo d where ix.term = d.term")
         await c.execute(IX_BUILD_SQL, args)
 
@@ -242,7 +255,8 @@ class Store:
     async def _head(self, c):
         return (await (await c.execute("select coalesce(max(id), 0) as v from version")).fetchone())["v"]
 
-    async def _rebuild(self, c, args):
+    async def _rebuild(self, c, args, why="requested"):
+        t0 = time.monotonic()
         head = await self._head(c)
         ns, pf = self.ix_rows()
         await c.execute("delete from ix_ns")
@@ -250,19 +264,24 @@ class Store:
         async with c.cursor() as cur:
             await cur.executemany("insert into ix_ns (base, prefix, gkey, owner, marking, status) values (%s, %s, %s, %s, %s, %s)", ns)
             await cur.executemany("insert into ix_pfx (base, name) values (%s, %s)", pf)
-        await c.execute("truncate ix")
+        await c.execute("delete from ix")
         await self._todo(c, "select distinct s from quad_head")
-        await c.execute(IX_BUILD_SQL, args)
+        n = (await c.execute(IX_BUILD_SQL, args)).rowcount
         await c.execute("""insert into ix_state (id, version, config) values (1, %s, %s)
                            on conflict (id) do update set version = excluded.version, config = excluded.config""", (head, self.ix_hash()))
+        log(f"ix rebuild {why} {n} terms {(time.monotonic() - t0) * 1000:.0f}ms")
+        return n
 
-    async def catch_up(self, c):
-        await self._lock(c)
-        args = await self._ix_args()
+    async def _stale(self, c):
         st = await (await c.execute("select version, config from ix_state where id = 1")).fetchone()
-        if not st or st["config"] != self.ix_hash():
-            await self._rebuild(c, args)
-            return
+        if not st:
+            return "new"
+        if st["config"] != self.ix_hash():
+            return "config"
+        return None
+
+    async def _incremental(self, c, args):
+        st = await (await c.execute("select version from ix_state where id = 1")).fetchone()
         head = await self._head(c)
         if head <= st["version"]:
             return
@@ -270,10 +289,109 @@ class Store:
         await self._reindex_todo(c, args)
         await c.execute("update ix_state set version = %s where id = 1", (head,))
 
+    async def catch_up(self, c):
+        await self._lock(c)
+        args = await self._ix_args()
+        why = await self._stale(c)
+        if why:
+            await self._rebuild(c, args, why)
+        else:
+            await self._incremental(c, args)
+
     async def index(self):
+        if not self.ix_bg:
+            async with self.pool.connection() as c:
+                async with c.transaction():
+                    await self.catch_up(c)
+            return
+        if not self._ix_task:
+            self._ix_dirty.set()
+            return
         async with self.pool.connection() as c:
             async with c.transaction():
-                await self.catch_up(c)
+                got = await (await c.execute("select pg_try_advisory_xact_lock(hashtext(current_schema() || ':ix')) as ok")).fetchone()
+                if not got["ok"] and not self.ix["full"]:
+                    await self._lock(c)
+                    got = {"ok": True}
+                if got["ok"] and not await self._stale(c):
+                    await self._incremental(c, await self._ix_args())
+                    return
+        self._ix_dirty.set()
+
+    def ix_status(self):
+        s = self.ix
+        o = {"state": "rebuilding" if s["full"] else "failed" if s["failed"] else "starting" if self.ix_bg and not s["passes"] else "ready",
+             "started": s["started"], "finished": s["finished"], "terms": s["terms"]}
+        if s["full"]:
+            o["reason"] = s["reason"]
+        if s["failed"]:
+            o["error"] = s["error"]
+        if s["held"]:
+            o["held"] = True
+        return o
+
+    def _ix_set(self, full, why=None):
+        s = self.ix
+        if full and not s["full"]:
+            s.update(full=True, failed=False, reason=why or "", started=self.ix_now())
+        elif not full and s["full"]:
+            s.update(full=False, finished=self.ix_now())
+        self.ix_changed()
+
+    async def _ix_hold(self):
+        if not self.ix_hold.is_set():
+            self.ix["held"] = True
+            self.ix_changed()
+            await self.ix_hold.wait()
+            self.ix["held"] = False
+
+    async def _ix_work(self):
+        async with self.pool.connection() as c:
+            why = await self._stale(c)
+        if why:
+            self._ix_set(True, why)
+        n = None
+        async with self.pool.connection() as c:
+            async with c.transaction():
+                await self._lock(c)
+                args = await self._ix_args()
+                why = await self._stale(c)
+                if why:
+                    self._ix_set(True, why)
+                    n = await self._rebuild(c, args, why)
+                    await self._ix_hold()
+                else:
+                    await self._incremental(c, args)
+                v = (await (await c.execute("select version from ix_state where id = 1")).fetchone())["version"]
+        if n is not None:
+            self.ix["terms"] = n
+        if await self.head() > v:
+            self._ix_dirty.set()
+            return
+        self.ix["passes"] += 1
+        if self.ix["full"]:
+            self._ix_set(False)
+            self.ix_done()
+        else:
+            self.ix_changed()
+
+    async def _ix_loop(self):
+        while True:
+            await self._ix_dirty.wait()
+            self._ix_dirty.clear()
+            try:
+                await self._ix_work()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log(f"ix rebuild failed: {e}")
+                self.ix.update(full=False, failed=True, error=str(e), passes=self.ix["passes"] + 1)
+                self.ix_changed()
+
+    def ix_start(self):
+        if self.ix_bg and not self._ix_task:
+            self._ix_task = asyncio.ensure_future(self._ix_loop())
+        return self._ix_task
 
     async def rebuild(self):
         async with self.pool.connection() as c:

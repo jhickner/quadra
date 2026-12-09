@@ -243,10 +243,15 @@
           cx.font = `600 14px Inter, system-ui, sans-serif`;
           if (label(trunc(p.label, 40), sx(p), sy(p) + p.r + 18, c.text, 'center', true)) S.nodeLabels++;
           if (p.sub) { cx.font = `400 12px Inter, system-ui, sans-serif`; label(trunc(p.sub, 40), sx(p), sy(p) + p.r + 36, c.muted, 'center', true); }
+          if (p.tag) { cx.font = `400 11px Inter, system-ui, sans-serif`; label(trunc(p.tag, 30), sx(p), sy(p) + p.r + (p.sub ? 54 : 36), c.muted, 'center', true); }
           cx.font = font(500);
           continue;
         }
-        if (label(trunc(p.label, 40), sx(p) + p.r + 6, sy(p), p === S.sel ? c.text : opts.labelColor ? c.sub : c.text, 'left', p === focus)) S.nodeLabels++;
+        const lt = trunc(p.label, 40);
+        if (label(lt, sx(p) + p.r + 6, sy(p), p === S.sel ? c.text : opts.labelColor ? c.sub : c.text, 'left', p === focus)) {
+          S.nodeLabels++;
+          if (p.tag) { const w = cx.measureText(lt).width; cx.font = `400 10px Inter, system-ui, sans-serif`; label(trunc(p.tag, 24), sx(p) + p.r + 12 + w, sy(p), c.muted, 'left'); cx.font = font(500); }
+        }
       }
       cx.globalAlpha = 1;
       const elab = G.edges.filter((e) => e.label && (opts.allEdgeLabels || (focus ? e.s === focus || e.t === focus : true)));
@@ -355,7 +360,7 @@
         G.nodes.forEach((p) => { nodes[p.id] = [Math.round(sx(p) * 10) / 10, Math.round(sy(p) * 10) / 10]; });
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         Object.values(nodes).forEach(([x, y]) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); });
-        return { k: S.k, tx: S.tx, ty: S.ty, w: S.W, h: S.H, moved: S.moved, shown: G.nodes.length, total: G.total, edges: G.edges.length, labels: [...new Set(G.edges.map((e) => e.label))], nodeLabels: S.nodeLabels, edgeLabels: S.edgeLabels, sel: S.sel ? S.sel.id : null, nodes, box: [x0, y0, x1, y1] };
+        return { k: S.k, tx: S.tx, ty: S.ty, w: S.W, h: S.H, moved: S.moved, shown: G.nodes.length, total: G.total, edges: G.edges.length, labels: [...new Set(G.edges.map((e) => e.label))], nodeLabels: S.nodeLabels, edgeLabels: S.edgeLabels, sel: S.sel ? S.sel.id : null, nodes, text: Object.fromEntries(G.nodes.filter((p) => !p.chip).map((p) => [p.id, [p.label || '', p.tag || '']])), box: [x0, y0, x1, y1] };
       },
       destroy() { ro.disconnect(); mo.disconnect(); if (host.__qg === api) host.__qg = null; },
     };

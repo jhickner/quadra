@@ -2,35 +2,41 @@ B ?= $(abspath ../build)
 LLAMA_REPO ?= https://github.com/ggml-org/llama.cpp.git
 LLAMA_REV ?= 1579b02545274244eb159d204218d8dfab37baf0
 LLAMA_SRC ?= $(B)/llama.cpp
-LB := $(B)/embed/llama
-EB := $(B)/embed
+UNAME := $(shell uname -s)
+TARGET ?= $(if $(filter Windows_NT,$(OS)),Windows,$(UNAME))
+CXXLIB ?= -lstdc++
+GP := $(if $(filter Windows,$(TARGET)),,lib)
+EB ?= $(B)/embed
+LB := $(EB)/llama
 MODEL := $(B)/models/nomic-embed-text.gguf
 MODEL_SHA := 970aa74c0a90ef7482477cf803618e776e173c007bf957f635f1015bfcfef0e6
 MODEL_URL ?= https://registry.ollama.ai/v2/library/nomic-embed-text/blobs/sha256:$(MODEL_SHA)
 OLLAMA_BLOB := $(HOME)/.ollama/models/blobs/sha256-$(MODEL_SHA)
 JOBS ?= 8
 NATIVE ?= ON
-UNAME := $(shell uname -s)
 WARN := -std=c11 -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -Wall -Wextra -Werror
 HARDEN := -O2 -g -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE
 SAN := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
 COV := -fsanitize-coverage=inline-8bit-counters,pc-table,trace-cmp
 LBF := $(EB)/llama-fuzz
-LLAMA_FUZZ_LIBS := $(LBF)/src/libllama.a $(LBF)/ggml/src/libggml.a $(LBF)/ggml/src/libggml-cpu.a $(LBF)/ggml/src/libggml-base.a
+LLAMA_FUZZ_LIBS := $(LBF)/src/libllama.a $(LBF)/ggml/src/$(GP)ggml.a $(LBF)/ggml/src/$(GP)ggml-cpu.a $(LBF)/ggml/src/$(GP)ggml-base.a
 FUZZ_TIME ?= 600
 FUZZ_JOBS ?= 4
 
 CMAKE_FLAGS := -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF \
 	-DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF \
-	-DLLAMA_SUBPROCESS=OFF -DLLAMA_BUILD_IS_DEV=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF -DGGML_NATIVE=$(NATIVE)
-LLAMA_LIBS := $(LB)/src/libllama.a $(LB)/ggml/src/libggml.a $(LB)/ggml/src/libggml-cpu.a $(LB)/ggml/src/libggml-base.a
+	-DLLAMA_SUBPROCESS=OFF -DLLAMA_BUILD_IS_DEV=OFF -DGGML_BLAS=OFF -DGGML_OPENMP=OFF -DGGML_NATIVE=$(NATIVE) $(CMAKE_XFLAGS)
+LLAMA_LIBS := $(LB)/src/libllama.a $(LB)/ggml/src/$(GP)ggml.a $(LB)/ggml/src/$(GP)ggml-cpu.a $(LB)/ggml/src/$(GP)ggml-base.a
 
-ifeq ($(UNAME),Darwin)
+ifeq ($(TARGET),Darwin)
 CMAKE_FLAGS += -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON
-LLAMA_LIBS += $(LB)/ggml/src/ggml-metal/libggml-metal.a
+LLAMA_LIBS += $(LB)/ggml/src/ggml-metal/$(GP)ggml-metal.a
 LDLIBS := -lc++ -framework Foundation -framework Metal -framework MetalKit -framework Accelerate -lm
 FUZZ_LDLIBS := -lc++ -framework Accelerate -lm
 FUZZ_LINK := $(firstword $(wildcard /opt/homebrew/opt/llvm/lib/clang/*/lib/darwin/libclang_rt.fuzzer_osx.a /usr/local/opt/llvm/lib/clang/*/lib/darwin/libclang_rt.fuzzer_osx.a))
+else ifeq ($(TARGET),Windows)
+CMAKE_FLAGS += -DGGML_METAL=OFF
+LDLIBS := $(CXXLIB) -lpthread -lm
 else
 CMAKE_FLAGS += -DGGML_METAL=OFF
 LDLIBS := -lstdc++ -lpthread -lm
@@ -70,6 +76,7 @@ $(LLAMA_SRC)/CMakeLists.txt:
 	git -C $(LLAMA_SRC) checkout -q FETCH_HEAD
 
 $(LB)/CMakeCache.txt: $(LLAMA_SRC)/CMakeLists.txt
+	@mkdir -p $(EB)
 	cmake -S $(LLAMA_SRC) -B $(LB) $(CMAKE_FLAGS) > $(EB)/configure.log
 
 $(LB)/src/libllama.a: $(LB)/CMakeCache.txt
@@ -80,10 +87,10 @@ $(EB)/qembed.o: qembed.c qembed.h $(LB)/src/libllama.a
 
 $(EB)/libqembed.a: $(EB)/qembed.o $(LB)/src/libllama.a
 	@rm -f $@
-ifeq ($(UNAME),Darwin)
+ifeq ($(TARGET),Darwin)
 	libtool -static -o $@ $(EB)/qembed.o $(LLAMA_LIBS) 2>/dev/null
 else
-	(echo "create $@"; echo "addmod $(EB)/qembed.o"; for l in $(LLAMA_LIBS); do echo "addlib $$l"; done; echo save; echo end) | ar -M
+	(echo "create $@"; echo "addmod $(EB)/qembed.o"; for l in $(LLAMA_LIBS); do echo "addlib $$l"; done; echo save; echo end) | $(AR) -M
 endif
 
 $(B)/bin/qembed: qembed-cli.c qembed.h $(EB)/libqembed.a

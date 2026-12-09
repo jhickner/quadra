@@ -161,7 +161,7 @@ def main(argv=None):
             print(f"port {a.port} is in use", file=sys.stderr)
             return 1
         import uvicorn
-        app = App(cfg, a.db, a.schema, a.engine, force_pin=a.accept_breaking)
+        app = App(cfg, a.db, a.schema, a.engine, force_pin=a.accept_breaking, ix_bg=True)
         app.listen = {"host": a.host, "port": a.port}
         uvicorn.run(make(app), host=a.host, port=a.port, log_level="warning", lifespan="on")
     return 0

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 #define IX_BUILD_SQL \
   "insert into ix (term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search) " \
@@ -22,7 +23,8 @@
   "cross join lateral (select " \
   "  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any({LP}) " \
   "                   order by array_position({LP}, q.p), o.lang <> 'en', o.lex limit 1), ''), " \
-  "           substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label, " \
+  "           (select nullif(concat_ws(' · ', f.c, coalesce(f.k || ': ' || f.v, f.k, f.v, case when f.c is not null then substring(t.lex from '[#/:]([^#/:]+)$') end)), '') from (select (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any({LP}) order by array_position({LP}, lq.p), l.lang <> 'en', l.lex limit 1), substring(ct.lex from '[#/:]([^#/:]+)$'), ct.lex) from quad_head q join term ct on ct.id = q.o where q.s = t.id and q.p = {TY} and ct.kind = 1 and not starts_with(ct.lex, 'http://www.w3.org/') order by ct.lex limit 1) as c, (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any({LP}) order by array_position({LP}, lq.p), l.lang <> 'en', l.lex limit 1), substring(o.lex from '[#/:]([^#/:]+)$'), o.lex) from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 1 and q.p <> {TY} and pt.lex ~* '(kind|type|category|status|severity|role|state)$' order by pt.lex, o.lex limit 1) as k, (select o.lex from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 3 and q.p <> all({LP}) and q.p <> all({DP}) and length(o.lex) between 1 and 80 and strpos(o.lex, chr(10)) = 0 order by pt.lex !~* '(name|title|value|code|key|id|number|summary)$', pt.lex, o.lex limit 1) as v) f), " \
+"           substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label, " \
   "  coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any({DP}) " \
   "            order by array_position({DP}, q.p), o.lex limit 1), '') as def, " \
   "  array(select z.lex from (select distinct o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {TY}) z " \
@@ -99,6 +101,7 @@ static const char *ix_hash(quadra_ctx *x) {
   qj_push(all, pf);
   qj_push(all, x->app->cfg->label_preds);
   qj_push(all, x->app->cfg->def_preds);
+  qj_push(all, qj_str(A_, "label2"));
   char *t = qj_text(A_, all);
   char h[65];
   quadra_sha256_hex(t, strlen(t), h);
@@ -112,34 +115,41 @@ static void todo(quadra_ctx *x, const char *sql) {
 }
 
 static void reindex_todo(quadra_ctx *x) {
+  X0(x, quadra_replace(A_, "insert into ix_todo select distinct q.s from ix_todo d join quad_head q on q.o = d.term "
+                           "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any({LP})) on conflict do nothing",
+                       "{LP}", ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds))));
   X0(x, "delete from ix using ix_todo d where ix.term = d.term");
   X0(x, build_sql(x));
 }
 
-static void rebuild_txn(quadra_ctx *x) {
+#define IX_LOCK "hashtext(current_schema() || ':ix')"
+
+static long long rebuild_txn(quadra_ctx *x) {
   long long head = quadra_head(x);
-  qj *ns, *pf, *r;
+  qj *ns, *pf;
   ix_rows(x, &ns, &pf);
   X0(x, "delete from ix_ns");
   X0(x, "delete from ix_pfx");
   X(x, "insert into ix_ns (base, prefix, gkey, owner, marking, status) select x->>0, x->>1, x->>2, x->>3, x->>4, x->>5 from jsonb_array_elements($1::jsonb) x "
        "on conflict (base) do nothing", qj_text(A_, ns));
   X(x, "insert into ix_pfx (base, name) select x->>0, x->>1 from jsonb_array_elements($1::jsonb) x on conflict (base) do nothing", qj_text(A_, pf));
-  (void)r;
-  X0(x, "truncate ix");
+  X0(x, "delete from ix");
   todo(x, "select distinct s from quad_head");
-  X0(x, build_sql(x));
+  long long n = X0(x, build_sql(x));
   X(x, "insert into ix_state (id, version, config) values (1, $1, $2) on conflict (id) do update set version = excluded.version, config = excluded.config",
     quadra_i(x, head), ix_hash(x));
+  return n;
 }
 
-void quadra_ix_catch_up_txn(quadra_ctx *x) {
-  X0(x, "select pg_advisory_xact_lock(hashtext(current_schema() || ':ix'))");
+static const char *stale(quadra_ctx *x) {
   qj *st = Q10(x, "select version, config from ix_state where id = 1");
-  if (!st || strcmp(qj_gs(st, "config") ? qj_gs(st, "config") : "", ix_hash(x))) {
-    rebuild_txn(x);
-    return;
-  }
+  if (!st) return "new";
+  if (strcmp(qj_gs(st, "config") ? qj_gs(st, "config") : "", ix_hash(x))) return "config";
+  return 0;
+}
+
+static void incremental(quadra_ctx *x) {
+  qj *st = Q10(x, "select version from ix_state where id = 1");
   long long head = quadra_head(x), v = qj_gi(st, "version", 0);
   if (head <= v) return;
   todo(x, quadra_printf(A_, "select distinct s from edit_all where version > %lld and version <= %lld", v, head));
@@ -147,17 +157,202 @@ void quadra_ix_catch_up_txn(quadra_ctx *x) {
   X(x, "update ix_state set version = $1 where id = 1", quadra_i(x, head));
 }
 
+static long long full_rebuild(quadra_ctx *x, const char *why) {
+  double t0 = quadra_now_ms();
+  long long n = rebuild_txn(x);
+  quadra_log(QUADRA_INFO, "ix rebuild %s %lld terms %.0fms", why, n, quadra_now_ms() - t0);
+  return n;
+}
+
+void quadra_ix_catch_up_txn(quadra_ctx *x) {
+  X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
+  const char *why = stale(x);
+  if (why) full_rebuild(x, why);
+  else incremental(x);
+}
+
+static void ix_signal(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  app->ix.dirty = 1;
+  pthread_cond_broadcast(&app->cv);
+  pthread_mutex_unlock(&app->mu);
+}
+
 void quadra_ix_catch_up(quadra_ctx *x) {
+  quadra_app *app = x->app;
+  if (!app->ix.bg) {
+    quadra_begin(x);
+    quadra_ix_catch_up_txn(x);
+    quadra_commit(x);
+    return;
+  }
+  if (!app->ix.running) {
+    ix_signal(app);
+    return;
+  }
   quadra_begin(x);
-  quadra_ix_catch_up_txn(x);
+  if (!Q10(x, "select 1 as ok where pg_try_advisory_xact_lock(" IX_LOCK ")")) {
+    if (quadra_ix_rebuilding(app)) {
+      quadra_rollback(x);
+      ix_signal(app);
+      return;
+    }
+    X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
+  }
+  if (stale(x)) {
+    quadra_rollback(x);
+    ix_signal(app);
+    return;
+  }
+  incremental(x);
   quadra_commit(x);
 }
 
 void quadra_ix_rebuild(quadra_ctx *x) {
   quadra_begin(x);
-  X0(x, "select pg_advisory_xact_lock(hashtext(current_schema() || ':ix'))");
-  rebuild_txn(x);
+  X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
+  full_rebuild(x, "requested");
   quadra_commit(x);
+}
+
+static void set_state(quadra_app *app, int full, const char *why) {
+  long long now = quadra_now_us(app);
+  pthread_mutex_lock(&app->mu);
+  if (full && !app->ix.full) {
+    app->ix.full = 1;
+    app->ix.failed = 0;
+    app->ix.started_us = now;
+    snprintf(app->ix.reason, sizeof app->ix.reason, "%s", why ? why : "");
+  } else if (!full && app->ix.full) {
+    app->ix.full = 0;
+    app->ix.finished_us = now;
+  }
+  app->ev_seq++;
+  pthread_cond_broadcast(&app->cv);
+  pthread_mutex_unlock(&app->mu);
+}
+
+static void hold_point(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  if (app->ix.hold) {
+    app->ix.held = 1;
+    app->ev_seq++;
+    pthread_cond_broadcast(&app->cv);
+    while (app->ix.hold && !app->stopping) pthread_cond_wait(&app->cv, &app->mu);
+    app->ix.held = 0;
+  }
+  pthread_mutex_unlock(&app->mu);
+}
+
+void quadra_ix_release(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  app->ix.hold = 0;
+  pthread_cond_broadcast(&app->cv);
+  pthread_mutex_unlock(&app->mu);
+}
+
+static void ix_work(quadra_ctx *x) {
+  quadra_app *app = x->app;
+  const char *why = stale(x);
+  if (why) set_state(app, 1, why);
+  quadra_begin(x);
+  X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
+  why = stale(x);
+  long long n = -1;
+  if (why) {
+    set_state(app, 1, why);
+    n = full_rebuild(x, why);
+    hold_point(app);
+  } else incremental(x);
+  qj *st = Q10(x, "select version from ix_state where id = 1");
+  quadra_commit(x);
+  long long v = qj_gi(st, "version", 0);
+  pthread_mutex_lock(&app->mu);
+  app->ix.version = v;
+  if (n >= 0) app->ix.terms = n;
+  pthread_mutex_unlock(&app->mu);
+  if (quadra_head(x) > v) {
+    ix_signal(app);
+    return;
+  }
+  int was = quadra_ix_rebuilding(app);
+  pthread_mutex_lock(&app->mu);
+  app->ix.passes++;
+  pthread_mutex_unlock(&app->mu);
+  if (was) {
+    set_state(app, 0, 0);
+    quadra_head_changed(app);
+  } else quadra_notify(app);
+}
+
+static void *ix_loop(void *arg) {
+  quadra_app *app = arg;
+  quadra_ctx x;
+  quadra_ctx_init(&x, app);
+  for (;;) {
+    pthread_mutex_lock(&app->mu);
+    while (!app->ix.dirty && !app->stopping) pthread_cond_wait(&app->cv, &app->mu);
+    int stop = app->stopping;
+    app->ix.dirty = 0;
+    pthread_mutex_unlock(&app->mu);
+    if (stop) break;
+    jmp_buf jb;
+    x.jb = &jb;
+    if (setjmp(jb)) {
+      quadra_log(QUADRA_WARN, "ix rebuild failed: %s", x.err.msg);
+      pthread_mutex_lock(&app->mu);
+      snprintf(app->ix.error, sizeof app->ix.error, "%s", x.err.msg);
+      app->ix.failed = 1;
+      app->ix.full = 0;
+      app->ix.passes++;
+      app->ev_seq++;
+      pthread_cond_broadcast(&app->cv);
+      pthread_mutex_unlock(&app->mu);
+    } else ix_work(&x);
+    quadra_ctx_reset(&x);
+  }
+  quadra_ctx_free(&x);
+  return 0;
+}
+
+void quadra_ix_start(quadra_app *app) {
+  if (!app->ix.bg || app->ix.running) return;
+  app->ix.running = 1;
+  pthread_create(&app->ix.th, 0, ix_loop, app);
+}
+
+void quadra_ix_stop(quadra_app *app) {
+  if (!app->ix.running) return;
+  quadra_ix_release(app);
+  pthread_join(app->ix.th, 0);
+  app->ix.running = 0;
+}
+
+int quadra_ix_rebuilding(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  int r = app->ix.full;
+  pthread_mutex_unlock(&app->mu);
+  return r;
+}
+
+qj *quadra_ix_status(quadra_ctx *x) {
+  quadra_app *app = x->app;
+  qj *o = qj_obj(A_);
+  pthread_mutex_lock(&app->mu);
+  int full = app->ix.full, held = app->ix.held, failed = app->ix.failed, starting = app->ix.bg && !app->ix.passes;
+  long long st = app->ix.started_us, fin = app->ix.finished_us, terms = app->ix.terms;
+  char reason[32], err[256];
+  memcpy(reason, app->ix.reason, sizeof reason);
+  memcpy(err, app->ix.error, sizeof err);
+  pthread_mutex_unlock(&app->mu);
+  qj_set(o, "state", qj_str(A_, full ? "rebuilding" : failed ? "failed" : starting ? "starting" : "ready"));
+  if (full) qj_set(o, "reason", qj_str(A_, reason));
+  qj_set(o, "started", st ? qj_str(A_, quadra_iso_us(A_, st)) : qj_null(A_));
+  qj_set(o, "finished", fin ? qj_str(A_, quadra_iso_us(A_, fin)) : qj_null(A_));
+  qj_set(o, "terms", qj_int(A_, terms));
+  if (failed) qj_set(o, "error", qj_str(A_, err));
+  if (held) qj_set(o, "held", qj_bool(A_, 1));
+  return o;
 }
 
 void quadra_ix_reset_end(quadra_ctx *x, long long to) {
