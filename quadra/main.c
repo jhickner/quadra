@@ -522,7 +522,8 @@ int main(int argc, char **argv) {
           fprintf(stderr, "cannot open %s\n", files[k]);
           return finish(app, &x, 1);
         }
-        qj *r = quadra_vectors_load_lines(&x, model, file_next, f);
+        const char *base = strrchr(files[k], '/');
+        qj *r = quadra_vectors_load_lines(&x, model, "cli", base ? base + 1 : files[k], file_next, f);
         if (f != stdin) fclose(f);
         if (!tot) tot = r;
         else {
@@ -530,6 +531,12 @@ int main(int argc, char **argv) {
           for (int j = 0; ks[j]; j++) qj_set(tot, ks[j], qj_int(&x.a, qj_gi(tot, ks[j], 0) + qj_gi(r, ks[j], 0)));
           qj *er;
           QJ_EACH(j, er, qj_get(r, "errors")) qj_push(qj_get(tot, "errors"), er);
+          if (!qj_is(qj_get(tot, "imports"), QJ_ARR)) {
+            qj *im = qj_arr(&x.a);
+            qj_push(im, qj_get(tot, "import"));
+            qj_set(tot, "imports", im);
+          }
+          qj_push(qj_get(tot, "imports"), qj_get(r, "import"));
         }
       }
       if (!tot) return finish(app, &x, 2);

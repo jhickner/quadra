@@ -15,7 +15,7 @@ qj *quadra_vectors_state(quadra_ctx *x);
 qj *quadra_vectors_models(quadra_ctx *x);
 qj *quadra_vectors_hashes(quadra_ctx *x, const char *model, const char *after, long long size);
 long long quadra_vectors_drop(quadra_ctx *x, const char *model, const qj *nodes);
-qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, long (*next)(void *ctx, char *buf, size_t n), void *ctx);
+qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, const char *author, const char *source, long (*next)(void *ctx, char *buf, size_t n), void *ctx);
 const char *quadra_vectors_model(quadra_app *app);
 int quadra_vectors_dim(quadra_app *app);
 

@@ -34,6 +34,13 @@ qj *quadra_pg_value(quadra_arena *a, PGresult *r, int row, int col);
 qj *quadra_exec(quadra_arena *a, PGconn *c, const char *sql, int n, const char *const *params, quadra_err *e);
 int quadra_exec_cmd(PGconn *c, const char *sql, int n, const char *const *params, long long *rows, quadra_err *e);
 char *quadra_pg_array(quadra_arena *a, const qj *arr);
+
+void quadra_copy_start(quadra_buf *b);
+void quadra_copy_row(quadra_buf *b, int nfields);
+void quadra_copy_int8(quadra_buf *b, long long v);
+void quadra_copy_text(quadra_buf *b, const char *s, size_t n);
+void quadra_copy_vec(quadra_buf *b, const float *v, int dim);
+int quadra_copy_send(PGconn *c, const char *sql, quadra_buf *b, quadra_err *e);
 char *quadra_pg_int_array(quadra_arena *a, const qj *arr);
 
 typedef struct quadra_tids quadra_tids;

@@ -1248,10 +1248,28 @@ def make(app: App):
                 yield rest.decode()
 
         try:
-            res = await app.vectors.load(model, lines())
+            res = await app.vectors.load(model, lines(), p["id"], qp.get("source") or "api")
         except ValueError as e:
             raise Rejected(str(e))
         return j(res, 201 if not res["rejected"] else 207)
+
+    async def imports_ep(req, p):
+        qp = req.query_params
+        kind = qp.get("kind") or ""
+        if kind not in ("", "quads", "vectors"):
+            raise Rejected("kind must be quads or vectors")
+        page = max(1, int(qp.get("page") or 1))
+        return j(await app.changes.imports(kind, page))
+
+    async def import_rows_ep(req, p):
+        qp = req.query_params
+        after = qp.get("after") or None
+        if after and not after.isdigit():
+            raise Rejected("after must be a next key from a previous page")
+        if not (qp.get("id") or "").isdigit():
+            raise Rejected("id is required")
+        size = max(1, min(10000, int(qp.get("size") or 1000)))
+        return j(await app.changes.import_rows(int(qp["id"]), after, size))
 
     async def explain_ep(req, p):
         b = await body(req)
@@ -1713,6 +1731,7 @@ def make(app: App):
                     await c.execute("delete from graph where added_in > %s", (to,))
                     await c.execute("update graph set retired_in = %s where retired_in > %s", (M, to))
                     await c.execute("delete from edit where version > %s", (to,))
+                    await c.execute("delete from import_version where version > %s", (to,))
                     await c.execute("delete from feed where version > %s", (to,))
                     await c.execute("delete from version where id > %s", (to,))
                     await c.execute("delete from changeset where id > %s", (to,))
@@ -1817,6 +1836,8 @@ def make(app: App):
         Route("/api/versions", A(versions)),
         Route("/api/versions/head", A(head)),
         Route("/api/diff", A(diff)),
+        Route("/api/imports", A(imports_ep)),
+        Route("/api/imports/rows", A(import_rows_ep)),
         Route("/api/diff/count", A(diff_count)),
         Route("/api/releases", A(release, "release"), methods=["POST"]),
         Route("/api/deprecations", A(deprecations)),

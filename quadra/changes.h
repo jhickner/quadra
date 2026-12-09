@@ -38,6 +38,8 @@ long long quadra_cs_comment(quadra_ctx *x, const char *target, const qj *person,
 long long quadra_workspace_new(quadra_ctx *x, const char *name, const qj *person);
 void quadra_event(quadra_ctx *x, const char *kind, long long cs, const qj *data);
 void quadra_apply_rule(quadra_ctx *x, qj *c);
+qj *quadra_imports(quadra_ctx *x, const char *kind, long long page);
+qj *quadra_import_rows(quadra_ctx *x, long long id, const char *after, long long size);
 qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const char *graph, int replace, const char *syntax, const char *title,
                      const qj *params);
 qj *quadra_ext_checks(quadra_ctx *x, const qj *c);

@@ -20,7 +20,7 @@ MODE = {"server": os.environ.get("PILOT_SERVER", "c"), "san": False}
 
 
 def quadra_bin():
-    return os.path.join(ROOT, "build-san" if MODE["san"] else "build", "bin", "quadra")
+    return os.environ.get("PILOT_QUADRA_BIN") or os.path.join(ROOT, "build-san" if MODE["san"] else "build", "bin", "quadra")
 
 
 def cli_cmd(*args):
@@ -593,6 +593,104 @@ async def g_tls():
         good.shutdown()
         other.shutdown()
         shutil.rmtree(d, ignore_errors=True)
+
+
+def fake_embedder(dim):
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            data = []
+            for i, t in enumerate(body.get("input", [])):
+                seed = int(hashlib.sha256(t.encode()).hexdigest()[:8], 16)
+                data.append({"index": i, "embedding": [((seed * (k + 7)) % 2003) / 2003.0 - 0.5 for k in range(dim)]})
+            out = json.dumps({"data": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+TM_WRAP = ("import sys, tracemalloc, runpy\ntracemalloc.start()\nsys.argv = ['onto.cli'] + sys.argv[1:]\ntry:\n    runpy.run_module('onto.cli', run_name='__main__')\n"
+           "except SystemExit:\n    pass\nprint('heap-peak', tracemalloc.get_traced_memory()[1], file=sys.stderr)\n")
+
+
+def run_rss(args, env):
+    if MODE["server"] == "py":
+        args = [PY, "-c", TM_WRAP, *args[3:]]
+    p = subprocess.Popen(args, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = p.stdout.read()
+    err = p.stderr.read().decode()
+    _, status, ru = os.wait4(p.pid, 0)
+    rss = ru.ru_maxrss if sys.platform == "darwin" else ru.ru_maxrss * 1024
+    m = re.search(r"heap-peak (\d+)", err)
+    if m:
+        rss = int(m.group(1))
+    p.returncode = os.waitstatus_to_exitcode(status)
+    try:
+        res = json.loads(out.decode().strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        res = {"raw": out.decode()[-300:]}
+    return p.returncode, res, rss / 1048576
+
+
+async def g_vecmem(db):
+    dim = 768
+    emb = fake_embedder(dim)
+    d = os.path.join(SHOTS, "vecmem")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    cfg = os.path.join(d, "vecmem.yaml")
+    src = open(os.path.join(ROOT, "pilot", "fixture", "vectors.yaml")).read()
+    src = re.sub(r"embeddings:\n(  .*\n)+", f"embeddings:\n  url: http://127.0.0.1:{emb.server_address[1]}/v1\n  model: mem-768\n  dim: {dim}\n  document_prefix: \"\"\n  query_prefix: \"\"\n", src)
+    open(cfg, "w").write(src)
+    env = dict(os.environ, ONTO_PG_URL=db)
+    env.pop("QUADRA_EMBED_MODEL", None)
+    base = ["--schema", "vecmem", "--config", cfg]
+    try:
+        await asyncio.to_thread(subprocess.run, cli_cmd(*base, "init", "--reset"), cwd=ROOT, env=env, check=True, capture_output=True)
+
+        def terms(a, b):
+            f = os.path.join(d, f"terms-{a}-{b}.ttl")
+            with open(f, "w") as fh:
+                fh.write("@prefix t: <https://example.org/vec/ticket/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n")
+                for i in range(a, b):
+                    fh.write(f't:M-{i} rdfs:label "Memory check ticket {i} about rail {i % 97} and widget {i % 13}" .\n')
+            return f
+
+        def vecs(n, tag):
+            f = os.path.join(d, f"vec-{tag}.jsonl")
+            with open(f, "w") as fh:
+                for i in range(n):
+                    fh.write(json.dumps({"node": f"https://example.org/vec/chunk/{tag}-{i}", "hash": f"h{i}", "vector": [round(((i * 31 + k * 17) % 1009) / 1009.0 - 0.5, 6) for k in range(dim)]}) + "\n")
+            return f
+
+        small_t, big_t = terms(0, 500), terms(500, 4500)
+        small_v, big_v = vecs(2000, "a"), vecs(6000, "b")
+        r = {}
+        for name, args in (("load_small", ["load", small_t, "--graph", "tickets"]), ("embed_small", ["embed"]),
+                           ("load_big", ["load", big_t, "--graph", "tickets"]), ("embed_big", ["embed"]),
+                           ("vec_small", ["vectors", "load", "--model", "ext-768", small_v]), ("vec_big", ["vectors", "load", "--model", "ext-768", big_v])):
+            r[name] = await asyncio.to_thread(run_rss, cli_cmd(*base, *args), env)
+        es, eb, vs, vb = r["embed_small"], r["embed_big"], r["vec_small"], r["vec_big"]
+        what = "Python heap peak" if MODE["server"] == "py" else "peak RSS"
+        print(f"  vecmem {what}: embed 500 terms {es[2]:.1f} MB, 4000 more {eb[2]:.1f} MB; vectors load 2000 {vs[2]:.1f} MB, 6000 {vb[2]:.1f} MB", flush=True)
+        check(es[0] == 0 and eb[0] == 0 and eb[1].get("terms", 0) >= 4500, f"vecmem: embed covers every term in batches {es[:2]} {eb[:2]}")
+        check(eb[2] - es[2] < 12, f"vecmem: embedding 8x the terms keeps peak memory flat ({es[2]:.1f} MB vs {eb[2]:.1f} MB)")
+        check(vs[0] == 0 and vb[0] == 0 and vb[1].get("inserted") == 6000 and vs[1].get("inserted") == 2000, f"vecmem: vectors load inserts every row {vs[:2]} {str(vb[:2])[:200]}")
+        check(vb[2] - vs[2] < 12, f"vecmem: loading 3x the vectors keeps peak memory flat ({vs[2]:.1f} MB vs {vb[2]:.1f} MB)")
+    finally:
+        emb.shutdown()
 
 
 def cosine(a, b):
@@ -3391,12 +3489,25 @@ async def g_bulk(B):
     import psycopg
     with psycopg.connect(B.db, autocommit=True) as db:
         row = db.execute("""select c.action, jsonb_array_length(c.edits), c.adds, c.edit_hash, m.kind, m.adds, v.adds, encode(ch.edit_hash, 'hex'),
-                                   (select count(*) from pilot_bulk.feed f where f.version = v.id), (select count(*) from pilot_bulk.edit e where e.version = v.id)
+                                   (select count(*) from pilot_bulk.feed f where f.version = v.id), (select count(*) from pilot_bulk.edit e where e.version = v.id),
+                                   (select count(*) from pilot_bulk.import_version i where i.version = v.id), c.params->>'source'
                             from pilot_bulk.cs c join pilot_bulk.vmeta m on m.cs = c.id join pilot_bulk.version v on v.id = m.version
                             join pilot_bulk.changeset ch on ch.id = v.id where c.applied_version = %s""", (res.get("version", -1),)).fetchone()
+        esize, erows = db.execute("select pg_total_relation_size('pilot_bulk.edit'), (select count(*) from pilot_bulk.edit)").fetchone()
+    print(f"  edit log after a {want}-quad import: {erows} rows, {esize / 1024:.0f} KB", flush=True)
     check(row and row[0] == "bulkLoad" and row[1] == 0 and row[2] == want and row[3] == res.get("hash") and row[4] == "load" and row[5] == want
-          and row[6] == want and row[7] == res.get("hash") and row[8] == 1 and row[9] == want,
-          f"bulk: one history entry with counts and the streamed hash, no per-edit JSON in cs.edits {row}")
+          and row[6] == want and row[7] == res.get("hash") and row[8] == 1 and row[9] == 0 and row[10] == 1 and (row[11] or "").endswith(".nt"),
+          f"bulk: one history entry with counts, source and the streamed hash, and no per-quad edit rows {row}")
+    v = res.get("version", -1)
+    im = await j(await c.get("/api/imports?kind=quads"))
+    top = (im.get("items") or [{}])[0]
+    check(top.get("version") == v and top.get("adds") == want and top.get("retires") == 0 and top.get("source", "").endswith(".nt") and top.get("author") == "cli"
+          and top.get("rows") == f"/api/diff?from={v - 1}&to={v}", f"bulk: /api/imports lists the import as one entry {str(top)[:300]}")
+    df = await j(await c.get(f"/api/diff?from={v - 1}&to={v}&size=3"))
+    check(len(df.get("items") or []) == 3 and df.get("next"), f"bulk: the import's rows page through /api/diff from the data {str(df)[:300]}")
+    hi = await j(await c.get(f"/api/terms/history?iri={urllib.parse.quote(COMP + 'W-19999')}"))
+    check([x.get("version") for x in hi.get("items", [])][:1] == [v] and (hi.get("items") or [{}])[0].get("adds") == 5,
+          f"bulk: term history shows the import with the term's adds {str(hi)[:300]}")
     vs = await j(await c.get("/api/versions?size=1"))
     top = (vs.get("items") or [{}])[0]
     check(top.get("action") == "bulkLoad" and top.get("adds") == want and top.get("kind") == "load", f"bulk: versions list shows the load {top}")
@@ -3426,6 +3537,22 @@ async def g_bulk(B):
     r = await B.cli("load", os.path.join(B.dir, "b.ttl"), "--graph", "source/moda-code", "--replace")
     b1 = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
     check(a1.get("adds") == 5 and b1.get("adds") == 1 and b1.get("retires") == 3, f"bulk: --replace retires what the new file leaves out {str(a1)[:120]} {str(b1)[:160]}")
+    dc = await j(await c.get(f"/api/diff/count?from={b1.get('version', 0) - 1}&to={b1.get('version', 0)}"))
+    check(dc.get("adds") == 1 and dc.get("retires") == 3, f"bulk: a replace import's adds and retires come from the data {dc}")
+    av = a1.get("version", -1)
+    with psycopg.connect(B.db, autocommit=True) as db:
+        db.execute("delete from pilot_bulk.import_version where version = %s", (av,))
+        db.execute("""insert into pilot_bulk.edit (changeset, version, op, quad, g, s, p, o)
+                      select %(v)s, %(v)s, 1, id, g, s, p, o from pilot_bulk.quad_head where added_in = %(v)s
+                      union all select %(v)s, %(v)s, 1, id, g, s, p, o from pilot_bulk.quad_hist where added_in = %(v)s""", {"v": av})
+        legacy = db.execute("select count(*) from pilot_bulk.edit where version = %s", (av,)).fetchone()[0]
+    r = await B.cli("init")
+    with psycopg.connect(B.db, autocommit=True) as db:
+        left, iv = db.execute("select (select count(*) from pilot_bulk.edit where version = %(v)s), (select count(*) from pilot_bulk.import_version where version = %(v)s)",
+                              {"v": av}).fetchone()
+    dc = await j(await c.get(f"/api/diff/count?from={av - 1}&to={av}"))
+    check(legacy == 5 and r.returncode == 0 and left == 0 and iv == 1 and dc.get("adds") == 5,
+          f"bulk: startup compacts per-row edit entries of earlier imports into one import entry {legacy} {left} {iv} {dc} {r.stderr[-200:]}")
     gi = B.giri.get("source/moda-code", "")
     old = await B.count(f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{gi}> {{ ?s ?p ?o }} }}")
     r = await c.post(f"/sparql?version={a1.get('version')}", content=f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{gi}> {{ ?s ?p ?o }} }}",
@@ -3773,6 +3900,16 @@ async def g_extvec(V):
     r = await L.post(f"/api/vectors?model={EXT_MODEL}", content="".join(json.dumps(x) + "\n" for x in rows) + "{broken\n", headers=hd)
     c = await j(r)
     check(r.status_code == 207 and c.get("updated") == 10 and c.get("rejected") == 4 and len(c.get("errors", [])) == 4, f"extvec: changed hashes update and bad rows are reported {r.status_code} {str(c)[:400]}")
+    im = await j(await V.reader.get("/api/imports?kind=vectors"))
+    it = {x.get("id"): x for x in im.get("items", [])}
+    ia, ib, ic = it.get(a.get("import"), {}), it.get(b.get("import"), {}), it.get(c.get("import"), {})
+    check(im.get("total") == 3 and ia.get("inserted") == 405 and ia.get("author") == "chunk-loader" and ib.get("unchanged") == 405 and ic.get("updated") == 10
+          and ic.get("rejected") == 4 and ia.get("model") == EXT_MODEL, f"extvec: each vector load is one import entry with its counts {str(im)[:400]}")
+    p1 = await j(await V.reader.get(f"/api/imports/rows?id={a.get('import')}&size=300"))
+    p2 = await j(await V.reader.get(f"/api/imports/rows?id={a.get('import')}&size=300&after={p1.get('next')}"))
+    p3 = await j(await V.reader.get(f"/api/imports/rows?id={c.get('import')}"))
+    check(len(p1.get("items", [])) + len(p2.get("items", [])) == 395 and p2.get("next") is None and len(p3.get("items", [])) == 10
+          and all(x.get("hash", "").endswith("-v2") for x in p3.get("items", [])), f"extvec: an import's rows list from node_vec, rows later rewritten belong to the newer import {len(p1.get('items', []))} {len(p2.get('items', []))} {len(p3.get('items', []))}")
     q = f'SELECT ?c ?s WHERE {{ ?c quadra:knn (<{VEC}chunk/C-100> 3 "model={EXT_MODEL}") BIND(quadra:similar(?c, <{VEC}chunk/C-100>, "model={EXT_MODEL}") AS ?s) }} ORDER BY DESC(?s)'
     got = await V.sel(V.reader, q)
     ids = [tail(x["c"]) for x in got] if isinstance(got, list) else got
@@ -4316,6 +4453,9 @@ async def g_win(S):
     for exe in exes:
         head = open(exe, "rb").read(2) if os.path.exists(exe) else b""
         check(r.returncode == 0 and head == b"MZ", f"win: make win cross-compiles and links {os.path.basename(exe)} {r.returncode} {(r.stderr or r.stdout)[-600:]}")
+    qexe = exes[-1]
+    img = open(qexe, "rb").read().lower() if os.path.exists(qexe) else b""
+    check(b"api-ms-win-crt-stdio" in img and b"msvcrt.dll" not in img, f"win: quadra.exe links the UCRT runtime, not msvcrt ({os.path.basename(qexe)}, {len(img)} bytes)")
 
 
 SRV_GROUPS = ["gprefix", "localonto", "win"]
@@ -4350,7 +4490,7 @@ async def run_srv(groups, db, port):
 
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -4397,6 +4537,23 @@ async def main():
         os.makedirs(sdir)
         os.environ["ASAN_OPTIONS"] = f"halt_on_error=1:abort_on_error=0:detect_leaks=0:quarantine_size_mb=1:thread_local_quarantine_size_kb=64:log_path={sdir}/asan"
         os.environ["UBSAN_OPTIONS"] = f"halt_on_error=1:print_stacktrace=1:log_path={sdir}/ubsan"
+    vecmem_task = None
+    if "vecmem" in groups:
+        groups.remove("vecmem")
+
+        async def run_vecmem():
+            t = time.monotonic()
+            try:
+                await g_vecmem(a.db)
+            except Exception as e:
+                check(False, f"group vecmem raised {type(e).__name__}: {str(e)[:300]}")
+            print(f"group vecmem {time.monotonic() - t:.1f}s", flush=True)
+        if not groups:
+            await run_vecmem()
+            dt = time.monotonic() - t0
+            print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {a.budget:.0f}s)")
+            return 1 if FAILS or dt > a.budget else 0
+        vecmem_task = asyncio.create_task(run_vecmem())
     tls_task = None
     if "tls" in groups and MODE["server"] != "c":
         groups.remove("tls")
@@ -4543,6 +4700,8 @@ async def main():
         await embed_task
     if tls_task:
         await tls_task
+    if vecmem_task:
+        await vecmem_task
     if MODE["san"]:
         sdir = os.path.join(SHOTS, "san")
         reports = sorted(os.listdir(sdir)) if os.path.isdir(sdir) else []

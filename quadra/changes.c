@@ -1703,6 +1703,12 @@ qj *quadra_cs_migrate(quadra_ctx *x, const qj *items, const qj *person, int reco
     const char *author = qj_gs(it, "author") ? qj_gs(it, "author") : S(person, "id");
     const char *msg = qj_gs(it, "message") ? qj_gs(it, "message") : "Import";
     long long v = qj_gi(res, "version", 0);
+    if (v > 0) {
+      X(x, "insert into import_version (version) select $1::bigint where not exists (select 1 from quad_hist h where h.added_in = $1::bigint and h.retired_in = $1::bigint) "
+           "on conflict do nothing",
+        quadra_i(x, v));
+      X(x, "delete from edit e using import_version i where i.version = $1::bigint and e.version = i.version", quadra_i(x, v));
+    }
     if (!record) {
       X(x, "insert into vmeta (version, cs, title, author, action, kind, graphs, adds, retires, at) values ($1, null, $2, $3, $4, 'migration', $5::text[], $6, $7, $8::timestamptz)",
         quadra_i(x, v), msg, author, action, quadra_pg_array(A_, ev.graphs), quadra_i(x, qj_gi(res, "adds", 0)), quadra_i(x, qj_gi(res, "retires", 0)), now);
@@ -1794,6 +1800,16 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
   qj_set(pv, "graph", gi ? qj_str(A_, gi) : qj_null(A_));
   qj_set(pv, "replace", qj_bool(A_, replace));
   qj_set(pv, "files", qj_int(A_, qj_len(paths)));
+  if (!qj_gs(pv, "source")) {
+    quadra_buf sb = {0};
+    if (qj_gs(pv, "filename") && *qj_gs(pv, "filename")) quadra_buf_put(&sb, qj_gs(pv, "filename"));
+    else
+      for (int i = 0; i < qj_len(paths) && sb.n < 500; i++) {
+        const char *f = S0(paths->v[i]), *sl = strrchr(f, '/');
+        quadra_buf_printf(&sb, "%s%s", i ? ", " : "", sl ? sl + 1 : f);
+      }
+    qj_set(pv, "source", qj_str(A_, quadra_buf_take(&sb, A_)));
+  }
   qj *checks = qj_arr(A_), *ck = qj_obj(A_);
   qj_set(ck, "name", qj_str(A_, "SHACL"));
   qj_set(ck, "state", qj_str(A_, "success"));
@@ -1885,4 +1901,68 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
   qj_set(res, "checks", checks);
   qj_del(res, "check");
   return res;
+}
+
+qj *quadra_imports(quadra_ctx *x, const char *kind, long long page) {
+  const char *k = kind && *kind ? kind : "";
+  if (*k && strcmp(k, "quads") && strcmp(k, "vectors")) quadra_raise(x, 400, "kind must be quads or vectors");
+  const char *src = "select 'quads' as kind, m.version as id, m.cs, m.title, m.author, m.at, m.graphs, m.adds::bigint as adds, m.retires::bigint as retires, "
+                    "null::text as model, coalesce(c.params->>'source', '') as source, null::bigint as received, null::bigint as inserted, null::bigint as updated, "
+                    "null::bigint as unchanged, null::bigint as rejected from vmeta m join import_version i on i.version = m.version left join cs c on c.id = m.cs "
+                    "union all select 'vectors', v.id, null, null, v.author, v.at, '{}'::text[], null, null, v.model, v.source, v.received, v.inserted, v.updated, "
+                    "v.unchanged, v.rejected from vec_import v";
+  qj *n = Q1(x, quadra_printf(A_, "select count(*) as n from (%s) z where $1 = '' or z.kind = $1", src), k);
+  qj *rows = Q(x, quadra_printf(A_, "select * from (%s) z where $1 = '' or z.kind = $1 order by z.at desc, z.id desc limit 50 offset $2", src), k,
+               quadra_i(x, (page - 1) * 50));
+  qj *items = qj_arr(A_), *r;
+  QJ_EACH(i, r, rows) {
+    qj *o = qj_obj(A_);
+    const char *kd = S(r, "kind");
+    long long id = qj_gi(r, "id", 0);
+    qj_set(o, "kind", qj_str(A_, kd));
+    qj_set(o, "id", qj_int(A_, id));
+    qj_set(o, "author", qj_get(r, "author"));
+    qj_set(o, "at", qj_get(r, "at"));
+    qj_set(o, "source", qj_get(r, "source"));
+    if (!strcmp(kd, "quads")) {
+      qj_set(o, "version", qj_int(A_, id));
+      qj_set(o, "changeset", qj_gi(r, "cs", 0) ? qj_str(A_, quadra_cs_ref(x, qj_gi(r, "cs", 0))) : qj_null(A_));
+      qj_set(o, "title", qj_get(r, "title"));
+      qj_set(o, "graphs", qj_get(r, "graphs"));
+      qj_set(o, "adds", qj_get(r, "adds"));
+      qj_set(o, "retires", qj_get(r, "retires"));
+      qj_set(o, "rows", qj_strf(A_, "/api/diff?from=%lld&to=%lld", id - 1, id));
+    } else {
+      static const char *ks[] = {"model", "received", "inserted", "updated", "unchanged", "rejected", 0};
+      for (int j = 0; ks[j]; j++) qj_set(o, ks[j], qj_get(r, ks[j]));
+      qj_set(o, "rows", qj_strf(A_, "/api/imports/rows?id=%lld", id));
+    }
+    qj_push(items, o);
+  }
+  qj *out = qj_obj(A_);
+  qj_set(out, "total", qj_int(A_, qj_gi(n, "n", 0)));
+  qj_set(out, "page", qj_int(A_, page));
+  qj_set(out, "items", items);
+  return out;
+}
+
+qj *quadra_import_rows(quadra_ctx *x, long long id, const char *after, long long size) {
+  qj *imp = Q1(x, "select id, model from vec_import where id = $1", quadra_i(x, id));
+  if (!imp) quadra_raise(x, 404, "no vector import %lld", id);
+  qj *rows = Q(x, "select v.term, t.lex as node, v.h as hash from node_vec v join term t on t.id = v.term where v.imp = $1 and ($2::bigint is null or v.term > $2::bigint) "
+                  "order by v.term limit $3",
+               quadra_i(x, id), after && *after ? after : 0, quadra_i(x, size));
+  qj *items = qj_arr(A_), *r;
+  QJ_EACH(i, r, rows) {
+    qj *o = qj_obj(A_);
+    qj_set(o, "node", qj_get(r, "node"));
+    qj_set(o, "hash", qj_get(r, "hash"));
+    qj_push(items, o);
+  }
+  qj *out = qj_obj(A_);
+  qj_set(out, "id", qj_int(A_, id));
+  qj_set(out, "model", qj_get(imp, "model"));
+  qj_set(out, "items", items);
+  qj_set(out, "next", qj_len(rows) == size ? qj_strf(A_, "%lld", qj_gi(rows->v[rows->n - 1], "term", 0)) : qj_null(A_));
+  return out;
 }

@@ -255,3 +255,33 @@ create table if not exists graph_meta (
   keys text[] not null default '{}'
 );
 create index if not exists graph_meta_iri on graph_meta (iri);
+
+create table if not exists import_version (version bigint primary key);
+create index if not exists quad_head_added on quad_head (added_in);
+create index if not exists quad_hist_added on quad_hist (added_in);
+create index if not exists quad_hist_retired on quad_hist (retired_in);
+insert into import_version (version) select v.id from version v join changeset c on c.id = v.changeset
+  where c.action = 'bulkLoad' and not exists (select 1 from import_version i where i.version = v.id)
+  and not exists (select 1 from quad_hist h where h.added_in = v.id and h.retired_in = v.id);
+delete from edit e using import_version i where e.version = i.version;
+create or replace view edit_all as
+  select e.changeset, e.version, e.seq, e.op, e.quad, e.g, e.s, e.p, e.o from edit e
+  union all
+  select i.version, i.version, q.id, 1::smallint, q.id, q.g, q.s, q.p, q.o from import_version i join quad_head q on q.added_in = i.version
+  union all
+  select i.version, i.version, h.id, 1::smallint, h.id, h.g, h.s, h.p, h.o from import_version i join quad_hist h on h.added_in = i.version
+  union all
+  select i.version, i.version, h.id, 2::smallint, h.id, h.g, h.s, h.p, h.o from import_version i join quad_hist h on h.retired_in = i.version;
+
+create table if not exists vec_import (
+  id bigserial primary key,
+  model text not null,
+  author text not null default '',
+  source text not null default '',
+  at timestamptz not null default now(),
+  received bigint not null default 0,
+  inserted bigint not null default 0,
+  updated bigint not null default 0,
+  unchanged bigint not null default 0,
+  rejected bigint not null default 0
+);

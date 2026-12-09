@@ -912,6 +912,8 @@ class Changes:
         title = title or ("Bulk load" + (f" into {self.cfg.graph_by_iri[gi]['key']}" if gi else ""))
         checks = [{"name": "SHACL", "state": "success", "summary": f"SHACL {n}/{n}", "details": [], "label": f"SHACL {n}/{n}"}]
         pv = dict(params or {}, graph=gi, replace=bool(replace), files=len(paths))
+        if not pv.get("source"):
+            pv["source"] = pv.get("filename") or ", ".join(os.path.basename(str(p)) for p in paths)[:500]
         post = [json.dumps(writable), title, json.dumps(pv), person["id"], self.cfg.kind_of(person) or "human", json.dumps(checks), self.now().isoformat(), json.dumps(prefixes)]
         parts = list(paths) + ([sql] if sql else []) + [self.POST_SQL] + post
         async with self.lock:
@@ -1055,6 +1057,10 @@ class Changes:
             async with self.lock:
                 res = await self.stage(text, sysp, mode="apply", action="migration")
             graphs, subjects, cls = self.analyse(res, text, "additive")
+            if res.get("version"):
+                await self.store.x("""insert into import_version (version) select %(v)s::bigint where not exists
+                                      (select 1 from quad_hist h where h.added_in = %(v)s::bigint and h.retired_in = %(v)s::bigint) on conflict do nothing""", {"v": res["version"]})
+                await self.store.x("delete from edit e using import_version i where i.version = %s and e.version = i.version", (res["version"],))
             now = it.get("at") or self.now()
             author = it.get("author") or person["id"]
             if not record:
@@ -1161,6 +1167,39 @@ class Changes:
                 ws = await self.store.q("select id, title, status from cs where workspace = %s order by id", (c["workspace"],))
                 out["workspace_members"] = [{"ref": ref(w["id"]), "id": w["id"], "title": w["title"], "status": w["status"]} for w in ws]
         return out
+
+    IMPORTS = """select 'quads' as kind, m.version as id, m.cs, m.title, m.author, m.at, m.graphs, m.adds::bigint as adds, m.retires::bigint as retires,
+                        null::text as model, coalesce(c.params->>'source', '') as source, null::bigint as received, null::bigint as inserted,
+                        null::bigint as updated, null::bigint as unchanged, null::bigint as rejected
+                 from vmeta m join import_version i on i.version = m.version left join cs c on c.id = m.cs
+                 union all select 'vectors', v.id, null, null, v.author, v.at, '{}'::text[], null, null, v.model, v.source, v.received, v.inserted, v.updated,
+                        v.unchanged, v.rejected from vec_import v"""
+
+    async def imports(self, kind, page):
+        st = self.store
+        n = (await st.q1(f"select count(*) as n from ({self.IMPORTS}) z where %s = '' or z.kind = %s", (kind, kind)))["n"]
+        rows = await st.q(f"select * from ({self.IMPORTS}) z where %s = '' or z.kind = %s order by z.at desc, z.id desc limit 50 offset %s",
+                          (kind, kind, (page - 1) * 50))
+        items = []
+        for r in rows:
+            o = {"kind": r["kind"], "id": r["id"], "author": r["author"], "at": r["at"], "source": r["source"]}
+            if r["kind"] == "quads":
+                o.update(version=r["id"], changeset=f"CS-{r['cs']}" if r["cs"] else None, title=r["title"], graphs=r["graphs"], adds=r["adds"],
+                         retires=r["retires"], rows=f"/api/diff?from={r['id'] - 1}&to={r['id']}")
+            else:
+                o.update({k: r[k] for k in ("model", "received", "inserted", "updated", "unchanged", "rejected")}, rows=f"/api/imports/rows?id={r['id']}")
+            items.append(o)
+        return {"total": n, "page": page, "items": items}
+
+    async def import_rows(self, id, after, size):
+        st = self.store
+        imp = await st.q1("select id, model from vec_import where id = %s", (id,))
+        if not imp:
+            raise Rejected(f"no vector import {id}", 404)
+        rows = await st.q("""select v.term, t.lex as node, v.h as hash from node_vec v join term t on t.id = v.term
+                             where v.imp = %s and (%s::bigint is null or v.term > %s::bigint) order by v.term limit %s""", (id, after, after, size))
+        return {"id": id, "model": imp["model"], "items": [{"node": r["node"], "hash": r["hash"]} for r in rows],
+                "next": str(rows[-1]["term"]) if len(rows) == size else None}
 
 
 def gate_ok(checks, gating):

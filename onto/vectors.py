@@ -1,9 +1,14 @@
+import array
 import asyncio
+import gc
 import hashlib
 import json
+import math
 import re
+import struct
 import sys
 from collections import OrderedDict
+from decimal import Decimal
 
 import httpx
 
@@ -90,6 +95,42 @@ def query_calls(text, model):
     return list(dict.fromkeys(want)), ks
 
 
+COPY_HEAD = b"PGCOPY\n\xff\r\n\x00" + b"\x00" * 8
+COPY_TAIL = b"\xff\xff"
+
+
+def f4_mid(d, f):
+    bits = struct.unpack("<I", struct.pack("<f", f))[0]
+    bits += 1 if (d > f) == (f >= 0) else -1
+    o = struct.unpack("<f", struct.pack("<I", bits))[0]
+    r, e = Decimal(repr(d)), Decimal(d)
+    if r == e:
+        return f
+    return max(f, o) if r > e else min(f, o)
+
+
+def f4_bytes(vec):
+    a = array.array("d", vec)
+    f = array.array("f", a)
+    q = array.array("Q", a.tobytes())
+    if any((x & 0x1FFFFFFF) == 0x10000000 for x in q):
+        for i, d in enumerate(a):
+            if (q[i] & 0x1FFFFFFF) == 0x10000000 and f[i] != d and not math.isinf(f[i]):
+                f[i] = f4_mid(d, f[i])
+    if sys.byteorder == "little":
+        f.byteswap()
+    return f.tobytes()
+
+
+def copy_text(s):
+    b = s.encode()
+    return struct.pack(">i", len(b)) + b
+
+
+def copy_vec(vec, dim):
+    return struct.pack(">ihh", 4 + 4 * dim, dim, 0) + f4_bytes(vec)
+
+
 def vec_lit(v):
     return "[" + ",".join(repr(float(x)) for x in v) + "]"
 
@@ -148,6 +189,7 @@ class Vectors:
                           on conflict do nothing""", (old,))
             await st.x("drop table term_vec")
         await st.x("drop table if exists text_vec")
+        await st.x("alter table node_vec add column if not exists imp bigint; create index if not exists node_vec_imp on node_vec (imp, term) where imp is not null")
         await st.x("insert into vec_state (id, model, dim) values (1, %s, %s) on conflict (id) do update set model = excluded.model, dim = excluded.dim",
                    (self.model, self.dim))
         await self.ensure_index(self.model)
@@ -213,10 +255,20 @@ $$;""")
                     if not part:
                         break
                     vecs = await self.embed([self.doc_prefix + r["body"] for r in part])
-                    await st.x("""insert into node_vec (term, model, h, src, vec) select t, %s, h, 0, v::public.vector
-                                  from unnest(%s::bigint[], %s::text[], %s::text[]) z(t, h, v)
-                                  on conflict (term, model) do update set h = excluded.h, vec = excluded.vec where node_vec.src = 0""",
-                               (self.model, [r["term"] for r in part], [h(r["body"]) for r in part], [vec_lit(v) for v in vecs]))
+                    buf = bytearray(COPY_HEAD)
+                    for r, v in zip(part, vecs):
+                        buf += struct.pack(">hiq", 3, 8, r["term"]) + copy_text(h(r["body"])) + copy_vec(v, self.dim)
+                    buf += COPY_TAIL
+                    async with st.pool.connection() as c:
+                        await c.execute("create temp table if not exists vec_in (term bigint, h text, vec public.vector)")
+                        await c.execute("truncate vec_in")
+                        async with c.cursor() as cur:
+                            async with cur.copy("copy vec_in (term, h, vec) from stdin (format binary)") as cp:
+                                await cp.write(bytes(buf))
+                        await c.execute("""insert into node_vec (term, model, h, src, vec) select term, %s, h, 0, vec from vec_in
+                                           on conflict (term, model) do update set h = excluded.h, vec = excluded.vec where node_vec.src = 0""", (self.model,))
+                    del buf, vecs
+                    gc.collect()
                     n += len(part)
                 total = (await st.q1("select count(*) as n from node_vec where model = %s and src = 0", (self.model,)))["n"]
                 self.state.update(terms=total, embedded=self.state["embedded"] + n, error=None)
@@ -251,72 +303,71 @@ $$;""")
                 out.append(("hnsw.max_scan_tuples", str(int(self.max_scan))))
         return out
 
-    async def put(self, model, rows, src=1):
-        bad, iris, hs, vs = [], [], [], []
-        for i, r in enumerate(rows):
-            node, hv, vec = r.get("node"), r.get("hash"), r.get("vector")
-            if not isinstance(node, str) or not node or any(ch in node for ch in "<> \"{}|\\^`\n"):
-                bad.append({"row": i, "error": "node must be an IRI"})
-            elif not isinstance(hv, str) or not hv:
-                bad.append({"row": i, "node": node, "error": "hash is required"})
-            elif not isinstance(vec, list) or len(vec) != self.dim or not all(isinstance(x, (int, float)) for x in vec):
-                bad.append({"row": i, "node": node, "error": f"vector must be {self.dim} numbers"})
-            else:
-                iris.append(node)
-                hs.append(hv)
-                vs.append(vec_lit(vec))
-        res = {"inserted": 0, "updated": 0, "unchanged": 0}
-        if iris:
-            async with self.store.pool.connection() as c:
-                async with c.transaction():
-                    await c.execute("""insert into term (id, kind, lex, lang, h) select nextval('term_seq'), 1, x, '', sp_hash(1, x, '', '')
-                                       from (select distinct x from unnest(%s::text[]) x) z where not exists (select 1 from term t where t.h = sp_hash(1, z.x, '', ''))
-                                       on conflict (h) do nothing""", (iris,))
-                    cur = await c.execute("""insert into node_vec (term, model, h, src, vec)
-                                             select distinct on (t.id) t.id, %s, z.h, %s, z.v::public.vector
-                                             from unnest(%s::text[], %s::text[], %s::text[]) with ordinality z(iri, h, v, n)
-                                             join term t on t.h = sp_hash(1, z.iri, '', '') order by t.id, z.n desc
-                                             on conflict (term, model) do update set h = excluded.h, vec = excluded.vec, src = excluded.src
-                                             where node_vec.h <> excluded.h or node_vec.src <> excluded.src
-                                             returning (xmax = 0) as ins""", (model, src, iris, hs, vs))
-                    got = await cur.fetchall()
-            res["inserted"] = sum(1 for r in got if r["ins"])
-            res["updated"] = len(got) - res["inserted"]
-            res["unchanged"] = len(set(iris)) - len(got)
-        res["rejected"] = bad
-        return res
+    def row_bytes(self, r, n):
+        node, hv, vec = r.get("node"), r.get("hash"), r.get("vector")
+        if not isinstance(node, str) or not node or any(ch in node for ch in "<> \"{}|\\^`\n"):
+            return None, {"row": n, "error": "node must be an IRI"}
+        if not isinstance(hv, str) or not hv:
+            return None, {"row": n, "node": node, "error": "hash is required"}
+        if not isinstance(vec, list) or len(vec) != self.dim or not all(isinstance(x, (int, float)) for x in vec):
+            return None, {"row": n, "node": node, "error": f"vector must be {self.dim} numbers"}
+        return struct.pack(">h", 4) + copy_text(node) + copy_text(hv) + struct.pack(">iq", 8, n) + copy_vec(vec, self.dim), None
 
-    async def load(self, model, lines, batch=2000):
+    async def flush(self, c, model, buf, imp, tot):
+        buf += COPY_TAIL
+        async with c.transaction():
+            await c.execute("create temp table if not exists vec_load (iri text, h text, n bigint, vec public.vector)")
+            await c.execute("truncate vec_load")
+            async with c.cursor() as cur:
+                async with cur.copy("copy vec_load (iri, h, n, vec) from stdin (format binary)") as cp:
+                    await cp.write(bytes(buf))
+            await c.execute("""insert into term (id, kind, lex, lang, h) select nextval('term_seq'), 1, x, '', sp_hash(1, x, '', '')
+                               from (select distinct iri as x from vec_load) z where not exists (select 1 from term t where t.h = sp_hash(1, z.x, '', ''))
+                               on conflict (h) do nothing""")
+            cur = await c.execute("""with w as (insert into node_vec (term, model, h, src, vec, imp)
+                                     select distinct on (t.id) t.id, %s, z.h, 1, z.vec, %s from vec_load z join term t on t.h = sp_hash(1, z.iri, '', '')
+                                     order by t.id, z.n desc
+                                     on conflict (term, model) do update set h = excluded.h, vec = excluded.vec, src = excluded.src, imp = excluded.imp
+                                     where node_vec.h <> excluded.h or node_vec.src <> excluded.src returning (xmax = 0) as ins)
+                                     select count(*) filter (where ins) as ins, count(*) as n, (select count(distinct iri) from vec_load) as uniq from w""", (model, imp))
+            got = await cur.fetchone()
+        tot["inserted"] += got["ins"]
+        tot["updated"] += got["n"] - got["ins"]
+        tot["unchanged"] += got["uniq"] - got["n"]
+
+    async def load(self, model, lines, author="", source="", batch=2000):
         if not self.on:
             raise ValueError("embeddings are off in the config")
         if not re.fullmatch(r"[\w.:/@+-]{1,200}", model or ""):
             raise ValueError("model must be 1-200 characters of letters, digits and . : / @ + - _")
-        tot = {"model": model, "received": 0, "inserted": 0, "updated": 0, "unchanged": 0, "rejected": 0, "errors": []}
-        rows = []
-
-        async def flush():
-            r = await self.put(model, rows)
-            for k in ("inserted", "updated", "unchanged"):
-                tot[k] += r[k]
-            for b in r["rejected"]:
-                b["row"] += tot["received"] - len(rows)
-            tot["rejected"] += len(r["rejected"])
-            tot["errors"] += r["rejected"][:max(0, 50 - len(tot["errors"]))]
-            rows.clear()
-
-        async for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except ValueError:
-                rows.append({"node": None})
-            tot["received"] += 1
-            if len(rows) >= batch:
-                await flush()
-        if rows:
-            await flush()
+        imp = (await self.store.q1("insert into vec_import (model, author, source) values (%s, %s, %s) returning id", (model, author or "", source or "")))["id"]
+        tot = {"import": imp, "model": model, "received": 0, "inserted": 0, "updated": 0, "unchanged": 0, "rejected": 0, "errors": []}
+        async with self.store.pool.connection() as c:
+            buf, good = bytearray(COPY_HEAD), 0
+            async for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    r = None
+                row, bad = self.row_bytes(r if isinstance(r, dict) else {"node": None}, tot["received"])
+                tot["received"] += 1
+                if bad:
+                    tot["rejected"] += 1
+                    if len(tot["errors"]) < 50:
+                        tot["errors"].append(bad)
+                    continue
+                buf += row
+                good += 1
+                if good >= batch:
+                    await self.flush(c, model, buf, imp, tot)
+                    buf, good = bytearray(COPY_HEAD), 0
+            if good:
+                await self.flush(c, model, buf, imp, tot)
+        await self.store.x("update vec_import set received = %s, inserted = %s, updated = %s, unchanged = %s, rejected = %s where id = %s",
+                           (tot["received"], tot["inserted"], tot["updated"], tot["unchanged"], tot["rejected"], imp))
         await self.ensure_index(model)
         await self.store.x("analyze node_vec")
         return tot

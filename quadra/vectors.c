@@ -1,6 +1,7 @@
 #include "vectors.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -173,6 +174,7 @@ void quadra_vectors_start(quadra_ctx *x) {
     X0(x, "drop table term_vec");
   }
   X0(x, "drop table if exists text_vec");
+  X0(x, "alter table node_vec add column if not exists imp bigint; create index if not exists node_vec_imp on node_vec (imp, term) where imp is not null");
   X(x, "insert into vec_state (id, model, dim) values (1, $1, $2) on conflict (id) do update set model = excluded.model, dim = excluded.dim", v->model, quadra_i(x, v->dim));
   ensure_index(x, v->model);
   X0(x, "drop function if exists quadra_vec(rt)");
@@ -221,8 +223,17 @@ qj *quadra_vectors_sync(quadra_ctx *x) {
   if (!v->autoidx) return quadra_vectors_state(x);
   pthread_mutex_lock(&v->sync_mu);
   jmp_buf jb, *old = x->jb;
+  quadra_arena outer = x->a;
+  int batch = 0;
   if (setjmp(jb)) {
     x->jb = old;
+    if (batch) {
+      quadra_err keep = x->err;
+      keep.extra = 0;
+      quadra_arena_reset(&x->a);
+      x->a = outer;
+      x->err = keep;
+    }
     set_error(v, quadra_printf(A_, "%.500s", x->err.msg));
     quadra_log(QUADRA_WARN, "embeddings: %s", x->err.msg);
     pthread_mutex_unlock(&v->sync_mu);
@@ -231,30 +242,46 @@ qj *quadra_vectors_sync(quadra_ctx *x) {
   }
   x->jb = &jb;
   X(x, "delete from node_vec v where v.src = 0 and v.model = $1 and not exists (select 1 from ix where ix.term = v.term)", v->model);
+  X0(x, "create temp table if not exists vec_in (term bigint, h text, vec public.vector)");
   long long n = 0;
   for (;;) {
+    outer = x->a;
+    memset(&x->a, 0, sizeof x->a);
+    batch = 1;
     qj *part = Q(x, "select ix.term, " BODY " as body from ix left join node_vec v on v.term = ix.term and v.model = $1 "
                     "where v.term is null or (v.src = 0 and v.h <> encode(sha256(convert_to(" BODY ", 'UTF8')), 'hex')) limit $2",
                  v->model, quadra_i(x, v->queue));
     int k = qj_len(part);
-    if (!k) break;
-    const char **texts = quadra_alloc(A_, sizeof *texts * (size_t)k);
-    float *vecs = quadra_alloc(A_, sizeof *vecs * (size_t)k * (size_t)v->dim);
-    qj *terms = qj_arr(A_), *hs = qj_arr(A_), *vs = qj_arr(A_), *r;
-    QJ_EACH(i, r, part) texts[i] = qj_gs(r, "body");
-    quadra_err e = {0};
-    if (embed_texts(x, QUADRA_EMBED_DOCUMENT, texts, k, vecs, &e)) quadra_raise(x, 500, "%s", e.msg);
-    QJ_EACH(i, r, part) {
-      qj_push(terms, qj_get(r, "term"));
-      char h[65];
-      quadra_sha256_hex(texts[i], strlen(texts[i]), h);
-      qj_push(hs, qj_str(A_, h));
-      qj_push(vs, qj_str(A_, vec_lit(x, vecs + (size_t)i * (size_t)v->dim, v->dim)));
+    if (k) {
+      const char **texts = quadra_alloc(A_, sizeof *texts * (size_t)k);
+      float *vecs = quadra_alloc(A_, sizeof *vecs * (size_t)k * (size_t)v->dim);
+      qj *r;
+      QJ_EACH(i, r, part) texts[i] = qj_gs(r, "body");
+      quadra_err e = {0};
+      if (embed_texts(x, QUADRA_EMBED_DOCUMENT, texts, k, vecs, &e)) quadra_raise(x, 500, "%s", e.msg);
+      quadra_buf cb = {0};
+      quadra_copy_start(&cb);
+      QJ_EACH(i, r, part) {
+        char h[65];
+        quadra_sha256_hex(texts[i], strlen(texts[i]), h);
+        quadra_copy_row(&cb, 3);
+        quadra_copy_int8(&cb, qj_gi(r, "term", 0));
+        quadra_copy_text(&cb, h, 64);
+        quadra_copy_vec(&cb, vecs + (size_t)i * (size_t)v->dim, v->dim);
+      }
+      X0(x, "truncate vec_in");
+      int rc = quadra_copy_send(quadra_wr(x)->pg, "copy vec_in (term, h, vec) from stdin (format binary)", &cb, &e);
+      quadra_buf_free(&cb);
+      if (rc) quadra_raise(x, 500, "%s", e.msg);
+      X(x, "insert into node_vec (term, model, h, src, vec) select term, $1, h, 0, vec from vec_in "
+           "on conflict (term, model) do update set h = excluded.h, vec = excluded.vec where node_vec.src = 0",
+        v->model);
+      n += k;
     }
-    X(x, "insert into node_vec (term, model, h, src, vec) select t, $1, h, 0, v::public.vector from unnest($2::bigint[], $3::text[], $4::text[]) z(t, h, v) "
-         "on conflict (term, model) do update set h = excluded.h, vec = excluded.vec where node_vec.src = 0",
-      v->model, quadra_pg_int_array(A_, terms), quadra_pg_array(A_, hs), quadra_pg_array(A_, vs));
-    n += k;
+    quadra_arena_reset(&x->a);
+    x->a = outer;
+    batch = 0;
+    if (!k) break;
   }
   long long total = qj_gi(Q1(x, "select count(*) as n from node_vec where model = $1 and src = 0", v->model), "n", 0);
   x->jb = old;
@@ -594,89 +621,114 @@ static int bad_node(const char *s) {
   return 0;
 }
 
-static void put_rows(quadra_ctx *x, const char *model, qj *rows, long long base, qj *tot) {
-  quadra_vectors *v = V(x);
-  qj *iris = qj_arr(A_), *hs = qj_arr(A_), *vs = qj_arr(A_), *r, *bad = qj_arr(A_);
-  QJ_EACH(i, r, rows) {
-    const char *node = qj_gs(r, "node"), *h = qj_gs(r, "hash");
-    qj *vec = qj_get(r, "vector");
-    qj *b = 0;
-    if (bad_node(node)) {
-      b = qj_obj(A_);
-      qj_set(b, "row", qj_int(A_, base + i));
-      qj_set(b, "error", qj_str(A_, "node must be an IRI"));
-    } else if (!h || !*h) {
-      b = qj_obj(A_);
-      qj_set(b, "row", qj_int(A_, base + i));
-      qj_set(b, "node", qj_str(A_, node));
-      qj_set(b, "error", qj_str(A_, "hash is required"));
-    } else {
-      int ok = qj_is(vec, QJ_ARR) && vec->n == v->dim;
-      for (int k = 0; ok && k < vec->n; k++)
-        if (vec->v[k]->t != QJ_INT && vec->v[k]->t != QJ_NUM) ok = 0;
-      if (!ok) {
-        b = qj_obj(A_);
-        qj_set(b, "row", qj_int(A_, base + i));
-        qj_set(b, "node", qj_str(A_, node));
-        qj_set(b, "error", qj_strf(A_, "vector must be %d numbers", v->dim));
-      } else {
-        qj_push(iris, qj_str(A_, node));
-        qj_push(hs, qj_str(A_, h));
-        quadra_buf vb = {0};
-        char t[40];
-        quadra_buf_putc(&vb, '[');
-        for (int k = 0; k < vec->n; k++) {
-          if (k) quadra_buf_putc(&vb, ',');
-          quadra_buf_put(&vb, qj_num_text(t, qj_d(vec->v[k])));
-        }
-        quadra_buf_putc(&vb, ']');
-        qj_push(vs, qj_str(A_, quadra_buf_take(&vb, A_)));
-      }
-    }
-    if (b) qj_push(bad, b);
-  }
-  if (iris->n) {
-    quadra_begin(x);
-    X(x, "insert into term (id, kind, lex, lang, h) select nextval('term_seq'), 1, x, '', sp_hash(1, x, '', '') from (select distinct x from unnest($1::text[]) x) z "
-         "where not exists (select 1 from term t where t.h = sp_hash(1, z.x, '', '')) on conflict (h) do nothing",
-      quadra_pg_array(A_, iris));
-    qj *got = Q(x, "insert into node_vec (term, model, h, src, vec) select distinct on (t.id) t.id, $1, z.h, 1, z.v::public.vector "
-                   "from unnest($2::text[], $3::text[], $4::text[]) with ordinality z(iri, h, v, n) join term t on t.h = sp_hash(1, z.iri, '', '') order by t.id, z.n desc "
-                   "on conflict (term, model) do update set h = excluded.h, vec = excluded.vec, src = excluded.src "
-                   "where node_vec.h <> excluded.h or node_vec.src <> excluded.src returning (xmax = 0) as ins",
-                model, quadra_pg_array(A_, iris), quadra_pg_array(A_, hs), quadra_pg_array(A_, vs));
-    quadra_commit(x);
-    long long ins = 0;
-    QJ_EACH(i, r, got) if (qj_gb(r, "ins")) ins++;
-    qj *u = qj_arr(A_), *s;
-    QJ_EACH(i, s, iris) if (!qj_has_str(u, qj_s(s))) qj_push(u, s);
-    qj_set(tot, "inserted", qj_int(A_, qj_gi(tot, "inserted", 0) + ins));
-    qj_set(tot, "updated", qj_int(A_, qj_gi(tot, "updated", 0) + qj_len(got) - ins));
-    qj_set(tot, "unchanged", qj_int(A_, qj_gi(tot, "unchanged", 0) + u->n - qj_len(got)));
-  }
-  qj_set(tot, "rejected", qj_int(A_, qj_gi(tot, "rejected", 0) + bad->n));
-  qj *errs = qj_get(tot, "errors"), *b;
-  QJ_EACH(i, b, bad) if (errs->n < 50) qj_push(errs, b);
+typedef struct {
+  long long inserted, updated, unchanged, rejected, good, imp;
+  quadra_arena *outer;
+  qj *errors;
+  quadra_buf cb;
+  float *fv;
+} vload;
+
+static float to_f4(double d) {
+  float f = (float)d;
+  if ((double)f == d || isnan(d) || isinf(d)) return f;
+  float o = nextafterf(f, d > (double)f ? INFINITY : -INFINITY);
+  if (isinf(o) || ((double)f + (double)o) / 2 != d) return f;
+  char t[40];
+  return strtof(qj_num_text(t, d), 0);
 }
 
-qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, long (*next)(void *ctx, char *buf, size_t n), void *ctx) {
+static void add_row(quadra_ctx *x, quadra_arena *a, const qj *r, long long row, vload *t) {
+  quadra_vectors *v = V(x);
+  const char *node = qj_gs(r, "node"), *h = qj_gs(r, "hash");
+  qj *vec = qj_get(r, "vector");
+  qj *b = 0;
+  if (bad_node(node)) {
+    b = qj_obj(a);
+    qj_set(b, "row", qj_int(a, row));
+    qj_set(b, "error", qj_str(a, "node must be an IRI"));
+  } else if (!h || !*h) {
+    b = qj_obj(a);
+    qj_set(b, "row", qj_int(a, row));
+    qj_set(b, "node", qj_str(a, node));
+    qj_set(b, "error", qj_str(a, "hash is required"));
+  } else {
+    int ok = qj_is(vec, QJ_ARR) && vec->n == v->dim;
+    for (int k = 0; ok && k < vec->n; k++)
+      if (vec->v[k]->t != QJ_INT && vec->v[k]->t != QJ_NUM) ok = 0;
+    if (!ok) {
+      b = qj_obj(a);
+      qj_set(b, "row", qj_int(a, row));
+      qj_set(b, "node", qj_str(a, node));
+      qj_set(b, "error", qj_strf(a, "vector must be %d numbers", v->dim));
+    } else {
+      if (!t->good) quadra_copy_start(&t->cb);
+      for (int k = 0; k < vec->n; k++) t->fv[k] = to_f4(qj_d(vec->v[k]));
+      quadra_copy_row(&t->cb, 4);
+      quadra_copy_text(&t->cb, node, strlen(node));
+      quadra_copy_text(&t->cb, h, strlen(h));
+      quadra_copy_int8(&t->cb, row);
+      quadra_copy_vec(&t->cb, t->fv, v->dim);
+      t->good++;
+    }
+  }
+  if (b) {
+    t->rejected++;
+    if (t->errors->n < 50) qj_push(t->errors, qj_copy(t->outer, b));
+  }
+}
+
+static void flush_rows(quadra_ctx *x, const char *model, vload *t) {
+  if (!t->good) return;
+  quadra_begin(x);
+  X0(x, "create temp table if not exists vec_load (iri text, h text, n bigint, vec public.vector)");
+  X0(x, "truncate vec_load");
+  quadra_err e = {0};
+  int rc = quadra_copy_send(quadra_wr(x)->pg, "copy vec_load (iri, h, n, vec) from stdin (format binary)", &t->cb, &e);
+  t->cb.n = 0;
+  t->good = 0;
+  if (rc) quadra_raise(x, 400, "%s", e.msg);
+  X0(x, "insert into term (id, kind, lex, lang, h) select nextval('term_seq'), 1, x, '', sp_hash(1, x, '', '') from (select distinct iri as x from vec_load) z "
+        "where not exists (select 1 from term t where t.h = sp_hash(1, z.x, '', '')) on conflict (h) do nothing");
+  qj *got = Q10(x, quadra_printf(A_, "with w as (insert into node_vec (term, model, h, src, vec, imp) select distinct on (t.id) t.id, %s, z.h, 1, z.vec, %lld "
+                                     "from vec_load z join term t on t.h = sp_hash(1, z.iri, '', '') order by t.id, z.n desc "
+                                     "on conflict (term, model) do update set h = excluded.h, vec = excluded.vec, src = excluded.src, imp = excluded.imp "
+                                     "where node_vec.h <> excluded.h or node_vec.src <> excluded.src returning (xmax = 0) as ins) "
+                                     "select count(*) filter (where ins) as ins, count(*) as n, (select count(distinct iri) from vec_load) as uniq from w",
+                                 lit(x, model), t->imp));
+  quadra_commit(x);
+  long long ins = qj_gi(got, "ins", 0), n = qj_gi(got, "n", 0);
+  t->inserted += ins;
+  t->updated += n - ins;
+  t->unchanged += qj_gi(got, "uniq", 0) - n;
+}
+
+qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, const char *author, const char *source, long (*next)(void *ctx, char *buf, size_t n), void *ctx) {
   quadra_vectors *v = V(x);
   if (!v->on) quadra_raise(x, 400, "embeddings are off in the config");
   int ok = model && *model && strlen(model) <= 200;
   for (const char *p = model; ok && *p; p++)
     if (!(namechar(*p) || strchr(".:/@+-", *p))) ok = 0;
   if (!ok) quadra_raise(x, 400, "model must be 1-200 characters of letters, digits and . : / @ + - _");
-  qj *tot = qj_obj(A_);
-  qj_set(tot, "model", qj_str(A_, model));
-  qj_set(tot, "received", qj_int(A_, 0));
-  qj_set(tot, "inserted", qj_int(A_, 0));
-  qj_set(tot, "updated", qj_int(A_, 0));
-  qj_set(tot, "unchanged", qj_int(A_, 0));
-  qj_set(tot, "rejected", qj_int(A_, 0));
-  qj_set(tot, "errors", qj_arr(A_));
-  qj *rows = qj_arr(A_);
+  vload t = {0};
+  t.imp = qj_gi(Q1(x, "insert into vec_import (model, author, source, at) values ($1, $2, $3, $4::timestamptz) returning id", model, author ? author : "",
+                   source ? source : "", quadra_now(x)),
+                "id", 0);
+  t.outer = A_;
+  t.errors = qj_arr(A_);
+  t.fv = quadra_alloc(A_, sizeof *t.fv * (size_t)v->dim);
   long long received = 0;
   quadra_buf line = {0};
+  quadra_arena la = {0};
+  jmp_buf jb, *old = x->jb;
+  if (setjmp(jb)) {
+    quadra_buf_free(&line);
+    quadra_buf_free(&t.cb);
+    quadra_arena_reset(&la);
+    x->jb = old;
+    quadra_reraise(x);
+  }
+  x->jb = &jb;
   char buf[65536];
   long k;
   int done = 0;
@@ -690,28 +742,40 @@ qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, long (*next)(voi
     size_t start = 0;
     for (size_t i = 0; i < line.n; i++) {
       if (line.p[i] != '\n') continue;
-      char *t = quadra_trim(A_, quadra_strndup(A_, line.p + start, i - start));
+      size_t a0 = start, a1 = i;
       start = i + 1;
-      if (!*t) continue;
+      while (a0 < a1 && isspace((unsigned char)line.p[a0])) a0++;
+      while (a1 > a0 && isspace((unsigned char)line.p[a1 - 1])) a1--;
+      if (a0 == a1) continue;
       quadra_err e;
-      qj *row = qj_parse(A_, t, strlen(t), &e);
+      qj *row = qj_parse(&la, line.p + a0, a1 - a0, &e);
       if (!row || row->t != QJ_OBJ) {
-        row = qj_obj(A_);
-        qj_set(row, "node", qj_null(A_));
+        row = qj_obj(&la);
+        qj_set(row, "node", qj_null(&la));
       }
-      qj_push(rows, row);
+      add_row(x, &la, row, received, &t);
+      quadra_arena_reset(&la);
       received++;
-      if (rows->n >= 2000) {
-        put_rows(x, model, rows, received - rows->n, tot);
-        rows = qj_arr(A_);
-      }
+      if (t.good >= 2000) flush_rows(x, model, &t);
     }
     memmove(line.p, line.p + start, line.n - start);
     line.n -= start;
   }
   quadra_buf_free(&line);
-  if (rows->n) put_rows(x, model, rows, received - rows->n, tot);
+  flush_rows(x, model, &t);
+  quadra_buf_free(&t.cb);
+  x->jb = old;
+  X(x, "update vec_import set received = $2, inserted = $3, updated = $4, unchanged = $5, rejected = $6 where id = $1", quadra_i(x, t.imp), quadra_i(x, received),
+    quadra_i(x, t.inserted), quadra_i(x, t.updated), quadra_i(x, t.unchanged), quadra_i(x, t.rejected));
+  qj *tot = qj_obj(A_);
+  qj_set(tot, "import", qj_int(A_, t.imp));
+  qj_set(tot, "model", qj_str(A_, model));
   qj_set(tot, "received", qj_int(A_, received));
+  qj_set(tot, "inserted", qj_int(A_, t.inserted));
+  qj_set(tot, "updated", qj_int(A_, t.updated));
+  qj_set(tot, "unchanged", qj_int(A_, t.unchanged));
+  qj_set(tot, "rejected", qj_int(A_, t.rejected));
+  qj_set(tot, "errors", t.errors);
   ensure_index(x, model);
   X0(x, "analyze node_vec");
   return tot;

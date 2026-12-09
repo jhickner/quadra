@@ -1138,7 +1138,7 @@ static qj *h_vectors(call *c) {
     qj_set(o, "deleted", qj_int(A_, quadra_vectors_drop(x, model, qj_get(b, "nodes"))));
     return o;
   }
-  qj *res = quadra_vectors_load_lines(x, model, body_next, c);
+  qj *res = quadra_vectors_load_lines(x, model, S(c->p, "id"), qp(c, "source") ? qp(c, "source") : "api", body_next, c);
   c->status = qj_gi(res, "rejected", 0) ? 207 : 201;
   return res;
 }
@@ -1330,6 +1330,21 @@ static qj *h_diff_count(call *c) {
   long long a = pint(c, "from", 0, 0, 0, h, 1), b = pint(c, "to", 0, 0, 0, h, 1);
   return quadra_diff_count(x, a, b, c->p);
 }
+
+static qj *h_imports(call *c) {
+  quadra_ctx *x = c->x;
+  return quadra_imports(x, qp(c, "kind"), pint(c, "page", 1, 1, 1, 1000000, 1));
+}
+
+static qj *h_import_rows(call *c) {
+  quadra_ctx *x = c->x;
+  const char *after = qp(c, "after");
+  if (after && *after)
+    for (const char *p = after; *p; p++)
+      if (!isdigit((unsigned char)*p)) quadra_raise(x, 400, "after must be a next key from a previous page");
+  return quadra_import_rows(x, pint(c, "id", 0, 0, 1, 9223372036854775807LL, 1), after, pint(c, "size", 1000, 1, 1, 10000, 1));
+}
+
 
 static qj *h_release(call *c) {
   quadra_ctx *x = c->x;
@@ -2013,6 +2028,7 @@ static qj *h_admin_reset(call *c) {
   X(x, "update graph set retired_in = " QUADRA_VMAX " where retired_in > $1", T);
   X0(x, "insert into graph (id, added_in) select g, min(added_in) from quad_head where g <> 0 group by g on conflict (id) do nothing");
   X(x, "delete from edit where version > $1", T);
+  X(x, "delete from import_version where version > $1", T);
   X(x, "delete from feed where version > $1", T);
   X(x, "delete from version where id > $1", T);
   X(x, "delete from changeset where id > $1", T);
@@ -2169,6 +2185,8 @@ static const route ROUTES[] = {
     {"GET", "/api/versions", h_versions, 1, 0},
     {"GET", "/api/versions/head", h_head, 1, 0},
     {"GET", "/api/diff", h_diff, 1, 0},
+    {"GET", "/api/imports", h_imports, 1, 0},
+    {"GET", "/api/imports/rows", h_import_rows, 1, 0},
     {"GET", "/api/diff/count", h_diff_count, 1, 0},
     {"POST", "/api/releases", h_release, 1, "release"},
     {"GET", "/api/deprecations", h_deprecations, 1, 0},
