@@ -4526,7 +4526,7 @@ class GvScale:
 
     async def start(self):
         import inspect
-        stamp = hashlib.sha256((inspect.getsource(gvs_data) + str(GS_N) + MODE["server"]).encode()).hexdigest()[:16]
+        stamp = hashlib.sha256((inspect.getsource(gvs_data) + str(GS_N)).encode()).hexdigest()[:16]
         sf = os.path.join(self.dir, "stamp")
         seeded = False
         if not (os.path.exists(sf) and open(sf).read() == stamp and (await self.cli("ontology", "show")).returncode == 0):

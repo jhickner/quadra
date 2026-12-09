@@ -30,7 +30,6 @@ const $$ = (s, el) => [...(el || V.el).querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const n = (x) => (x ?? 0).toLocaleString('en-US');
 const iri = (u) => '<' + u + '>';
-const lit = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n') + '"';
 const local = (s) => String(s || '').replace(/[/#:]+$/, '').split(/[/#:]/).pop();
 const compact = (x, cap) => (x >= 100000 ? Math.round(x / 1000) + 'k' : n(x)) + (cap ? '+' : '');
 const hopText = (h) => { const c = V.S.focus ? V.hops[V.S.focus + ' ' + h] : { n: 0 }; return c === undefined ? (h === V.S.hops || h === 1 ? '…' : '') : c === null ? '—' : compact(c.n, c.capped); };
@@ -71,12 +70,6 @@ const DEF = { mode: 'a', focus: null, sel: null, hops: 1, dir: 'both', pred: {},
 function loadS() { return Object.assign({}, DEF, readJ(KEY) || {}); }
 function save() { writeJ(KEY, V.S); }
 
-async function q(text, size, signal) {
-  const body = { query: text, page: 1, size: size || 100 };
-  const v = ver();
-  if (v) body.version = v;
-  return C.api('/api/query', { body, signal });
-}
 function memo(key, fn) {
   const k = key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.gr]);
   if (!V.cache.has(k)) {
@@ -96,19 +89,7 @@ function memo0(key, fn) {
 
 const offCls = () => Object.keys(V.S.cls).filter((k) => V.S.cls[k] === false);
 const offGr = () => Object.keys(V.S.gr).filter((k) => V.S.gr[k] === false);
-function inG(pat) {
-  const g = offGr();
-  return g.length ? `GRAPH ?g_ { ${pat} } FILTER(${g.map((x) => `?g_ != ${iri(x)}`).join(' && ')})` : pat;
-}
-function clsF(x) {
-  const c = offCls();
-  return c.length ? `FILTER NOT EXISTS { ${x} a ?k_ VALUES ?k_ { ${c.map(iri).join(' ')} } }` : '';
-}
-const NOTYPE = `?p != ${iri(TYPE)}`;
-const hood = (u, x) => `{ ${iri(u)} ?p ${x} FILTER(isIRI(${x}) && ${NOTYPE}) BIND("out" AS ?d) } UNION { ${x} ?p ${iri(u)} BIND("in" AS ?d) }`;
-const edgePat = (u, g, x) => g.dir === 'out' ? `${iri(u)} ${iri(g.p)} ${x} FILTER(isIRI(${x}))` : `${x} ${iri(g.p)} ${iri(u)}`;
 const filtered = () => offCls().length > 0 || offGr().length > 0;
-const notIn = (x, ex) => ex && ex.length ? `FILTER(${ex.map((u) => `${x} != ${iri(u)}`).join(' && ')})` : '';
 
 function gq(path, params, signal) {
   const u = new URLSearchParams();
