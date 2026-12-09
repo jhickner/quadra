@@ -14,8 +14,12 @@ def config_path():
 
 
 class Client:
-    def __init__(self, url, token, model=None, prompt_hash=None):
+    def __init__(self, url, token, model=None, prompt_hash=None, asof=None, hide=None):
         h = {"Authorization": f"Bearer {token}"}
+        if asof:
+            h["X-Quadra-Asof"] = asof
+        if hide:
+            h["X-Quadra-Hide"] = hide
         if model:
             h["X-Onto-Model"] = model
         if prompt_hash:
@@ -373,6 +377,8 @@ def main(argv=None):
     ap.add_argument("--token", default=os.environ.get("ONTO_TOKEN"), help="API token (or ONTO_TOKEN)")
     ap.add_argument("--model", default=os.environ.get("ONTO_MODEL"), help="model name recorded in the audit log")
     ap.add_argument("--prompt-hash", default=os.environ.get("ONTO_PROMPT_HASH"), help="prompt hash recorded in the audit log")
+    ap.add_argument("--asof", default=os.environ.get("ONTO_ASOF"), help="SPARQL sees only graphs valid at this ISO 8601 time (or ONTO_ASOF)")
+    ap.add_argument("--hide", default=os.environ.get("ONTO_HIDE"), help="comma-separated graph keys hidden from SPARQL (or ONTO_HIDE)")
     ap.add_argument("--http", type=int, help="serve streamable HTTP on this port instead of stdio")
     ap.add_argument("--list", action="store_true", help="print the tools this token gets and exit")
     a = ap.parse_args(argv)
@@ -380,7 +386,7 @@ def main(argv=None):
         print("a token is required (--token or ONTO_TOKEN)", file=sys.stderr)
         return 2
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    cl = Client(a.url, a.token, a.model, a.prompt_hash)
+    cl = Client(a.url, a.token, a.model, a.prompt_hash, a.asof, a.hide)
     s = cl.get("/api/session")
     if "error" in s:
         print(json.dumps(s), file=sys.stderr)

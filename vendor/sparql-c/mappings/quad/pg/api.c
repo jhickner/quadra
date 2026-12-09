@@ -189,8 +189,10 @@ static int set_opts(spg *g, const spg_opts *o) {
   spc_free(c->q.acl);
   c->q.acl = 0;
   c->q.nacl = 0;
-  c->q.acl_on = o->allow != 0;
-  if (o->allow) {
+  c->q.acl_on = o->allow != 0 || o->allow_sql != 0;
+  c->q.acl_rel = o->allow_sql != 0;
+  c->q.dflt_rel = 0;
+  if (o->allow && !o->allow_sql) {
     if (!(c->q.acl = spc_malloc(sizeof *c->q.acl * (size_t)(o->nallow + 1)))) return cerr(c, "out of memory");
     for (int i = 0; i < o->nallow; i++) {
       long long id = !strcmp(o->allow[i], "default") ? 0 : term_lookup(c, 1, o->allow[i], "", "", 0);
@@ -211,7 +213,15 @@ int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
   spc_plan p = {0};
   int ok = 0;
   c->q.ds_set = 0;
-  if (o && o->union_default && !q->from && !q->from_named) {
+  if (o && o->union_default && o->allow_sql && !q->from && !q->from_named) {
+    spc_free(c->q.dflt);
+    spc_free(c->q.named);
+    c->q.dflt = c->q.named = 0;
+    c->q.ndflt = c->q.nnamed = 0;
+    c->q.explicit_ds = 0;
+    c->q.dflt_rel = 1;
+    c->q.ds_set = 1;
+  } else if (o && o->union_default && !q->from && !q->from_named) {
     long long *ids = 0;
     int n = 0;
     if (c->q.acl_on) {
@@ -235,8 +245,19 @@ int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
     goto done;
   }
   out->form = q->form;
-  out->sql = p.sql;
-  p.sql = 0;
+  if (o && o->allow_sql) {
+    buf w = {0};
+    bprintf(&w, "with sp_acl as materialized (%s) select * from (%s) sp_w", o->allow_sql, p.sql);
+    if (!w.p) {
+      cerr(c, "out of memory");
+      goto done;
+    }
+    out->sql = spc_strdup(w.p);
+    free(w.p);
+  } else {
+    out->sql = p.sql;
+    p.sql = 0;
+  }
   buf b = {0};
   if (q->form == SP_Q_ASK) {
     bput(&b, out->sql);
@@ -262,6 +283,7 @@ int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
   ok = 1;
 done:
   c->q.ds_set = 0;
+  c->q.dflt_rel = 0;
   spc_plan_free(&p);
   spc_clear(&k);
   if (!ok) spg_plan_free(out);
@@ -289,6 +311,7 @@ int spg_load(spg *g, const char *path, const char *base, const char *graph, long
 
 int spg_update(spg *g, const sp_request *req, const spg_opts *o, long long *version) {
   pgc *c = &g->c;
+  if (o && o->allow_sql) return cerr(c, "allow_sql applies to queries only");
   int own = PQtransactionStatus(c->db) == PQTRANS_IDLE;
   if (own && !dbx(c, "begin")) return 0;
   int ok = set_opts(g, o) && run_update(c, req, version);

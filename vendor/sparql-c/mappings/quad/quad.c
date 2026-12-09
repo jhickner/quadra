@@ -7,6 +7,7 @@
 #define XSD "http://www.w3.org/2001/XMLSchema#"
 #define RDFNS "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 #define VMAX "9223372036854775807"
+#define ACL_IN "(select id from sp_acl)"
 
 static spm_quad *Q(spc *c) { return (spm_quad *)c->mctx; }
 
@@ -41,7 +42,7 @@ static long long lookup(spc *c, const sp_node *n) {
 }
 
 static int acl_ok(spm_quad *m, long long id) {
-  if (!m->acl_on) return 1;
+  if (!m->acl_on || m->acl_rel) return 1;
   for (int i = 0; i < m->nacl; i++)
     if (m->acl[i] == id) return 1;
   return 0;
@@ -67,6 +68,7 @@ int spm_quad_dataset_ids(spm_quad *m, const long long *dflt, int ndflt, const lo
   for (int i = 0; i < nnamed; i++)
     if (named[i] >= 0 && acl_ok(m, named[i]) && !push_id(&m->named, &m->nnamed, named[i])) return 0;
   m->explicit_ds = explicit_ds;
+  m->dflt_rel = 0;
   m->ds_set = 1;
   return 1;
 }
@@ -126,6 +128,10 @@ static void idlist(spc_sb *b, const long long *ids, int n) {
 
 static void acl_cond(spm_quad *m, spc_sb *b, const char *col) {
   if (!m->acl_on) return;
+  if (m->acl_rel) {
+    spc_sb_appendf(b, " and %s in " ACL_IN, col);
+    return;
+  }
   if (!m->nacl) {
     spc_sb_appendall(b, " and false");
     return;
@@ -149,7 +155,8 @@ static void named_check(spc *c, spc_sb *b, long long id) {
   if (m->explicit_ds) {
     int in = 0;
     for (int i = 0; i < m->nnamed; i++) in |= m->named[i] == id;
-    spc_sb_appendall(b, in ? "true" : "false");
+    if (in && m->acl_rel) spc_sb_appendf(b, "%lld in " ACL_IN, id);
+    else spc_sb_appendall(b, in ? "true" : "false");
     return;
   }
   spc_sb_appendf(b, "exists (select 1 from graph gr where gr.id = %lld and gr.id <> 0 and ", id);
@@ -163,16 +170,23 @@ static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *w
   char *src = spm_quad_scan_src(c, m);
   if (!src) return 0;
   if (!g) {
-    if (m->ndflt == 1) {
+    if (m->dflt_rel) {
+      spc_sb_appendf(from, "(select distinct x.s, x.p, x.o, 0::bigint as g from %s x where x.g in " ACL_IN ") %s", src, q);
+    } else if (m->ndflt == 1) {
+      char col[32];
+      snprintf(col, sizeof col, "%s.g", q);
       spc_sb_appendf(from, "%s %s", src, q);
-      spc_sb_appendf(where, " and %s.g = %lld", q, m->dflt[0]);
+      spc_sb_appendf(where, " and %s = %lld", col, m->dflt[0]);
+      acl_cond(m, where, col);
     } else if (!m->ndflt) {
       spc_sb_appendf(from, "%s %s", src, q);
       spc_sb_appendall(where, " and false");
     } else {
       spc_sb_appendf(from, "(select distinct x.s, x.p, x.o, 0::bigint as g from %s x where x.g in (", src);
       idlist(from, m->dflt, m->ndflt);
-      spc_sb_appendf(from, ")) %s", q);
+      spc_sb_appendall(from, ")");
+      acl_cond(m, from, "x.g");
+      spc_sb_appendf(from, ") %s", q);
     }
     spc_free(src);
     return 1;
@@ -346,9 +360,10 @@ static void m_names(spc *c, spc_sb *b, const sp_node *g) {
   if (m->explicit_ds) {
     if (!m->nnamed) spc_sb_appendall(b, "select null::bigint as gv_ where false");
     else {
-      spc_sb_appendall(b, "select unnest(array[");
+      spc_sb_appendall(b, "select gv_ from unnest(array[");
       idlist(b, m->named, m->nnamed);
-      spc_sb_appendall(b, "]::bigint[]) as gv_");
+      spc_sb_appendall(b, "]::bigint[]) as nm(gv_) where true");
+      acl_cond(m, b, "gv_");
     }
     return;
   }
@@ -408,11 +423,12 @@ static int m_closure(spc *c, spc_sb *b, const sp_node *p, const sp_node *ss, con
   if (pid < 0 || !m->host->closure_pred(m->host->ctx, pid)) return 0;
   spc_sb *gc = spc_sb_new();
   if (!g) {
-    if (m->ndflt != 1) {
+    if (m->dflt_rel || m->ndflt != 1) {
       spc_free(spc_sb_finish(gc));
       return 0;
     }
     spc_sb_appendf(gc, "cl.g = %lld", m->dflt[0]);
+    acl_cond(m, gc, "cl.g");
   } else if (g->type == SP_N_IRI) {
     long long gid = lookup(c, g);
     spc_sb_appendf(gc, "cl.g = %lld and ", gid);
@@ -449,11 +465,13 @@ static void m_describe(spc *c, spc_sb *b, const char *sol, const spc_rel *r, con
   if (!ds(c)) return;
   char *src = spm_quad_scan_src(c, m);
   spc_sb *dc = spc_sb_new();
-  if (!m->ndflt) spc_sb_appendall(dc, "false");
+  if (m->dflt_rel) spc_sb_appendall(dc, "q.g in " ACL_IN);
+  else if (!m->ndflt) spc_sb_appendall(dc, "false");
   else {
     spc_sb_appendall(dc, "q.g in (");
     idlist(dc, m->dflt, m->ndflt);
     spc_sb_appendall(dc, ")");
+    acl_cond(m, dc, "q.g");
   }
   char *d = spc_fin(c, dc);
   spc_sb_appendf(b, "with recursive sol as (%s), r(id) as (select null::bigint where false", sol);

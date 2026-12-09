@@ -18,6 +18,7 @@ typedef struct {
   int acl_on;
   long long *acl;
   int nacl;
+  int acl_rel, dflt_rel;
   int ds_set, explicit_ds;
   long long *dflt;
   int ndflt;

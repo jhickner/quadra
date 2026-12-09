@@ -244,3 +244,14 @@ create index if not exists watch_target on watch (target);
 create index if not exists quad_source_quad on quad_source (quad);
 create index if not exists comment_target_id on comment (target, id);
 create index if not exists release_version on release (version);
+
+create table if not exists graph_meta (
+  gid bigint primary key,
+  iri text not null,
+  key text not null default '',
+  marking text not null default '',
+  valid_from timestamptz,
+  valid_to timestamptz,
+  keys text[] not null default '{}'
+);
+create index if not exists graph_meta_iri on graph_meta (iri);
