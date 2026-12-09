@@ -184,14 +184,11 @@ static int bl_file(bl *l, const char *path, const char *base, const char *hint, 
   }
   PQclear(r);
   quadra_buf u = {0};
+  quadra_arena ta = {0};
   if (!base) {
-    char cwd[4096];
-    quadra_buf_put(&u, "file://");
-    if (path[0] != '/' && getcwd(cwd, sizeof cwd)) {
-      quadra_buf_put(&u, cwd);
-      quadra_buf_putc(&u, '/');
-    }
-    quadra_buf_put(&u, path);
+    const char *ap = quadra_path_resolve(&ta, 0, path);
+    quadra_buf_put(&u, ap[0] == '/' ? "file://" : "file:///");
+    quadra_buf_put(&u, ap);
   }
   SerdNode bn = serd_node_from_string(SERD_URI, (const uint8_t *)(base ? base : u.p));
   l->env = serd_env_new(&bn);
@@ -204,6 +201,7 @@ static int bl_file(bl *l, const char *path, const char *base, const char *hint, 
   l->env = 0;
   fclose(f);
   quadra_buf_free(&u);
+  quadra_arena_reset(&ta);
   int bad = l->err[0] || st > SERD_FAILURE;
   if (bad) quadra_fail(e, 400, "syntax error loading %s: %s", path, l->err[0] ? l->err : (const char *)serd_strerror(st));
   if (!bad && l->out.n && PQputCopyData(l->pg, l->out.p, (int)l->out.n) != 1) bad = 1, quadra_fail(e, 400, "postgres: %s", PQerrorMessage(l->pg));

@@ -86,6 +86,8 @@ char *quadra_trim(quadra_arena *a, const char *s);
 int quadra_is_int(const char *s);
 const char *quadra_local_name(quadra_arena *a, const char *iri);
 char *quadra_realpath(quadra_arena *a, const char *p);
+int quadra_path_abs(const char *p);
+char *quadra_path_resolve(quadra_arena *a, const char *base, const char *p);
 int quadra_ncpu(void);
 const char *quadra_strcasestr(const char *h, const char *n);
 int quadra_run(quadra_arena *a, const char *const *argv, const char *cwd, const char *const *env, char **out, size_t *outn, char **err);

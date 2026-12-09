@@ -486,8 +486,10 @@ quadra_config *quadra_config_parse(const char *text0, const char *path, quadra_e
   c->hash = quadra_strdup(a, hex);
   if (path) {
     char *d = quadra_strdup(a, path);
-    char *sl = strrchr(d, '/');
-    if (sl) *sl = 0;
+    char *sl = strrchr(d, '/'), *bs = strrchr(d, '\\');
+    if (bs > sl) sl = bs;
+    if (sl && sl == d + 2 && d[1] == ':') sl[1] = 0;
+    else if (sl) *sl = 0;
     else d = ".";
     c->dir = d;
   } else c->dir = ".";

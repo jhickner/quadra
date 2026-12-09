@@ -543,11 +543,42 @@ const char *quadra_strcasestr(const char *h, const char *n) {
 char *quadra_realpath(quadra_arena *a, const char *p) {
 #ifdef _WIN32
   char buf[4096];
-  return _fullpath(buf, p, sizeof buf) ? quadra_strdup(a, buf) : 0;
+  return _fullpath(buf, p, sizeof buf) ? quadra_replace(a, buf, "\\", "/") : 0;
 #else
   char buf[4096];
   return realpath(p, buf) ? quadra_strdup(a, buf) : 0;
 #endif
+}
+
+int quadra_path_abs(const char *p) {
+  return p[0] == '/' || p[0] == '\\' || (isalpha((unsigned char)p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\'));
+}
+
+char *quadra_path_resolve(quadra_arena *a, const char *base, const char *p) {
+  if (!quadra_path_abs(p)) {
+    if (base && *base) p = quadra_printf(a, "%s/%s", base, p);
+    char cwd[4096];
+    if (!quadra_path_abs(p)) p = quadra_printf(a, "%s/%s", getcwd(cwd, sizeof cwd) ? cwd : ".", p);
+  }
+  char *d = quadra_replace(a, p, "\\", "/"), *parts[512], *save = 0;
+  quadra_buf b = {0};
+  if (isalpha((unsigned char)d[0]) && d[1] == ':') {
+    quadra_buf_putn(&b, d, 2);
+    d += 2;
+  }
+  size_t head = b.n;
+  int n = 0;
+  for (char *t = strtok_r(d, "/", &save); t && n < 512; t = strtok_r(0, "/", &save)) {
+    if (!strcmp(t, ".")) continue;
+    if (!strcmp(t, "..")) {
+      if (n) n--;
+      continue;
+    }
+    parts[n++] = t;
+  }
+  for (int i = 0; i < n; i++) quadra_buf_printf(&b, "/%s", parts[i]);
+  if (b.n == head) quadra_buf_put(&b, "/");
+  return quadra_buf_take(&b, a);
 }
 
 int quadra_ncpu(void) {
