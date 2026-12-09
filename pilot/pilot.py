@@ -3,6 +3,7 @@ from urllib.parse import parse_qs, urlparse
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -487,6 +488,73 @@ update version set adds = (select count(*) from quad_head) where id = 1;
 insert into meta values ('scale_rows', %(n)s::text);
 analyze;
 """
+
+
+EMBED_DIR = os.path.join(ROOT, "pilot", "fixture", "embed")
+
+
+def esc_line(s):
+    return s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+
+
+async def sh(args, inp=""):
+    p = await asyncio.create_subprocess_exec(*args, cwd=ROOT, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await p.communicate(inp.encode())
+    return p.returncode, out.decode(), err.decode()
+
+
+def cosine(a, b):
+    return sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
+
+
+def vecs(out):
+    return [[float(x) for x in ln.split()] for ln in out.splitlines()]
+
+
+async def g_embed():
+    t = time.monotonic()
+    subprocess.run(["make", "-s", "-C", "embed", "all", "asan"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    print(f"  embed build {time.monotonic() - t:.1f}s", flush=True)
+    items = json.load(open(os.path.join(EMBED_DIR, "texts.json")))
+    ref = json.load(open(os.path.join(EMBED_DIR, "ollama.json")))
+    inp = "".join(f"{dict(document='d', query='q', none='r')[i['task']]}\t{esc_line(i['text'])}\n" for i in items)
+    qb, asan = "build/bin/qembed", "build/embed/asan/qembed"
+    bench = "".join(esc_line(f"Module {chr(65 + i % 26)} {i}\nReads rail_ctrl register {i * 7} and raises a voltage alarm past the limit set by widget {i % 13}.") + "\n" for i in range(200))
+    runs = await asyncio.gather(
+        sh([qb, "--info"]),
+        sh([qb, "--task", "lines"], inp),
+        sh([qb, "--task", "lines", "--cpu", "-j", "4"], inp),
+        sh([qb, "--task", "lines", "--cpu", "-j", "4", "--batch", "1"], inp),
+        sh([asan, "--task", "lines", "--cpu", "-j", "4"], inp),
+        sh([qb, "--model", "build/models/absent.gguf"], "x\n"),
+        sh([qb, "--dim", "512"], "x\n"),
+        sh([qb, "--task", "lines"], "no task here\n"),
+        sh([qb, "--bench", "3"], bench),
+        sh([qb, "--help"]))
+    info, dflt, cpu, one, san, absent, dim, notask, bn, hlp = runs
+    d = json.loads(info[1] or "{}")
+    check(d.get("dim") == 768 and d.get("model") == "nomic-embed-text", f"embed: info {info}")
+    check(d.get("hash") == ref["blob"], f"embed: model hash {d.get('hash')} vs {ref['blob']}")
+    for name, (rc, out, err) in (("default", dflt), ("cpu", cpu), ("asan", san)):
+        vs = vecs(out)
+        if not check(rc == 0 and len(vs) == len(items), f"embed: {name} run rc={rc} n={len(vs)} {err[-300:]}"):
+            continue
+        cs = [cosine(a, b) for a, b in zip(vs, ref["vectors"])]
+        check(min(cs) >= 0.999, f"embed: {name} vs Ollama min cosine {min(cs):.6f} at {cs.index(min(cs))}")
+        check(all(abs(math.sqrt(sum(x * x for x in v)) - 1) < 1e-4 for v in vs), f"embed: {name} vectors not unit length")
+        print(f"  embed {name} vs Ollama min cosine {min(cs):.7f}", flush=True)
+    check("runtime error" not in san[2] and "Sanitizer" not in san[2], f"embed: sanitizer finding {san[2][-600:]}")
+    if cpu[0] == 0 and one[0] == 0:
+        cs = [cosine(a, b) for a, b in zip(vecs(cpu[1]), vecs(one[1]))]
+        check(len(cs) == len(items) and min(cs) >= 0.99999, f"embed: batched vs single min cosine {min(cs or [0]):.7f}")
+    check(absent[0] == 1 and "cannot read model" in absent[2], f"embed: absent model {absent}")
+    check(dim[0] == 1 and "dimensions" in dim[2], f"embed: dim mismatch {dim}")
+    check(notask[0] == 2 and "no task" in notask[2], f"embed: line without task {notask}")
+    check(hlp[0] == 0 and "usage: qembed" in hlp[1], "embed: --help")
+    b = json.loads(bn[2].strip().splitlines()[-1]) if bn[0] == 0 else {}
+    check(b.get("texts") == 200, f"embed: bench {bn}")
+    print(f"  embed speed {b.get('texts_per_s')} texts/s on {b.get('backend')}, load {b.get('load_s')}s", flush=True)
+
 
 
 async def g_scale(db, n):
@@ -2402,7 +2470,7 @@ async def ensure_ollama():
 
 async def g_vector(T):
     ce = T.B.as_("dev-ce-lead")
-    started = None if MODE["server"] == "c" and os.environ.get("QUADRA_EMBED_MODEL") else await ensure_ollama()
+    started = None if MODE["server"] == "c" else await ensure_ollama()
     try:
         r = await j(await ce.get("/api/embeddings"))
         check(r.get("on") is True and r.get("model") == "nomic-embed-text" and r.get("dim") == 768 and r.get("function") == "urn:quadra:similar",
@@ -2457,8 +2525,8 @@ async def g_vector(T):
         check(not r.get("error") and r.get("rows") == [[None]], f"vector: a term without an embedding leaves the score unbound {r}")
         d = json.loads(subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=ROOT, capture_output=True, text=True).stdout or "{}") if shutil.which("docker") else {}
         sv = d.get("services", {})
-        check(sv.get("postgres", {}).get("image", "").startswith("pgvector/pgvector:") and "DGS_EMBED_URL" in sv.get("ce", {}).get("environment", {}),
-              f"vector: compose runs Postgres with pgvector and passes the embedding URL {sv.get('postgres', {}).get('image')}")
+        check(sv.get("postgres", {}).get("image", "").startswith("pgvector/pgvector:") and "QUADRA_EMBED_MODEL" in sv.get("ce", {}).get("environment", {}),
+              f"vector: compose runs Postgres with pgvector and passes the embedding model {sv.get('postgres', {}).get('image')}")
     finally:
         if started:
             started.terminate()
@@ -3566,7 +3634,7 @@ async def run_srv(groups, db, port):
 
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(["embed"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -3576,6 +3644,18 @@ async def main():
     a = ap.parse_args()
     MODE["server"], MODE["san"] = a.server, a.san
     groups = [g for g in a.groups.split(",") if g]
+    if "embed" in groups:
+        t = time.monotonic()
+        try:
+            await g_embed()
+        except Exception as e:
+            check(False, f"group embed raised {type(e).__name__}: {str(e)[:300]}")
+        print(f"group embed {time.monotonic() - t:.1f}s", flush=True)
+        groups.remove("embed")
+        if not groups:
+            dt = time.monotonic() - t
+            print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {a.budget:.0f}s)")
+            return 1 if FAILS or dt > a.budget else 0
     if "scale" in groups:
         t = time.monotonic()
         await g_scale(a.db, a.scale_rows)
@@ -3587,6 +3667,8 @@ async def main():
     t0 = time.monotonic()
     os.makedirs(SHOTS, exist_ok=True)
     subprocess.run(["make", "-s"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    if MODE["server"] == "c":
+        os.environ.setdefault("QUADRA_EMBED_MODEL", os.path.join(ROOT, "build", "models", "nomic-embed-text.gguf"))
     if MODE["san"]:
         subprocess.run(["make", "-s", "SAN=1", "quadra"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
         sdir = os.path.join(SHOTS, "san")

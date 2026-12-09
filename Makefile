@@ -1,14 +1,14 @@
 SPARQL_C ?= $(abspath ../sparql-c)
 SPARQL_C_REV ?= main
 QUADRA_SHACL ?= $(abspath ../quadra-shacl)
-QEMBED ?=
+QEMBED ?= $(CURDIR)
 UNAME := $(shell uname)
 RELRO := -Wl,-z,relro,-z,now
 PG_INC := $(shell pg_config --includedir)
 PG_LIB := $(shell pg_config --libdir)
 PG_SHARE := $(shell pg_config --sharedir)
 PGVECTOR_REV ?= v0.8.1
-EMBED ?= $(if $(QEMBED),1,0)
+EMBED ?= $(if $(EXE),0,1)
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 WIN_CC ?= zig cc -target x86_64-windows-gnu
 WIN_AR ?= zig ar
@@ -35,10 +35,12 @@ QSRC := $(wildcard quadra/*.c)
 QOBJ := $(QSRC:quadra/%.c=$(B)/obj/quadra/%.o)
 WEB := $(wildcard web/*)
 EMBED_LIBS := $(if $(filter 1,$(EMBED)),$(shell $(MAKE) -s -C $(QEMBED)/embed ldflags 2>/dev/null))
+EMBED_LIB := $(QEMBED)/build/embed/libqembed.a
+EMBED_MODEL := $(QEMBED)/build/models/nomic-embed-text.gguf
 
 WB := $(B)/win
 
-.PHONY: all quadra engine pgvector vendor vendor-shacl fuzz clean win FORCE
+.PHONY: all quadra engine pgvector embed vendor vendor-shacl fuzz clean win FORCE
 
 all: quadra engine $(if $(EXE),,pgvector)
 
@@ -49,6 +51,9 @@ engine: $(B)/bin/onto-engine$(EXE)
 win: $(WB)/bin/onto-engine.exe $(WB)/bin/quadra.exe
 
 pgvector: $(PG_SHARE)/extension/vector.control
+
+embed:
+	$(MAKE) -C $(QEMBED)/embed lib model
 
 $(PG_SHARE)/extension/vector.control:
 	@test -d $(B)/pgvector || git clone -q --depth 1 --branch $(PGVECTOR_REV) https://github.com/pgvector/pgvector.git $(B)/pgvector
@@ -96,7 +101,13 @@ $(B)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -Iquadra -c $< -o $@
 
-$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql_pg.a
+$(EMBED_LIB):
+	$(MAKE) -C $(QEMBED)/embed lib
+
+$(EMBED_MODEL):
+	$(MAKE) -C $(QEMBED)/embed model
+
+$(B)/bin/quadra: $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql_pg.a $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(SB)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm -lpthread $(EMBED_LIBS) $(LDOPT)
 
@@ -137,7 +148,7 @@ $(FB)/sparql-c/lib/libsparql_pg.a: FORCE
 
 $(FB)/bin/fuzz-%: quadra/fuzz/fuzz_%.c $(FUZZ_LIB) $(B)/gen/assets.c $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a
 	@mkdir -p $(dir $@)
-	$(FUZZ_CXX) -x c -std=c11 -O1 -g $(FSAN) $(SANCOV) $(WARN) $(DEFS) $(INC) -I$(QS)/src -o $@ $< $(FUZZ_LIB) $(QS)/src/qshacl.c $(B)/gen/assets.c \
+	$(FUZZ_CXX) -x c -std=c11 -O1 -g $(FSAN) $(SANCOV) $(WARN) $(filter-out -DQUADRA_EMBED,$(DEFS)) $(INC) -I$(QS)/src -o $@ $< $(FUZZ_LIB) $(QS)/src/qshacl.c $(B)/gen/assets.c \
 	  -x none $(FB)/sparql-c/lib/libsparql_pg.a $(FB)/libFuzzer.a -L$(PG_LIB) -lpq -lm -lpthread -lc++
 
 WOBJ := $(QSRC:quadra/%.c=$(WB)/obj/quadra/%.o)

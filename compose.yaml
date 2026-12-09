@@ -16,8 +16,7 @@ x-env: &env
   DGS_PEER_TOKEN: ${DGS_PEER_TOKEN:-dev-peer}
   DGS_FIRMWARE_URL: http://firmware:7480
   DGS_CE_URL: http://ce:7484
-  DGS_EMBED_URL: ${DGS_EMBED_URL:-http://host.docker.internal:11434/v1}
-  DGS_EMBED_MODEL: ${DGS_EMBED_MODEL:-nomic-embed-text}
+  QUADRA_EMBED_MODEL: /opt/quadra/models/nomic-embed-text.gguf
 
 services:
   postgres:
