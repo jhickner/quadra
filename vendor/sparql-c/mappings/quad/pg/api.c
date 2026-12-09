@@ -1,0 +1,300 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "pgc.h"
+#include "sparql_pg.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern const char pgc_schema_sql[];
+extern const char pgc_funcs_sql[];
+
+typedef struct {
+  char *iri, *sql;
+  int nargs;
+} spg_fn;
+
+struct spg {
+  pgc c;
+  char lib[64];
+  spg_fn *fns;
+  int nfns;
+};
+
+static const char *ext_fn(void *ctx, const char *iri, int nargs) {
+  spg *g = ctx;
+  for (int i = 0; i < g->nfns; i++)
+    if (!strcmp(g->fns[i].iri, iri) && (g->fns[i].nargs < 0 || g->fns[i].nargs == nargs)) return g->fns[i].sql;
+  return 0;
+}
+
+static void hook(spg *g) {
+  g->c.dh.ext = ext_fn;
+  g->c.dh.ectx = g;
+}
+
+const char *spg_schema_sql(void) { return pgc_schema_sql; }
+const char *spg_funcs_sql(void) { return pgc_funcs_sql; }
+
+spg *spg_open(PGconn *db) {
+  spg *g = calloc(1, sizeof *g);
+  if (g) {
+    pgc_init(&g->c, db);
+    hook(g);
+  }
+  return g;
+}
+
+void spg_close(spg *g) {
+  if (!g) return;
+  pgc_reset(&g->c);
+  for (int i = 0; i < g->nfns; i++) {
+    free(g->fns[i].iri);
+    free(g->fns[i].sql);
+  }
+  free(g->fns);
+  free(g);
+}
+
+void spg_reset(spg *g) {
+  PGconn *db = g->c.db;
+  pgc_reset(&g->c);
+  pgc_init(&g->c, db);
+  hook(g);
+}
+
+const char *spg_errmsg(const spg *g) { return g->c.err[0] ? g->c.err : 0; }
+
+void spg_opts_init(spg_opts *o) {
+  memset(o, 0, sizeof *o);
+  o->as_of = -1;
+}
+
+static unsigned long long fnv(const char *s) {
+  unsigned long long h = 1469598103934665603ull;
+  while (*s) h = (h ^ (unsigned char)*s++) * 1099511628211ull;
+  return h;
+}
+
+static int ident(spg *g, const char *s) {
+  if (!s || !*s || strlen(s) > 48) return cerr(&g->c, "schema must be [a-z0-9_]+");
+  for (const char *p = s; *p; p++)
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) return cerr(&g->c, "schema must be [a-z0-9_]+");
+  return 1;
+}
+
+int spg_install(spg *g, const char **lib_schema) {
+  pgc *c = &g->c;
+  if (!g->lib[0]) {
+    char name[64];
+    snprintf(name, sizeof name, "sp_lib_%012llx", fnv(pgc_funcs_sql) & 0xffffffffffffull);
+    PGresult *r = dbq(c, pfmt(c, "select 1 from pg_namespace where nspname = '%s'", name));
+    if (!r) return 0;
+    int have = PQntuples(r) > 0;
+    PQclear(r);
+    if (!have) {
+      if (!dbx(c, "begin") || !dbx(c, "select pg_advisory_xact_lock(7291001)")) return 0;
+      r = dbq(c, pfmt(c, "select 1 from pg_namespace where nspname = '%s'", name));
+      if (!r) return 0;
+      have = PQntuples(r) > 0;
+      PQclear(r);
+      if (!have && (!dbx(c, "create extension if not exists pgcrypto with schema public") ||
+                    !dbx(c, pfmt(c, "create schema %s; set local search_path = %s, public; set local check_function_bodies = off", name, name)) ||
+                    !dbx(c, pgc_funcs_sql))) {
+        PQclear(PQexec(c->db, "rollback"));
+        return 0;
+      }
+      if (!dbx(c, "commit")) return 0;
+    }
+    snprintf(g->lib, sizeof g->lib, "%s", name);
+  }
+  if (lib_schema) *lib_schema = g->lib;
+  return 1;
+}
+
+int spg_store_exists(spg *g, const char *schema, int *exists) {
+  pgc *c = &g->c;
+  if (!ident(g, schema)) return 0;
+  PGresult *r = dbq(c, pfmt(c, "select 1 from pg_namespace where nspname = '%s'", schema));
+  if (!r) return 0;
+  *exists = PQntuples(r) > 0;
+  PQclear(r);
+  return 1;
+}
+
+int spg_store_use(spg *g, const char *schema) {
+  pgc *c = &g->c;
+  if (!ident(g, schema) || !spg_install(g, 0)) return 0;
+  return dbx(c, pfmt(c, "set search_path = %s, %s, public", schema, g->lib));
+}
+
+int spg_store_create(spg *g, const char *schema) {
+  pgc *c = &g->c;
+  if (!ident(g, schema) || !spg_install(g, 0) || !dbx(c, "begin")) return 0;
+  int ok = dbx(c, pfmt(c, "drop schema if exists %s cascade; create schema %s", schema, schema)) &&
+           dbx(c, pfmt(c, "set search_path = %s, %s, public", schema, g->lib)) && dbx(c, pgc_schema_sql) &&
+           dbx(c, pfmt(c, "insert into meta values ('lib', '%s');"
+                          "insert into term (id, kind, lex, h) values (0, 0, '', sp_hash(0, '', '', ''));"
+                          "insert into graph (id, added_in) values (0, 0);"
+                          "insert into version (id, changeset) values (0, 0);"
+                          "insert into changeset (id, base_version, action, status) values (0, 0, 'init', 'applied');"
+                          "select sp_register_closure('http://www.w3.org/2000/01/rdf-schema#subClassOf')",
+                       g->lib)) &&
+           dbx(c, "commit");
+  if (!ok) PQclear(PQexec(c->db, "rollback"));
+  return ok;
+}
+
+int spg_register_closure(spg *g, const char *iri) {
+  pgc *c = &g->c;
+  buf b = {0};
+  bput(&b, "select sp_register_closure(");
+  bsqlstr(&b, iri);
+  bput(&b, ")");
+  return dbx(c, pbuf(c, &b));
+}
+
+int spg_register_function(spg *g, const char *iri, const char *sql_name, int nargs) {
+  if (!iri || !*iri || !sql_name || !*sql_name) return cerr(&g->c, "function IRI and SQL name are required");
+  for (const char *p = sql_name; *p; p++)
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '.')) return cerr(&g->c, "SQL function name must be [a-z0-9_.]+");
+  for (int i = 0; i < g->nfns; i++)
+    if (!strcmp(g->fns[i].iri, iri)) {
+      char *q = strdup(sql_name);
+      if (!q) return cerr(&g->c, "out of memory");
+      free(g->fns[i].sql);
+      g->fns[i].sql = q;
+      g->fns[i].nargs = nargs;
+      return 1;
+    }
+  spg_fn *f = realloc(g->fns, sizeof *f * (size_t)(g->nfns + 1));
+  if (!f) return cerr(&g->c, "out of memory");
+  g->fns = f;
+  f[g->nfns] = (spg_fn){strdup(iri), strdup(sql_name), nargs};
+  if (!f[g->nfns].iri || !f[g->nfns].sql) return cerr(&g->c, "out of memory");
+  g->nfns++;
+  return 1;
+}
+
+long long spg_iri_id(spg *g, const char *iri, int intern) { return term_lookup(&g->c, 1, iri, "", "", intern); }
+
+static int set_opts(spg *g, const spg_opts *o) {
+  pgc *c = &g->c;
+  spg_opts d;
+  if (!o) spg_opts_init(&d), o = &d;
+  c->q.as_of = o->as_of;
+  c->q.fixed_order = o->fixed_order;
+  if (o->base) c->base = (char *)o->base;
+  spc_free(c->q.acl);
+  c->q.acl = 0;
+  c->q.nacl = 0;
+  c->q.acl_on = o->allow != 0;
+  if (o->allow) {
+    if (!(c->q.acl = spc_malloc(sizeof *c->q.acl * (size_t)(o->nallow + 1)))) return cerr(c, "out of memory");
+    for (int i = 0; i < o->nallow; i++) {
+      long long id = !strcmp(o->allow[i], "default") ? 0 : term_lookup(c, 1, o->allow[i], "", "", 0);
+      if (id == -2) return 0;
+      if (id >= 0) c->q.acl[c->q.nacl++] = id;
+    }
+  }
+  return 1;
+}
+
+int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
+  pgc *c = &g->c;
+  memset(out, 0, sizeof *out);
+  if (!set_opts(g, o)) return 0;
+  if (q->base) c->base = q->base;
+  spc k;
+  pgc_spc(c, &k);
+  spc_plan p = {0};
+  int ok = 0;
+  c->q.ds_set = 0;
+  if (o && o->union_default && !q->from && !q->from_named) {
+    long long *ids = 0;
+    int n = 0;
+    if (c->q.acl_on) {
+      ids = c->q.acl;
+      n = c->q.nacl;
+    } else {
+      PGresult *gr = dbq(c, "select id from graph where retired_in = " VMAX);
+      if (!gr) goto done;
+      n = PQntuples(gr);
+      ids = pa(c, sizeof *ids * (size_t)(n + 1));
+      for (int i = 0; i < n; i++) ids[i] = atoll(PQgetvalue(gr, i, 0));
+      PQclear(gr);
+    }
+    if (!spm_quad_dataset_ids(&c->q, ids, n, 0, 0, 0)) {
+      cerr(c, "out of memory");
+      goto done;
+    }
+  }
+  if (spc_plan_query(&k, q, &p)) {
+    pgc_spc_err(c, &k);
+    goto done;
+  }
+  out->form = q->form;
+  out->sql = p.sql;
+  p.sql = 0;
+  buf b = {0};
+  if (q->form == SP_Q_ASK) {
+    bput(&b, out->sql);
+  } else if (q->form == SP_Q_SELECT) {
+    bput(&b, "select ");
+    for (int i = 0; i < p.nids; i++) bprintf(&b, "%ssp_ntid(z.c%d)", i ? ", " : "", i);
+    if (!p.nids) bput(&b, "1");
+    bprintf(&b, " from (%s) z", out->sql);
+  } else {
+    bprintf(&b, "select sp_ntid(z.s), sp_ntid(z.p), sp_ntid(z.o) from (%s) z", out->sql);
+  }
+  out->decode_sql = b.p;
+  out->vars = calloc((size_t)p.nids + 1, sizeof *out->vars);
+  if (!out->decode_sql || !out->vars) {
+    cerr(c, "out of memory");
+    goto done;
+  }
+  for (int i = 0; i < p.nids; i++)
+    if (!(out->vars[out->nvars++] = strdup(k.vn[p.ids[i]] + 1))) {
+      cerr(c, "out of memory");
+      goto done;
+    }
+  ok = 1;
+done:
+  c->q.ds_set = 0;
+  spc_plan_free(&p);
+  spc_clear(&k);
+  if (!ok) spg_plan_free(out);
+  return ok;
+}
+
+void spg_plan_free(spg_plan *p) {
+  if (!p) return;
+  spc_free(p->sql);
+  free(p->decode_sql);
+  for (int i = 0; p->vars && i < p->nvars; i++) free(p->vars[i]);
+  free(p->vars);
+  memset(p, 0, sizeof *p);
+}
+
+long long spg_version_begin(spg *g, const char *action, const char *params) { return begin_version(&g->c, action, params); }
+
+int spg_version_finish(spg *g, long long version) { return finish_version(&g->c, version); }
+
+int spg_load(spg *g, const char *path, const char *base, const char *graph, long long version) {
+  long long gid = 0;
+  if (graph && (gid = term_lookup(&g->c, 1, graph, "", "", 1)) < 0) return 0;
+  return rdf_load(&g->c, path, base, gid, version, 0);
+}
+
+int spg_update(spg *g, const sp_request *req, const spg_opts *o, long long *version) {
+  pgc *c = &g->c;
+  int own = PQtransactionStatus(c->db) == PQTRANS_IDLE;
+  if (own && !dbx(c, "begin")) return 0;
+  int ok = set_opts(g, o) && run_update(c, req, version);
+  if (own) {
+    if (ok) ok = dbx(c, "commit");
+    else PQclear(PQexec(c->db, "rollback"));
+  }
+  return ok;
+}

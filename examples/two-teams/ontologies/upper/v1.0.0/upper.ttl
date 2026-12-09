@@ -1,0 +1,21 @@
+@prefix up: <https://example.org/onto/upper#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+
+up:Release a owl:Class ; rdfs:label "Release" ;
+  skos:definition "A published build of a product, identified by its version." .
+up:Feature a owl:Class ; rdfs:label "Feature" ;
+  skos:definition "A capability that releases implement and tickets refer to." .
+up:Ticket a owl:Class ; rdfs:label "Ticket" ;
+  skos:definition "A reported problem or request." .
+
+up:observedIn a owl:ObjectProperty ; rdfs:label "observed in" ;
+  rdfs:domain up:Ticket ; rdfs:range up:Release ;
+  skos:definition "The release the ticket's problem was seen on." .
+up:fixedIn a owl:ObjectProperty ; rdfs:label "fixed in" ;
+  rdfs:domain up:Ticket ; rdfs:range up:Release ;
+  skos:definition "The first release that carries the fix." .
+up:about a owl:ObjectProperty ; rdfs:label "about" ;
+  rdfs:domain up:Ticket ; rdfs:range up:Feature ;
+  skos:definition "The feature the ticket concerns." .

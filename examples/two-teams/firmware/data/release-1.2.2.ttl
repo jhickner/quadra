@@ -1,0 +1,12 @@
+@prefix fw: <https://example.org/onto/firmware#> .
+@prefix fwd: <https://example.org/data/firmware/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://example.org/data/firmware/release/1.2.2> a fw:FirmwareRelease ; rdfs:label "Release 1.2.2" ; fw:version "1.2.2" ; fw:releasedOn "2026-08-04"^^xsd:date .
+fwd:feature-clock-ramp a fw:Feature ; rdfs:label "Clock ramp" ; fw:specifiedBy fwd:spec-5-1 .
+fwd:spec-5-1 a fw:SpecSection ; rdfs:label "Module A spec 5.1 Clock ramp" .
+fwd:feature-rail-gating a fw:Feature ; rdfs:label "Rail gating" ; fw:specifiedBy fwd:spec-4-2 .
+fwd:spec-4-2 a fw:SpecSection ; rdfs:label "Module A spec 4.2 Rail gating" .
+fwd:function-rail_enable a fw:Function ; rdfs:label "rail_enable" ; fw:implements fwd:feature-rail-gating ; fw:sourceFile "src/power/rail_ctrl.c" .
+fwd:function-clk_ramp_step a fw:Function ; rdfs:label "clk_ramp_step" ; fw:implements fwd:feature-clock-ramp ; fw:sourceFile "src/clock/ramp.c" .

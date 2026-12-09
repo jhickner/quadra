@@ -1,0 +1,1492 @@
+import re
+import asyncio
+import base64
+import csv
+import datetime as dt
+import hashlib
+import io
+import json
+import mimetypes
+import os
+import time
+from xml.sax.saxutils import escape as xesc
+
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+from starlette.applications import Starlette
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from starlette.routing import Match, Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from . import links as linksmod
+from . import federate
+from .catalog import Catalog
+from .ontology import OntologyError, Ontologies
+from . import store as storemod
+from . import terms
+from .changes import Changes, Rejected, data_update, ref
+from . import rules as rules_mod
+from .engine import Engine, EngineError
+from .vectors import FN as vectors_fn, Vectors
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.join(os.path.dirname(HERE), "web")
+
+
+class Clock:
+    def __init__(self, fixed=None):
+        self.fixed = fixed
+
+    def now(self):
+        if self.fixed:
+            return self.fixed
+        return dt.datetime.now(dt.timezone.utc)
+
+    def advance(self, ms):
+        if not self.fixed:
+            self.fixed = dt.datetime.now(dt.timezone.utc)
+        self.fixed = self.fixed + dt.timedelta(milliseconds=ms)
+
+    def set(self, iso):
+        self.fixed = dt.datetime.fromisoformat(iso.replace("Z", "+00:00")) if iso else None
+
+
+class App:
+    def __init__(self, cfg, db, schema, engine_path, clock=None, force_pin=False, register=True, pin_sync=True):
+        self.cfg, self.db, self.schema = cfg, db, schema
+        self.force_pin = force_pin
+        self.pin_sync = pin_sync
+        self.register = register
+        self.tasks = []
+        self.engine = Engine(engine_path, db, size=int(os.environ.get("ONTO_ENGINES", "3")))
+        self.clock = clock or Clock()
+        self.pool = None
+        self.cond = asyncio.Condition()
+        self.head_cond = asyncio.Condition()
+        self.cache = {}
+        self.lib = None
+
+    async def start(self):
+        await self.engine.start()
+        closures = " ".join(self.cfg.transitive)
+        r = await self.engine.call("init", schema=self.schema, closures=closures)
+        self.lib = r["lib"]
+        lib = self.lib
+
+        async def configure(c):
+            await c.execute(f"set search_path = {self.schema}, {lib}, public")
+            await c.commit()
+
+        self.pool = AsyncConnectionPool(self.db, min_size=2, max_size=8, kwargs={"row_factory": dict_row, "autocommit": True},
+                                        configure=configure, open=False)
+        await self.pool.open()
+        self.store = storemod.Store(self.cfg, self.pool, self.schema)
+        with open(os.path.join(HERE, "schema.sql")) as f:
+            await self.store.x(f.read())
+        have = await self.store.q1("select hash from app_config order by id desc limit 1")
+        if not have or have["hash"] != self.cfg.hash:
+            await self.store.x("insert into app_config (yaml, hash, by, at) values (%s, %s, %s, %s)",
+                               (self.cfg.text, self.cfg.hash, "onto-api", self.clock.now()))
+        if not await self.store.q1("select 1 as x from approval_rule limit 1"):
+            await self.seed_rules()
+        await self.store.index()
+        self.vectors = Vectors(self.cfg, self.store)
+        await self.vectors.install()
+        self.engine.fns = self.vectors.fns()
+        if self.vectors.on:
+            self.tasks.append(asyncio.ensure_future(self.vectors.loop(self.head_cond)))
+        self.changes = Changes(self)
+        self.links = linksmod.Links(self.cfg, self.store, self.changes.adir)
+        self.ontologies = Ontologies(self)
+        self.catalog = Catalog(self.cfg, self)
+        await self.ontologies.start(self.force_pin, self.pin_sync)
+        if self.catalog.on and self.register:
+            self.tasks.append(asyncio.ensure_future(self.catalog.register_loop()))
+
+    def publish(self):
+        if self.catalog.on and self.register:
+            asyncio.ensure_future(self.catalog.register())
+
+    async def seed_rules(self):
+        cols = ("name", "pattern", "change_class", "writer_kinds", "writers", "review_required", "approver_group", "quorum", "checks", "predicates",
+                "object_namespaces", "retire_share", "agent_approvers")
+        for r in rules_mod.seed_rules(self.cfg):
+            await self.store.x(f"""insert into approval_rule ({', '.join(cols)}, origin, created, created_by, updated)
+                                   values ({', '.join(['%s'] * len(cols))}, 'config', %s, 'config', %s)""",
+                               [r[k] for k in cols] + [self.clock.now(), self.clock.now()])
+
+    async def stop(self):
+        for t in self.tasks:
+            t.cancel()
+        await self.engine.stop()
+        if self.pool:
+            await self.pool.close()
+
+    def notify(self):
+        async def n():
+            async with self.cond:
+                self.cond.notify_all()
+        asyncio.ensure_future(n())
+
+    def head_changed(self):
+        self.cache.clear()
+
+        async def n():
+            async with self.head_cond:
+                self.head_cond.notify_all()
+        asyncio.ensure_future(n())
+
+    SNAP = ("cs", "cs_approval", "comment", "cs_check", "watch", "workspace", "release", "saved_query", "event", "audit", "data_graph")
+
+    async def mark(self, name):
+        data = {}
+        for t in self.SNAP:
+            if t in ("event", "audit"):
+                data[t] = (await self.store.q1(f"select coalesce(max(id), 0) as m from {t}"))["m"]
+            else:
+                data[t] = [dict(r) for r in await self.store.q(f"select * from {t}")]
+        v = await self.store.head()
+        await self.store.x("insert into admin_mark (name, version, data, at) values (%s, %s, %s, %s) on conflict (name) do update set version = excluded.version, data = excluded.data, at = excluded.at",
+                           (name, v, json.dumps(data, default=str), self.clock.now()))
+        return v
+
+    async def prepare(self, text):
+        try:
+            await self.vectors.prepare(text)
+        except Exception as e:
+            raise EngineError({"error": f"embeddings: {type(e).__name__}: {e}"[:500]})
+
+    async def sparql_rows(self, text, version=None):
+        await self.prepare(text)
+        r = await self.engine.call("query", [text], schema=self.schema, union_default="1", as_of=version)
+        return [{v: row[i] for i, v in enumerate(r["vars"]) if row[i] is not None} for row in r["rows"]]
+
+    async def query(self, text, person, version=None, limit=None, run=None):
+        lim = self.cfg.limits_for(person)
+        fed = None
+        if re.search(r"SERVICE", text, re.I):
+            eps = await self.catalog.endpoints() if self.catalog.on else {}
+            eps.update({u: {} for u in (self.cfg.raw.get("federation") or {}).get("endpoints", [])})
+            try:
+                text, fed = await federate.rewrite(text, set(eps), self.catalog.peer_token, timeout=lim["timeout_ms"] / 1000)
+            except federate.FederationError as e:
+                raise EngineError({"error": str(e)})
+            version_cache = False
+        else:
+            version_cache = True
+        acl = " ".join(["default"] + self.store.readable_graphs(person))
+        key = hashlib.sha256(f"{text}\0{version}\0{acl}\0{limit}".encode()).hexdigest()
+        if version is not None and version_cache and key in self.cache:
+            return self.cache[key]
+        await self.prepare(text)
+        t0 = time.perf_counter()
+        r = await self.engine.call("query", [text], run=run, schema=self.schema, union_default="1", acl=acl, as_of=version,
+                                   limit=limit or lim["page_rows"], timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"],
+                                   max_cost=lim.get("max_cost") or None, base=self.cfg.instance.get("base_iri", ""))
+        r["ms"] = round((time.perf_counter() - t0) * 1000)
+        if fed is not None:
+            r["services"] = fed
+        if version is not None and version_cache:
+            self.cache[key] = r
+        return r
+
+
+def j(data, status=200, headers=None):
+    return Response(json.dumps(data, default=str), status_code=status, media_type="application/json", headers=headers)
+
+
+def err(msg, status=400, **extra):
+    return j(dict({"error": msg}, **extra), status)
+
+
+def make(app: App):
+    cfg = app.cfg
+
+    def who(req: Request):
+        tok = None
+        h = req.headers.get("authorization", "")
+        if h.lower().startswith("bearer "):
+            tok = h[7:].strip()
+        tok = tok or req.cookies.get("onto_token")
+        p = cfg.tokens.get(tok) if tok else None
+        if not p:
+            return None
+        p = dict(p)
+        if cfg.kind_of(p) == "agent":
+            p["_model"] = req.headers.get("x-onto-model")
+            p["_prompt_hash"] = req.headers.get("x-onto-prompt-hash")
+        return p
+
+    async def audit(p, action, target="", result="ok", error="", rule=None):
+        await app.store.x("""insert into audit (at, person, kind, model, prompt_hash, action, target, base_version, result, error, rule)
+                             values (%s, %s, %s, %s, %s, %s, %s, (select max(id) from version), %s, %s, %s)""",
+                          (app.clock.now(), p["id"] if p else "", cfg.kind_of(p) if p else "", (p or {}).get("_model"), (p or {}).get("_prompt_hash"),
+                           action, str(target), result, error[:500], rule))
+
+    def authed(fn, action=None):
+        def names(req):
+            a = action
+            t = req.path_params.get("id", "")
+            if a == "changeset":
+                a = "changeset." + req.path_params.get("act", "")
+            if t and str(t).isdigit():
+                t = f"CS-{t}"
+            return a, t
+
+        async def h(req: Request):
+            p = who(req)
+            if not p:
+                return err("sign in required", 401)
+            try:
+                out = await fn(req, p)
+                if action:
+                    a, t = names(req)
+                    await audit(p, a, t, "ok", rule=getattr(req.state, "audit_rule", None))
+                return out
+            except Rejected as e:
+                if action:
+                    a, t = names(req)
+                    await audit(p, a, t, "rejected", str(e), rule=",".join((e.extra or {}).get("rules") or []) or None)
+                return err(str(e), e.status, **e.extra)
+            except EngineError as e:
+                if action:
+                    a, t = names(req)
+                    await audit(p, a, t, "error", str(e))
+                return err(str(e), 400, **{k: v for k, v in e.body.items() if k != "error"})
+        return h
+
+    async def body(req):
+        try:
+            return await req.json()
+        except Exception:
+            return {}
+
+    def person_view(p):
+        return {"id": p["id"], "name": p.get("name", p["id"]), "title": p.get("title", ""), "role": p.get("role"), "kind": cfg.kind_of(p),
+                "groups": p.get("groups", []), "group_labels": [cfg.group_label(g) for g in p.get("groups", [])],
+                "board": cfg.board in p.get("groups", []), "can": cfg.role_of(p).get("can", []) + (["approve"] if cfg.board in p.get("groups", []) else [])}
+
+    async def session(req, p):
+        head = await app.store.head()
+        return j({"person": person_view(p), "instance": cfg.public(), "head": head, "now": app.clock.now().isoformat(), "mcp": cfg.mcp_for(p),
+                  "counts": await counts(p)})
+
+    def needs_me_sql(p):
+        if cfg.kind_of(p) == "agent":
+            return ("""status = 'proposed' and author <> %s and action <> 'setRule' and exists (select 1 from jsonb_array_elements(required) x
+                       cross join lateral jsonb_array_elements_text(coalesce(x->'rules', '[]'::jsonb)) rr
+                       join approval_rule ar on rr = 'R-' || lpad(ar.id::text, 3, '0')
+                       where ar.active and ar.agent_approvers && %s::text[])""", [p["id"], [p["id"], p.get("role") or "", "*"]])
+        return ("status = 'proposed' and author <> %s and exists (select 1 from jsonb_array_elements(required) x where x->>'group' = any(%s))",
+                [p["id"], list(p.get("groups", []))])
+
+    async def counts(p):
+        f, fa = needs_me_sql(p)
+        r = await app.store.q1(f"""select count(*) filter (where {f}) as needs_me,
+                                   count(*) as changesets,
+                                   (select count(*) from workspace) as workspaces,
+                                   count(*) filter (where action = 'promote' and status in ('proposed', 'approved')) as promotions
+                                   from cs""", fa)
+        dn, dcap = await app.store.count_cap("select 1 from ix where status = 'deprecated' and marking = any(%s)", (list(cfg.readable_markings(p)),))
+        nr = await app.store.q1("select count(*) as n from approval_rule where active")
+        return {"rules": nr["n"], "needs_me": r["needs_me"], "changesets": r["changesets"], "workspaces": r["workspaces"], "promotions": r["promotions"],
+                "deprecations": dn, "deprecations_capped": dcap}
+
+    async def fixtures(req):
+        if not cfg.dev.get("fixture_logins"):
+            return err("not found", 404)
+        return j([{"id": p["id"], "name": p.get("name", p["id"]), "title": p.get("title", ""), "kind": cfg.kind_of(p), "token": p["token"]}
+                  for p in cfg.people.values() if p.get("token") and cfg.kind_of(p) == "human"])
+
+    async def login(req):
+        if not cfg.dev.get("fixture_logins"):
+            return err("not found", 404)
+        b = await body(req)
+        p = cfg.people.get(b.get("id"))
+        if not p:
+            return err("unknown person", 404)
+        if cfg.kind_of(p) != "human":
+            return err(f"{cfg.kind_of(p)} identities use their token over REST or MCP", 403)
+        r = j({"ok": True, "token": p["token"]})
+        r.set_cookie("onto_token", p["token"], httponly=True, samesite="lax")
+        return r
+
+    async def logout(req):
+        r = j({"ok": True})
+        r.delete_cookie("onto_token")
+        return r
+
+    def ver(req):
+        v = req.query_params.get("version")
+        if v in (None, "", "latest", "head"):
+            return None
+        if v.isdigit():
+            return int(v)
+        return v
+
+    async def resolve_version(v):
+        if v is None or isinstance(v, int):
+            return v
+        r = await app.store.q1("select version from release where name = %s", (v,))
+        if not r:
+            raise Rejected(f"unknown version or release {v}", 404)
+        return r["version"]
+
+    def lst(req, k):
+        return [x for x in req.query_params.getlist(k) if x]
+
+    async def search(req, p):
+        f = {"q": req.query_params.get("q", ""), "prefix": lst(req, "prefix"), "type": lst(req, "type"), "status": lst(req, "status"),
+             "owner": lst(req, "owner"), "graph": lst(req, "graph")}
+        page = max(1, int(req.query_params.get("page", "1")))
+        size = min(200, int(req.query_params.get("size", cfg.limits.get("search_page", 50))))
+        return j(await app.store.search(f, p, page, size, req.query_params.get("sort", "relevance")))
+
+    async def similar(req, p):
+        return j(await app.store.similar(req.query_params.get("text", ""), p, int(req.query_params.get("limit", "10"))))
+
+    def term_iri(req):
+        iri = req.query_params.get("iri", "")
+        if ":" in iri and not iri.startswith(("urn:", "http:", "https:")):
+            iri = cfg.prefixes.expand(iri)
+        return iri
+
+    async def term_or_redirect(iri, t):
+        if not t:
+            r = await app.store.resolve(iri)
+            if r["iri"] != iri:
+                return j({"redirect": r})
+            return err("not found", 404)
+        if t.get("forbidden"):
+            return err("restricted", 403)
+        return None
+
+    async def watching(iri, p):
+        return bool(await app.store.q1("select 1 as x from watch where person = %s and target = %s", (p["id"], iri)))
+
+    async def term(req, p):
+        iri = term_iri(req)
+        v = await resolve_version(ver(req))
+        t = await app.store.term(iri, p, v, size=min(200, int(req.query_params.get("size", "50"))))
+        bad = await term_or_redirect(iri, t)
+        if bad:
+            return bad
+        oc = await app.store.q1("select id from cs where status in ('proposed', 'approved') and subjects @> array[%s] order by id desc limit 1", (iri,))
+        t["open_changeset"] = await app.changes.view(oc["id"], p, full=False) if oc else None
+        t["watching"] = await watching(iri, p)
+        t["link"] = (await app.links.resolve([iri], p, v)).get(iri)
+        return j(t)
+
+    async def term_preview(req, p):
+        iri = term_iri(req)
+        t = await app.store.preview(iri, p, await resolve_version(ver(req)))
+        bad = await term_or_redirect(iri, t)
+        if bad:
+            return bad
+        t["watching"] = await watching(iri, p)
+        return j(t)
+
+    def source_preds():
+        return [terms.DERIVED] + list(cfg.raw.get("source_predicates") or ["https://example.org/lifecycle/referencesDoc"])
+
+    async def facts(req, p):
+        v = await resolve_version(ver(req))
+        kind = req.query_params.get("set")
+        preds = source_preds() if kind == "sources" else app.store.SKOS_MATCH if kind == "mappings" else (lst(req, "pred") or None)
+        r = await app.store.facts(term_iri(req), p, v, req.query_params.get("dir", "out"), preds,
+                                  req.query_params.get("after"), min(500, int(req.query_params.get("size", "50"))))
+        if kind == "sources":
+            await app.links.attach(r["items"], p, v)
+        return j(r)
+
+    async def history(req, p):
+        return j(await app.store.history(term_iri(req), req.query_params.get("before"), min(200, int(req.query_params.get("size", "50")))))
+
+    async def resolve(req, p):
+        return j(await app.store.resolve(req.query_params["iri"], await resolve_version(ver(req))))
+
+    async def term_changesets(req, p):
+        iri = term_iri(req)
+        size = min(200, int(req.query_params.get("size", "50")))
+        before = req.query_params.get("before")
+        rows = await app.store.q("""select id, title, status, author, action, updated from cs where subjects @> array[%s] and id < %s
+                                    order by id desc limit %s""", (iri, int(before) if before else storemod.VMAX, size + 1))
+        nxt = rows[size - 1]["id"] if len(rows) > size else None
+        return j({"items": [{"ref": ref(r["id"]), "id": r["id"], "title": r["title"], "status": r["status"], "action": r["action"],
+                             "author": r["author"], "author_name": (cfg.people.get(r["author"]) or {}).get("name", r["author"]),
+                             "updated": r["updated"].isoformat()} for r in rows[:size]], "next": nxt})
+
+    def cur_dec(s):
+        if not s:
+            return {}
+        try:
+            return json.loads(base64.urlsafe_b64decode(s.encode() + b"==").decode())
+        except ValueError:
+            return {}
+
+    def cur_enc(d):
+        return base64.urlsafe_b64encode(json.dumps(d, separators=(",", ":")).encode()).decode().rstrip("=")
+
+    async def consumers_page(iri, p, after=None, scan=500, size=200):
+        t = await app.store.tid(iri)
+        gids = await app.store.readable_gids(p)
+        cur = cur_dec(after)
+        nxt = {}
+        consumers = []
+        if t is None:
+            return consumers, None
+        ty = await app.store.tid(terms.RDF_TYPE)
+        dl = {k: ck for k, ck in cfg.consumers.items() if ck.get("adapter") == "data-links"}
+        if dl and ty is not None:
+            cands = []
+            for d, col, other, keys in (("o", "s", "o", ("p", "o", "g")), ("i", "o", "s", ("s", "p", "g"))):
+                c = cur.get(d)
+                if c == "-":
+                    nxt[d] = "-"
+                    continue
+                w, a = f"q.{col} = %s and q.g = any(%s)", [t, gids]
+                if c:
+                    w += f" and ({', '.join('q.' + k for k in keys)}) > (%s, %s, %s)"
+                    a += [int(x) for x in c.split(".")]
+                kl = ", ".join("q." + k for k in keys)
+                rows = await app.store.q(f"select q.{other} as x, array[{kl}] as k from quad_head q where {w} order by {kl} limit %s", a + [scan + 1])
+                if len(rows) > scan:
+                    rows = rows[:scan]
+                    nxt[d] = ".".join(str(x) for x in rows[-1]["k"])
+                else:
+                    nxt[d] = "-"
+                cands += [r["x"] for r in rows]
+            cids = {k: await app.store.tid(ck.get("class", "")) for k, ck in dl.items()}
+            cids = {k: v for k, v in cids.items() if v is not None}
+            if cands and cids:
+                rows = await app.store.q("""select distinct x.id, t.lex, k.c from unnest(%s::bigint[]) x(id) cross join unnest(%s::bigint[]) k(c)
+                                            join term t on t.id = x.id
+                                            where exists (select 1 from quad_head y where y.s = x.id and y.p = %s and y.o = k.c) order by t.lex limit %s""",
+                                         (list(set(cands)), list(cids.values()), ty, size))
+                by = {v: k for k, v in cids.items()}
+                for r in rows:
+                    k = by[r["c"]]
+                    consumers.append({"kind": k, "label": dl[k].get("label", k), "iri": r["lex"], "qname": cfg.prefixes.qname(r["lex"]), "name": None})
+        for k, ck in cfg.consumers.items():
+            if ck.get("adapter") == "derived-graph":
+                c = cur.get("d:" + k)
+                g = cfg.graphs.get(ck.get("graph", ""))
+                gi = await app.store.tid(g["iri"]) if g else None
+                if c == "-" or gi is None:
+                    nxt["d:" + k] = "-"
+                    continue
+                rows = await app.store.q("select distinct q.s, sp_ntid(q.s) as nt from quad_head q where q.o = %s and q.g = %s and q.s > %s order by q.s limit %s",
+                                         (t, gi, int(c or -1), size + 1))
+                nxt["d:" + k] = str(rows[size - 1]["s"]) if len(rows) > size else "-"
+                for r in rows[:size]:
+                    consumers.append({"kind": k, "label": ck.get("label", k), "iri": r["nt"][1:-1], "qname": cfg.prefixes.short(r["nt"]), "name": None})
+            elif ck.get("adapter") == "git-scan" and not after:
+                root = os.path.expanduser(ck.get("path", ""))
+                if os.path.isdir(root):
+                    qn = cfg.prefixes.qname(iri)
+                    for h in await git_grep(root, ck.get("globs", ["*"]), [iri] + ([qn] if qn else [])):
+                        consumers.append({"kind": k, "label": ck.get("label", k), "iri": None, "name": h})
+        lab = await app.store.labels([c["iri"] for c in consumers if c["iri"]])
+        for c in consumers:
+            if c["iri"]:
+                c["name"] = lab.get(c["iri"]) or c["qname"]
+        more = any(v != "-" for v in nxt.values())
+        return consumers, cur_enc(nxt) if more else None
+
+    async def consumers_count(iri, p):
+        t = await app.store.tid(iri)
+        if t is None:
+            return 0, False
+        cap = app.store.cap
+        gids = await app.store.readable_gids(p)
+        ty = await app.store.tid(terms.RDF_TYPE)
+        n, capped = 0, False
+        dl = [ck for ck in cfg.consumers.values() if ck.get("adapter") == "data-links"]
+        cids = [x for x in [await app.store.tid(ck.get("class", "")) for ck in dl] if x is not None]
+        if cids and ty is not None:
+            r = await app.store.q1(f"""
+                with o as (select q.o as x from quad_head q where q.s = %(t)s and q.g = any(%(g)s) limit {cap + 1}),
+                     i as (select q.s as x from quad_head q where q.o = %(t)s and q.g = any(%(g)s) limit {cap + 1})
+                select (select count(*) from o) > {cap} or (select count(*) from i) > {cap} as cut,
+                       (select count(*) from (select distinct z.x, k.c from (select x from o union select x from i) z cross join unnest(%(c)s::bigint[]) k(c)
+                         where exists (select 1 from quad_head y where y.s = z.x and y.p = %(ty)s and y.o = k.c)) w) as n""",
+                {"t": t, "g": gids, "c": cids, "ty": ty})
+            n += r["n"]
+            capped = capped or r["cut"]
+        for k, ck in cfg.consumers.items():
+            if ck.get("adapter") == "derived-graph":
+                g = cfg.graphs.get(ck.get("graph", ""))
+                gi = await app.store.tid(g["iri"]) if g else None
+                if gi is not None:
+                    m, c = await app.store.count_cap("select distinct q.s from quad_head q where q.o = %s and q.g = %s", (t, gi))
+                    n += m
+                    capped = capped or c
+            elif ck.get("adapter") == "git-scan":
+                root = os.path.expanduser(ck.get("path", ""))
+                if os.path.isdir(root):
+                    qn = cfg.prefixes.qname(iri)
+                    hits = await git_grep(root, ck.get("globs", ["*"]), [iri] + ([qn] if qn else []))
+                    n += len(hits)
+        return min(n, cap), capped or n > cap
+
+    TAB_COUNTS = {"facts", "links", "sources", "mappings", "history", "changesets", "consumers", "comments"}
+
+    async def term_count(req, p):
+        iri = term_iri(req)
+        tab = req.query_params.get("tab", "facts")
+        if tab not in TAB_COUNTS:
+            return err("unknown tab", 400)
+        if tab == "consumers":
+            n, c = await consumers_count(iri, p)
+        else:
+            v = await resolve_version(ver(req))
+            preds = source_preds() if tab == "sources" else app.store.SKOS_MATCH if tab == "mappings" else None
+            n, c = await app.store.tab_count(iri, p, tab, v, preds)
+        return j({"tab": tab, "n": n, "capped": c, "cap": app.store.cap})
+
+    async def term_consumers(req, p):
+        items, nxt = await consumers_page(term_iri(req), p, req.query_params.get("after"))
+        return j({"items": items, "next": nxt})
+
+    async def impact_of(iri, p, after=None):
+        t = await app.store.tid(iri)
+        gids = await app.store.readable_gids(p)
+        inc, inc_capped = await app.store.count_cap("select 1 from quad_head where o = %s and g = any(%s)", (t if t is not None else -1, gids))
+        open_cs = await app.store.q("select id, title, status from cs where status in ('proposed', 'approved') and subjects @> array[%s] order by id desc limit 50", (iri,))
+        consumers, nxt = await consumers_page(iri, p, after)
+        return {"iri": iri, "incoming": inc, "incoming_capped": inc_capped, "open_changesets": [{"ref": ref(r["id"]), "id": r["id"], "title": r["title"], "status": r["status"]} for r in open_cs],
+                "consumers": consumers, "next": nxt}
+
+    async def impact(req, p):
+        if req.query_params.get("changeset"):
+            c = await app.changes.get_row(int(req.query_params["changeset"].replace("CS-", "")))
+            if not c:
+                return err("not found", 404)
+            subs = [s for s in c["subjects"] if cfg.graph_key_for(s)][:20]
+            out = {"changeset": ref(c["id"]), "consumers": [], "open_changesets": [], "incoming": 0}
+            seen = set()
+            for s in subs:
+                im = await impact_of(s, p)
+                out["incoming"] += im["incoming"]
+                out["incoming_capped"] = out.get("incoming_capped") or im["incoming_capped"]
+                out["consumers_more"] = out.get("consumers_more") or bool(im["next"])
+                for x in im["consumers"]:
+                    k = (x["kind"], x["iri"], x["name"])
+                    if k not in seen:
+                        seen.add(k)
+                        out["consumers"].append(x)
+                for x in im["open_changesets"]:
+                    if x["id"] != c["id"] and x["id"] not in {y["id"] for y in out["open_changesets"]}:
+                        out["open_changesets"].append(x)
+            return j(out)
+        return j(await impact_of(req.query_params["iri"], p, req.query_params.get("after")))
+
+    async def schema_ep(req, p):
+        mod = req.query_params.get("module")
+        v = await resolve_version(ver(req))
+        q = """SELECT ?c ?kind ?label WHERE { GRAPH ?g { ?c a ?kind . OPTIONAL { ?c <http://www.w3.org/2000/01/rdf-schema#label> ?label } }
+               FILTER(?kind IN (<http://www.w3.org/2002/07/owl#Class>, <http://www.w3.org/2000/01/rdf-schema#Class>, <http://www.w3.org/2002/07/owl#ObjectProperty>,
+               <http://www.w3.org/2002/07/owl#DatatypeProperty>, <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property>)) }"""
+        r = await app.query(q, p, v, limit=20000)
+        out = {"classes": [], "properties": []}
+        seen = set()
+        for row in r["rows"]:
+            c, kind, label = row
+            iri = c[1:-1]
+            g = cfg.graph_key_for(iri)
+            if mod and (cfg.graphs.get(g) or {}).get("module") != mod:
+                continue
+            if iri in seen:
+                continue
+            seen.add(iri)
+            e = {"iri": iri, "qname": cfg.prefixes.qname(iri), "label": terms.parse(label)["value"] if label else terms.local_name(iri)}
+            (out["classes"] if kind.endswith("Class>") else out["properties"]).append(e)
+        for k in out:
+            out[k].sort(key=lambda e: e["qname"] or e["iri"])
+        return j(out)
+
+    def sparql_json(r):
+        if r["form"] == "ask":
+            return {"head": {}, "boolean": r["boolean"]}
+        return {"head": {"vars": r["vars"]}, "results": {"bindings": [
+            {v: terms.parse(row[i]) for i, v in enumerate(r["vars"]) if row[i] is not None} for row in r["rows"]]}}
+
+    def fmt_result(r, accept):
+        if r["form"] in ("construct", "describe"):
+            qs = {("", s, p_, o) for s, p_, o in r["triples"]}
+            if "json" in accept:
+                return storemod.jsonld(qs), "application/ld+json"
+            if "n-quads" in accept or "n-triples" in accept:
+                return "".join(f"{s} {p_} {o} .\n" for s, p_, o in r["triples"]), "application/n-triples"
+            return storemod.turtle(qs, cfg.prefixes), "text/turtle"
+        if "text/csv" in accept or "text/tab-separated-values" in accept:
+            tsv = "tab" in accept
+            out = io.StringIO()
+            if r["form"] == "ask":
+                return ("true\n" if r["boolean"] else "false\n"), "text/csv"
+            w = csv.writer(out, delimiter="\t" if tsv else ",", lineterminator="\n" if tsv else "\r\n")
+            w.writerow([("?" if tsv else "") + v for v in r["vars"]])
+            for row in r["rows"]:
+                w.writerow([(x or "") if tsv else ((terms.parse(x) or {}).get("value", "") if x else "") for x in row])
+            return out.getvalue(), "text/tab-separated-values" if tsv else "text/csv"
+        if "sparql-results+xml" in accept:
+            js = sparql_json(r)
+            x = ['<?xml version="1.0"?>\n<sparql xmlns="http://www.w3.org/2005/sparql-results#"><head>']
+            for v in js["head"].get("vars", []):
+                x.append(f'<variable name="{v}"/>')
+            x.append("</head>")
+            if "boolean" in js:
+                x.append(f"<boolean>{'true' if js['boolean'] else 'false'}</boolean>")
+            else:
+                x.append("<results>")
+                for b in js["results"]["bindings"]:
+                    x.append("<result>")
+                    for k, t in b.items():
+                        if t["type"] == "uri":
+                            x.append(f'<binding name="{k}"><uri>{xesc(t["value"])}</uri></binding>')
+                        elif t["type"] == "bnode":
+                            x.append(f'<binding name="{k}"><bnode>{xesc(t["value"])}</bnode></binding>')
+                        else:
+                            a = f' xml:lang="{t["xml:lang"]}"' if "xml:lang" in t else (f' datatype="{t["datatype"]}"' if "datatype" in t else "")
+                            x.append(f'<binding name="{k}"><literal{a}>{xesc(t["value"])}</literal></binding>')
+                    x.append("</result>")
+                x.append("</results>")
+            x.append("</sparql>")
+            return "".join(x), "application/sparql-results+xml"
+        return json.dumps(sparql_json(r)), "application/sparql-results+json"
+
+    async def sparql_ep(req: Request):
+        p = who(req)
+        if not p:
+            return err("sign in required", 401)
+        ct = req.headers.get("content-type", "")
+        q = u = None
+        if req.method == "GET":
+            q = req.query_params.get("query")
+        elif ct.startswith("application/sparql-query"):
+            q = (await req.body()).decode()
+        elif ct.startswith("application/sparql-update"):
+            u = (await req.body()).decode()
+        else:
+            form = await req.form()
+            q, u = form.get("query"), form.get("update")
+        try:
+            if u is not None:
+                c = await app.changes.propose("sparqlUpdate", {"update": u}, p, title=req.query_params.get("title"),
+                                              meta={"model": p.get("_model"), "prompt_hash": p.get("_prompt_hash")})
+                await audit(p, "sparqlUpdate", c["ref"])
+                return j({"changeset": c["ref"], "id": c["id"], "status": c["status"], "edits": c["edits"][:500], "adds": c["adds"],
+                          "retires": c["retires"], "checks": c["checks"]}, 202, {"Location": f"/api/changesets/{c['id']}"})
+            if not q:
+                return err("query or update required")
+            v = await resolve_version(ver(req))
+            r = await app.query(q, p, v)
+            body_, mt = fmt_result(r, req.headers.get("accept", "") or req.query_params.get("format", ""))
+            await audit(p, "sparql", "")
+            return Response(body_, media_type=mt, headers={"X-Onto-Truncated": "1" if r.get("truncated") else "0"})
+        except Rejected as e:
+            await audit(p, "sparql", "", "rejected", str(e))
+            return err(str(e), e.status, **e.extra)
+        except EngineError as e:
+            await audit(p, "sparql", "", "rejected", str(e))
+            return err(str(e), 400, **{k: v for k, v in e.body.items() if k != "error"})
+
+    async def ui_query_cancel(req, p):
+        b = await body(req)
+        hit = await app.engine.cancel(f"{p['id']}:{b.get('run', '')}", app.pool)
+        return j({"cancelled": True, "was_running": hit})
+
+    async def ui_query(req, p):
+        b = await body(req)
+        text = b.get("query", "")
+        page = max(1, int(b.get("page", 1)))
+        size = min(1000, int(b.get("size", 100)))
+        v = await resolve_version(b.get("version") if b.get("version") not in ("", "latest", None) else None)
+        if b.get("changeset"):
+            c = await app.changes.get_row(int(str(b["changeset"]).replace("CS-", "")))
+            res = await app.changes.stage(c["update_text"], p, checks=[text])
+            r = res["checks"][0]
+            if "error" in r:
+                raise Rejected(r["error"])
+            r["ms"] = 0
+        else:
+            run = b.get("run")
+            r = await app.query(text, p, v, run=f"{p['id']}:{run}" if run else None)
+        out = {"form": r["form"], "ms": r.get("ms"), "cost": r.get("cost"), "truncated": r.get("truncated", False)}
+        if r["form"] == "ask":
+            out["boolean"] = r["boolean"]
+        elif r["form"] == "select":
+            rows = r["rows"]
+            out["vars"] = r["vars"]
+            out["total"] = len(rows)
+            sl = rows[(page - 1) * size: page * size]
+            lab = await app.store.labels([x[1:-1] for row in sl for x in row if x and x.startswith("<")])
+            out["rows"] = [[app.store.term_view(x, lab) for x in row] for row in sl]
+        else:
+            out["total"] = len(r["triples"])
+            sl = r["triples"][(page - 1) * size: page * size]
+            out["vars"] = ["subject", "predicate", "object"]
+            out["rows"] = [[app.store.term_view(x) for x in row] for row in sl]
+        out["page"], out["size"] = page, size
+        await audit(p, "sparql", "")
+        return j(out)
+
+    async def typed_query(req, p):
+        b = await body(req)
+        kind = b.get("kind")
+        v = await resolve_version(b.get("version"))
+        if kind == "term":
+            return j(await app.store.term(b["iri"], p, v))
+        if kind == "links":
+            return j(await app.store.facts(b["iri"], p, v, b.get("direction", "out"), [b["predicate"]] if b.get("predicate") else None, b.get("after"),
+                                           min(500, int(b.get("size", 100)))))
+        if kind == "instances":
+            cls = b["class"]
+            q = f"SELECT DISTINCT ?i WHERE {{ GRAPH ?g {{ ?i a ?c }} GRAPH ?h {{ ?c <{terms.RDFS}subClassOf>* <{cls}> }} }}"
+            q2 = f"SELECT DISTINCT ?i WHERE {{ GRAPH ?g {{ ?i a <{cls}> }} }}"
+            r = await app.query(q2, p, v)
+            try:
+                r2 = await app.query(q, p, v)
+                rows = {x[0] for x in r["rows"]} | {x[0] for x in r2["rows"]}
+            except EngineError:
+                rows = {x[0] for x in r["rows"]}
+            return j({"items": sorted(x[1:-1] for x in rows)})
+        if kind == "closure":
+            pred, iri = b["predicate"], b["iri"]
+            q = (f"SELECT DISTINCT ?x WHERE {{ <{iri}> <{pred}>+ ?x }}" if b.get("direction", "out") == "out"
+                 else f"SELECT DISTINCT ?x WHERE {{ ?x <{pred}>+ <{iri}> }}")
+            r = await app.query(q, p, v)
+            return j({"items": sorted(x[0][1:-1] for x in r["rows"] if x[0])})
+        if kind == "select":
+            pats = " . ".join(b["patterns"])
+            q = f"SELECT * WHERE {{ {pats} {''.join(' FILTER(' + f + ')' for f in b.get('filters', []))} }}"
+            r = await app.query(q, p, v)
+            return j(sparql_json(r))
+        return err("kind must be term, links, instances, closure or select")
+
+    def cs_filters(req, p):
+        w, a = ["true"], []
+        st = req.query_params.get("state", "")
+        if st == "needs_me":
+            f, fa = needs_me_sql(p)
+            w.append(f)
+            a += fa
+        elif st == "failing":
+            w.append("status in ('proposed', 'approved') and (not checks_ok or exists (select 1 from cs_check k where k.cs = cs.id and k.state = 'failure'))")
+        elif st in ("proposed", "approved", "applied", "rejected", "withdrawn"):
+            w.append("status = %s")
+            a.append(st)
+        elif st == "auto":
+            w.append("status = 'applied' and standing_rule is not null")
+        elif st == "open":
+            w.append("status in ('proposed', 'approved')")
+        for k, col in (("author", "author"), ("action", "action")):
+            if req.query_params.get(k):
+                w.append(f"{col} = %s")
+                a.append(req.query_params[k])
+        if req.query_params.get("kind"):
+            w.append("author_kind = %s")
+            a.append(req.query_params["kind"])
+        if req.query_params.get("origin"):
+            w.append("origin->>'app' = %s")
+            a.append(req.query_params["origin"])
+        if req.query_params.get("prefix"):
+            pf = req.query_params["prefix"]
+            ns = [n["iri"] for n in cfg.namespaces if n["prefix"] == pf]
+            w.append("exists (select 1 from unnest(subjects) s where s like %s)")
+            a.append((ns[0] if ns else pf) + "%")
+        if req.query_params.get("graph"):
+            w.append("%s = any(graphs)")
+            a.append(req.query_params["graph"])
+        if req.query_params.get("rule"):
+            w.append("%s = any(rules)")
+            a.append(req.query_params["rule"])
+        if req.query_params.get("workspace"):
+            w.append("workspace = %s")
+            a.append(int(req.query_params["workspace"]))
+        if req.query_params.get("q"):
+            w.append("(title ilike %s or ('CS-' || id) ilike %s)")
+            a += ["%" + req.query_params["q"] + "%"] * 2
+        return " and ".join(w), a
+
+    async def cs_list(req, p):
+        w, a = cs_filters(req, p)
+        page = max(1, int(req.query_params.get("page", "1")))
+        size = min(100, int(req.query_params.get("size", "25")))
+        order = "created asc, id asc" if req.query_params.get("age", "oldest") == "oldest" and req.query_params.get("state") in ("needs_me", "proposed", "approved", "failing", "open") else "id desc"
+        total = (await app.store.q1(f"select count(*) as n from cs where {w}", a))["n"]
+        rows = await app.store.q(f"select id from cs where {w} order by {order} limit %s offset %s", a + [size, (page - 1) * size])
+        items = [await app.changes.view(r["id"], p, full=False) for r in rows]
+        return j({"total": total, "page": page, "size": size, "items": items})
+
+    async def cs_counts(req, p):
+        out = {}
+        for st in ("needs_me", "proposed", "failing", "approved", "applied", "auto", "rejected", "withdrawn"):
+            w, a = cs_filters(type("R", (), {"query_params": _QP({**dict(req.query_params), "state": st})})(), p)
+            out[st] = (await app.store.q1(f"select count(*) as n from cs where {w}", a))["n"]
+        authors = await app.store.q("select author, count(*) as n from cs group by author order by n desc")
+        actions = await app.store.q("select action, count(*) as n from cs group by action order by n desc")
+        origins = await app.store.q("select origin->>'app' as o, count(*) as n from cs where origin is not null group by 1 order by n desc")
+        used = await app.store.q("select r, count(*) as n from cs, unnest(rules) r group by r order by r")
+        names = {rules_mod.rref(x["id"]): x["name"] for x in await app.store.q("select id, name from approval_rule")}
+        return j({"states": out, "authors": [{"id": r["author"], "name": (cfg.people.get(r["author"]) or {}).get("name", r["author"]), "n": r["n"]} for r in authors],
+                  "actions": [{"action": r["action"], "label": storemod.action_label(r["action"], cfg.actions), "n": r["n"]} for r in actions],
+                  "origins": [{"app": r["o"], "n": r["n"]} for r in origins],
+                  "rules": [{"ref": r["r"], "name": names.get(r["r"], r["r"]), "n": r["n"]} for r in used]})
+
+    def cid(req):
+        return int(str(req.path_params["id"]).replace("CS-", ""))
+
+    async def cs_get(req, p):
+        v = await app.changes.view(cid(req), p)
+        if not v:
+            return err("not found", 404)
+        v["watching"] = bool(await app.store.q1("select 1 as x from watch where target = %s and person = %s", (f"cs:{v['id']}", p["id"])))
+        return j(v)
+
+    async def cs_propose(req, p):
+        b = await body(req)
+        meta = {"model": p.get("_model") or b.get("model"), "prompt_hash": p.get("_prompt_hash") or b.get("prompt_hash")}
+        action = b.get("action")
+        params = b.get("params") or {}
+        if action == "edits" or b.get("edits"):
+            action = b.get("domain_action") and "edits" or "edits"
+            params = {"edits": b.get("edits") or params.get("edits"), "title": b.get("title")}
+        return j(await app.changes.propose(action, params, p, b.get("title"), b.get("note", ""), b.get("origin"), b.get("workspace"), meta), 201)
+
+    async def cs_validate(req, p):
+        b = await body(req)
+        text, title, cls0 = await app.changes.build(b.get("action"), b.get("params") or {}, p)
+        res, graphs, subjects, cls, checks = await app.changes.evaluate(text, p, cls0)
+        req_, auto, ext, gating, used = await app.changes.requirements(graphs, cls, p, res["edits"], b.get("origin"))
+        P = cfg.prefixes
+        return j({"title": title, "class": cls, "graphs": graphs, "adds": res["adds"], "retires": res["retires"], "checks": checks, "required": req_, "auto_rule": auto, "external_checks": ext,
+                  "edits": [{"op": e[0], "s": P.short(e[2]), "p": P.short(e[3]), "o": P.short(e[4])} for e in res["edits"][:500]]})
+
+    async def cs_action(req, p):
+        i = cid(req)
+        b = await body(req)
+        act = req.path_params["act"]
+        ch = app.changes
+        if act in ("approve", "reject"):
+            v = await ch.decide(i, p, act, b.get("note", ""))
+            req.state.audit_rule = v.pop("decided_via", None)
+            return j(v)
+        if act == "amend":
+            return j(await ch.amend(i, p, b.get("params"), b.get("title"), b.get("note")))
+        if act == "withdraw":
+            return j(await ch.withdraw(i, p))
+        if act == "return":
+            return j(await ch.return_to_review(i, p, b.get("note", "")))
+        if act == "comment":
+            await ch.comment(f"cs:{i}", p, b["body"])
+            return j(await ch.view(i, p))
+        if act == "checks":
+            return j(await ch.post_check(i, p, b["name"], b["state"], b.get("summary", ""), b.get("details_url", "")))
+        if act == "derived":
+            return j(await ch.attach(i, p, b.get("action"), b.get("params") or {}, b.get("title"), b.get("note", "")), 201)
+        if act == "revert":
+            return j(await ch.propose("revert", {"changeset": i}, p), 201)
+        return err("unknown action", 404)
+
+    async def upload(req, p):
+        data = await req.body()
+        if not data:
+            return err("empty body")
+        h = app.changes.put_artifact(data)
+        return j({"artifact": h, "bytes": len(data)}, 201)
+
+    async def artifact_get(req, p):
+        path = app.changes.artifact_path(req.path_params["sha"])
+        name = os.path.basename(req.query_params.get("name", "")).replace('"', "")
+        if name:
+            mt = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            return FileResponse(path, media_type=mt, filename=name, content_disposition_type="attachment",
+                                headers={"X-Content-Type-Options": "nosniff"})
+        with open(path, "rb") as f:
+            head = f.read(65536)
+        if head.startswith(b"%PDF-"):
+            mt = "application/pdf"
+        else:
+            try:
+                head.decode("utf-8")
+                text = b"\0" not in head
+            except UnicodeDecodeError as e:
+                text = e.start > len(head) - 4 and b"\0" not in head
+            mt = "text/plain; charset=utf-8" if text else "application/octet-stream"
+        return FileResponse(path, media_type=mt, headers={"X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})
+
+    async def versions(req, p):
+        return j(await app.store.versions(max(1, int(req.query_params.get("page", "1"))), min(200, int(req.query_params.get("size", "50"))),
+                                          req.query_params.get("releases") == "1", req.query_params.get("prefix"), req.query_params.get("breaking") == "1"))
+
+    async def head(req, p):
+        after = req.query_params.get("wait_after")
+        timeout = min(30.0, float(req.query_params.get("timeout", "10")))
+        h = await app.store.head()
+        if after is not None and h <= int(after):
+            end = time.monotonic() + timeout
+            while h <= int(after) and time.monotonic() < end:
+                async with app.head_cond:
+                    try:
+                        await asyncio.wait_for(app.head_cond.wait(), timeout=max(0.01, end - time.monotonic()))
+                    except asyncio.TimeoutError:
+                        pass
+                h = await app.store.head()
+        rels = await app.store.q("select name from release where version = %s", (h,))
+        return j({"version": h, "releases": [r["name"] for r in rels], "ready": after is None or h > int(after)})
+
+    async def qint(req, name, default=None, lo=0, hi=None):
+        v = req.query_params.get(name)
+        if v is None or v == "":
+            if default is None:
+                raise Rejected(f"{name} is required", 400, {"param": name})
+            return default
+        try:
+            n = int(v)
+        except ValueError:
+            raise Rejected(f"{name} must be an integer", 400, {"param": name})
+        if n < lo or (hi is not None and n > hi):
+            raise Rejected(f"{name} must be between {lo} and {hi}" if hi is not None else f"{name} must be at least {lo}", 400, {"param": name})
+        return n
+
+    async def diff_versions(req):
+        h = await app.store.head()
+        return await qint(req, "from", hi=h), await qint(req, "to", hi=h)
+
+    async def diff(req, p):
+        a, b = await diff_versions(req)
+        size = await qint(req, "size", 200, 1, 1000)
+        after = req.query_params.get("after") or None
+        if after and (len(after.split(".")) != 4 or not all(x.isdigit() for x in after.split("."))):
+            raise Rejected("after must be a next key from a previous page", 400, {"param": "after"})
+        return j(await app.store.diff(a, b, p, after, size))
+
+    async def diff_count(req, p):
+        a, b = await diff_versions(req)
+        return j(await app.store.diff_count(a, b, p))
+
+    async def release(req, p):
+        if not cfg.can(p, "release"):
+            raise Rejected("this role cannot name releases", 403)
+        b = await body(req)
+        v = int(b.get("version") or await app.store.head())
+        await app.store.x("insert into release (name, version, by, at) values (%s, %s, %s, %s)", (b["name"], v, p["id"], app.clock.now()))
+        await app.changes.event("release", None, {"name": b["name"], "version": v})
+        return j({"name": b["name"], "version": v}, 201)
+
+    async def deprecations(req, p):
+        page = max(1, int(req.query_params.get("page", "1")))
+        ms = list(cfg.readable_markings(p))
+        total, tcap = await app.store.count_cap("select 1 from ix where status = 'deprecated' and marking = any(%s)", (ms,))
+        rows = await app.store.q(f"""select i.*, (select count(*) from (select 1 from quad_head q where q.o = i.term limit {app.store.cap + 1}) z) as uses
+                                    from ix i where status = 'deprecated' and marking = any(%s) order by label limit 50 offset %s""", (ms, (page - 1) * 50))
+        lab = await app.store.labels([r["replaced_by"] for r in rows])
+        return j({"total": total, "total_capped": tcap, "page": page, "items": [dict(app.store.item(r), uses=min(r["uses"], app.store.cap), uses_capped=r["uses"] > app.store.cap, replaced_by_label=lab.get(r["replaced_by"])) for r in rows]})
+
+    async def audit_list(req, p):
+        page = max(1, int(req.query_params.get("page", "1")))
+        w, a = ["true"], []
+        for k in ("person", "result", "kind", "action", "rule"):
+            if req.query_params.get(k):
+                w.append(f"{k} = %s")
+                a.append(req.query_params[k])
+        wh = " and ".join(w)
+        total = (await app.store.q1(f"select count(*) as n from audit where {wh}", a))["n"]
+        rows = await app.store.q(f"select * from audit where {wh} order by id desc limit 50 offset %s", a + [(page - 1) * 50])
+        return j({"total": total, "page": page, "items": rows})
+
+    async def workspaces(req, p):
+        if req.method == "POST":
+            b = await body(req)
+            return j({"id": await app.changes.workspace_new(b.get("name", "Workspace"), p)}, 201)
+        page = max(1, int(req.query_params.get("page", "1")))
+        total = (await app.store.q1("select count(*) as n from workspace"))["n"]
+        rows = await app.store.q("""select w.*, (select count(*) from cs where cs.workspace = w.id) as members,
+                                    (select count(*) from cs where cs.workspace = w.id and status = 'approved') as approved
+                                    from workspace w order by id desc limit 50 offset %s""", ((page - 1) * 50,))
+        return j({"total": total, "page": page, "items": rows})
+
+    async def rules_list(req, p):
+        rows = await app.store.q("select * from approval_rule where active order by id")
+        pend = await app.store.q("select id, params from cs where action = 'setRule' and status in ('proposed', 'approved')")
+        pending = {}
+        new_pending = []
+        for c in pend:
+            if c["params"].get("id"):
+                pending[c["params"]["id"]] = ref(c["id"])
+            else:
+                new_pending.append(ref(c["id"]))
+        applied = {r["rule"]: r["n"] for r in await app.store.q(
+            "select standing_rule as rule, count(*) as n from cs where standing_rule like 'R-%%' and status = 'applied' group by 1")}
+        items = [rules_mod.view(cfg, r, applied=applied.get(rules_mod.rref(r["id"]), 0), pending=pending.get(r["id"])) for r in rows]
+        counts = {"all": len(items), "review": sum(1 for i in items if i["review_required"]), "no_review": sum(1 for i in items if not i["review_required"]),
+                  "pending": sum(1 for i in items if i["pending"]) + len(new_pending)}
+        q = (req.query_params.get("q") or "").lower()
+        st = req.query_params.get("state", "all")
+        ns = req.query_params.get("namespace")
+        wr = req.query_params.get("writer")
+        ap = req.query_params.get("approver")
+        cl = req.query_params.get("class")
+
+        def keep(i):
+            if q and q not in (i["name"] + " " + i["pattern"] + " " + (i["approver_label"] or "") + " " + " ".join(i["graphs"])).lower():
+                return False
+            if st == "review" and not i["review_required"]:
+                return False
+            if st == "no_review" and i["review_required"]:
+                return False
+            if st == "pending" and not i["pending"]:
+                return False
+            if ns and not any(g == ns or g.startswith(ns + "/") for g in i["graphs"]):
+                return False
+            if wr and wr not in (i["writer_kinds"] or ["human", "agent", "service"]) and wr not in i["writers"]:
+                return False
+            if ap and i["approver_group"] != ap:
+                return False
+            if cl and i["change_class"] != cl:
+                return False
+            return True
+
+        items = [i for i in items if keep(i)]
+        sort = req.query_params.get("sort", "graph")
+        items.sort(key=lambda i: (i["pattern"] if sort == "graph" else i["name"].lower() if sort == "name" else -len(i["graphs"])))
+        page = max(1, int(req.query_params.get("page", "1")))
+        size = min(100, int(req.query_params.get("size", "25")))
+        graphs = [{"key": k, "iri": g["iri"], "steward": g["steward"], "steward_label": cfg.group_label(g["steward"] or ""), "marking": g["marking"],
+                   "read_only": g["read_only"], "derived": bool(g.get("derived")),
+                   "rules": [rules_mod.rref(r["id"]) for r in rows if rules_mod.pattern_match(r["pattern"], k)]} for k, g in sorted(cfg.graphs.items())]
+        return j({"counts": counts, "total": len(items), "page": page, "size": size, "items": items[(page - 1) * size: page * size],
+                  "graphs": graphs, "pending_new": new_pending, "groups": [{"id": k, "label": cfg.group_label(k)} for k in cfg.groups],
+                  "agents": [{"id": k, "label": f"{k} (role)"} for k, rc in cfg.roles.items() if rc.get("kind") == "agent"]
+                            + [{"id": k, "label": pp.get("name", k)} for k, pp in cfg.people.items() if cfg.kind_of(pp) == "agent"],
+                  "rule_approver": {"group": cfg.board, "label": cfg.group_label(cfg.board)}})
+
+    async def rule_get(req, p):
+        rid = int(str(req.path_params["id"]).replace("R-", ""))
+        r = await app.store.q1("select * from approval_rule where id = %s", (rid,))
+        if not r:
+            return err("not found", 404)
+        rr = rules_mod.rref(rid)
+        applied = await app.store.q("""select id, title, adds, retires, applied_version, updated from cs where standing_rule = %s and status = 'applied'
+                                       order by id desc limit 20""", (rr,))
+        n = (await app.store.q1("select count(*) as n from cs where standing_rule = %s and status = 'applied'", (rr,)))["n"]
+        pend = await app.store.q1("select id from cs where action = 'setRule' and status in ('proposed', 'approved') and (params->>'id')::int = %s", (rid,))
+        v = rules_mod.view(cfg, r, applied=n, pending=ref(pend["id"]) if pend else None)
+        v["applied_items"] = [{"ref": ref(a["id"]), "id": a["id"], "title": a["title"], "facts": a["adds"] + a["retires"], "version": a["applied_version"],
+                               "at": a["updated"].isoformat()} for a in applied]
+        v["last_change"] = ref(r["cs"]) if r["cs"] else None
+        return j(v)
+
+    async def ontology_ep(req, p):
+        return j(await app.ontologies.view())
+
+    async def ontology_check(req, p):
+        if not cfg.can(p, "release"):
+            raise Rejected("this role cannot recheck the ontology pin", 403)
+        if not app.ontologies.on:
+            raise Rejected("the config pins no ontology", 404)
+        b = await body(req)
+        try:
+            cand = app.ontologies.resolve(b.get("tag"))
+        except OntologyError as e:
+            raise Rejected(str(e))
+        r = await app.ontologies.recheck(cand)
+        r["pins"] = [{k: x[k] for k in ("name", "ref", "commit", "upper")} for x in cand.view()]
+        return j(r)
+
+    async def graphs_ep(req, p):
+        ms = cfg.readable_markings(p)
+        gs = [g for g in cfg.graphs.values() if g["marking"] in ms]
+        ids = {}
+        for g in gs:
+            t = await app.store.tid(g["iri"])
+            if t is not None:
+                ids[t] = g["key"]
+        n = {}
+        if ids:
+            for r in await app.store.q("select g, count(*) as n from quad_head where g = any(%s) group by g", (list(ids),)):
+                n[ids[r["g"]]] = r["n"]
+        kind = req.query_params.get("kind")
+        out = []
+        for g in sorted(gs, key=lambda g: g["key"]):
+            k = "ontology" if g.get("ontology") else (g.get("module") or g["key"])
+            if kind and k != kind:
+                continue
+            out.append({"key": g["key"], "iri": g["iri"], "kind": k, "kind_label": "Ontology" if g.get("ontology") else cfg.kind_label(k),
+                        "label": g.get("label") or (cfg.kind_label(k) + (" " + g["key"].split("/", 1)[1] if "/" in g["key"] and k != g["key"] else "")),
+                        "read_only": bool(g.get("read_only") or g.get("ontology")), "triples": n.get(g["key"], 0)})
+        return j({"items": out, "kinds": [{"kind": k, "label": cfg.kind_label(k), "multiple": cfg.is_multi(k)} for k in cfg.kinds]})
+
+    async def catalog_ep(req, p):
+        c = app.catalog
+        if not c.on:
+            return j({"enabled": False})
+        try:
+            servers = await c.entries(fresh=True)
+            e = None
+        except Exception as ex:
+            servers, e = [], f"{type(ex).__name__}: {ex}"
+        return j({"enabled": True, "url": c.url, "server": cfg.server_id, "registered": bool(c.registered), "register_error": c.last_error,
+                  "error": e, "servers": servers})
+
+    async def config_ep(req, p):
+        if cfg.board not in p.get("groups", []):
+            raise Rejected("board only", 403)
+        rows = await app.store.q("select id, hash, by, at, yaml from app_config order by id desc limit 20")
+        return j({"versions": rows})
+
+    async def comments(req, p):
+        if req.method == "POST":
+            b = await body(req)
+            await app.changes.comment(b["target"], p, b["body"])
+        t = req.query_params.get("target") or (await body(req)).get("target")
+        lim = min(200, int(req.query_params.get("limit", "100")))
+        bf = req.query_params.get("before")
+        rows = (await app.store.q("select * from comment where target = %s and id < %s order by id desc limit %s",
+                                  (t, int(bf) if bf else storemod.VMAX, lim)))[::-1]
+        return j([{"id": r["id"], "person": r["person"], "name": (cfg.people.get(r["person"]) or {}).get("name", r["person"]),
+                   "kind": cfg.kind_of(cfg.people.get(r["person"]) or {}), "body": r["body"], "at": r["at"].isoformat()} for r in rows])
+
+    async def watch(req, p):
+        b = await body(req)
+        t = b["target"]
+        if b.get("on", True):
+            await app.store.x("insert into watch values (%s, %s) on conflict do nothing", (p["id"], t))
+        else:
+            await app.store.x("delete from watch where person = %s and target = %s", (p["id"], t))
+        return j({"target": t, "watching": bool(b.get("on", True))})
+
+    async def queries(req, p):
+        if req.method == "POST":
+            b = await body(req)
+            r = await app.store.q1("insert into saved_query (name, body, owner, owner_kind, scope, created) values (%s, %s, %s, %s, %s, %s) returning id",
+                                   (b["name"], b["body"], p["id"], cfg.kind_of(p), b.get("scope", ""), app.clock.now()))
+            return j({"id": r["id"]}, 201)
+        sc = req.query_params.get("scope", "mine")
+        w, a = ["true"], []
+        if sc == "mine":
+            w.append("owner = %s")
+            a.append(p["id"])
+        elif sc == "team":
+            w.append("owner <> %s and owner_kind = 'human'")
+            a.append(p["id"])
+        elif sc == "agents":
+            w.append("owner_kind = 'agent'")
+        elif sc == "all":
+            pass
+        if req.query_params.get("q"):
+            w.append("name ilike %s")
+            a.append("%" + req.query_params["q"] + "%")
+        wh = " and ".join(w)
+        cnt = await app.store.q1("""select count(*) filter (where owner = %s) as mine, count(*) filter (where owner <> %s and owner_kind = 'human') as team,
+                                    count(*) filter (where owner_kind = 'agent') as agents, count(*) as total from saved_query""", (p["id"], p["id"]))
+        rows = await app.store.q(f"select * from saved_query where {wh} order by name limit 200", a)
+        return j({"counts": cnt, "items": [dict(r, form=query_form(r["body"])) for r in rows]})
+
+    async def events(req: Request):
+        p = who(req)
+        if not p:
+            return err("sign in required", 401)
+        since = int(req.query_params.get("since", req.headers.get("last-event-id", "0")) or 0)
+        origin = req.query_params.get("origin")
+        csf = req.query_params.get("cs")
+
+        async def fetch(after):
+            w, a = ["id > %s"], [after]
+            if csf:
+                w.append("cs = %s")
+                a.append(int(csf.replace("CS-", "")))
+            if origin:
+                w.append("(origin_app = %s or kind = 'head.moved')")
+                a.append(origin)
+            rows = await app.store.q(f"select * from event where {' and '.join(w)} order by id limit 500", a)
+            out = []
+            for r in rows:
+                e = {"id": r["id"], "at": r["at"].isoformat(), "kind": r["kind"], "version": r["version"], "data": r["data"]}
+                if r["cs"]:
+                    c = await app.store.q1("select status, origin from cs where id = %s", (r["cs"],))
+                    e.update({"changeset": ref(r["cs"]), "status": c["status"] if c else None, "origin": (c or {}).get("origin")})
+                out.append(e)
+            return out
+
+        if "text/event-stream" not in req.headers.get("accept", ""):
+            wait = min(30.0, float(req.query_params.get("wait", "0")))
+            evs = await fetch(since)
+            end = time.monotonic() + wait
+            while not evs and time.monotonic() < end:
+                async with app.cond:
+                    try:
+                        await asyncio.wait_for(app.cond.wait(), timeout=end - time.monotonic())
+                    except asyncio.TimeoutError:
+                        pass
+                evs = await fetch(since)
+            return j({"events": evs, "cursor": evs[-1]["id"] if evs else since})
+
+        async def gen():
+            cur = since
+            while True:
+                evs = await fetch(cur)
+                for e in evs:
+                    cur = e["id"]
+                    yield f"id: {e['id']}\nevent: {e['kind']}\ndata: {json.dumps(e, default=str)}\n\n"
+                if await req.is_disconnected():
+                    break
+                async with app.cond:
+                    try:
+                        await asyncio.wait_for(app.cond.wait(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    async def admin_clock(req, p):
+        if not cfg.dev.get("clock"):
+            return err("not found", 404)
+        b = await body(req)
+        if "set" in b:
+            app.clock.set(b["set"])
+        if b.get("advance_ms"):
+            app.clock.advance(int(b["advance_ms"]))
+        if b.get("settle"):
+            async with app.changes.lock:
+                pass
+            await asyncio.sleep(0)
+        return j({"now": app.clock.now().isoformat(), "fixed": app.clock.fixed is not None})
+
+    SNAP = App.SNAP
+
+    async def embeddings(req, p):
+        return j(dict(app.vectors.state, on=app.vectors.on, function=vectors_fn))
+
+    async def admin_embed(req, p):
+        if not app.vectors.on:
+            return err("embeddings are off in the config", 404)
+        if cfg.board not in p.get("groups", []):
+            raise Rejected("board only", 403)
+        return j(dict(await app.vectors.sync(), on=True, function=vectors_fn))
+
+    async def admin_mark(req, p):
+        if not cfg.dev.get("reset"):
+            return err("not found", 404)
+        if cfg.board not in p.get("groups", []):
+            raise Rejected("board only", 403)
+        b = await body(req)
+        v = await app.mark(b.get("name", "default"))
+        return j({"name": b.get("name", "default"), "version": v})
+
+    async def admin_reset(req, p):
+        if not cfg.dev.get("reset"):
+            return err("not found", 404)
+        if cfg.board not in p.get("groups", []):
+            raise Rejected("board only", 403)
+        b = await body(req)
+        mark = None
+        if b.get("mark"):
+            mark = await app.store.q1("select * from admin_mark where name = %s", (b["mark"],))
+            if not mark:
+                raise Rejected("unknown mark", 404)
+        to = int(mark["version"] if mark and b.get("to_version") is None else b.get("to_version", 0))
+        async with app.changes.lock:
+            async with app.pool.connection() as c:
+                async with c.transaction():
+                    M = storemod.VMAX
+                    ixa = await app.store.reset_begin(c, to)
+                    await c.execute("delete from quad_head where added_in > %s", (to,))
+                    await c.execute("""insert into quad_head (id, g, s, p, o, added_in) select id, g, s, p, o, added_in from quad_hist
+                                       where added_in <= %s and retired_in > %s on conflict do nothing""", (to, to))
+                    await c.execute("delete from quad_hist where added_in > %s or retired_in > %s", (to, to))
+                    await c.execute("delete from closure where added_in > %s", (to,))
+                    await c.execute("update closure set retired_in = %s where retired_in > %s", (M, to))
+                    await c.execute("delete from graph where added_in > %s", (to,))
+                    await c.execute("update graph set retired_in = %s where retired_in > %s", (M, to))
+                    await c.execute("delete from edit where version > %s", (to,))
+                    await c.execute("delete from feed where version > %s", (to,))
+                    await c.execute("delete from version where id > %s", (to,))
+                    await c.execute("delete from changeset where id > %s", (to,))
+                    await c.execute("delete from vmeta where version > %s", (to,))
+                    await c.execute("delete from alias where since_version > %s", (to,))
+                    await c.execute("truncate pred_stats")
+                    await c.execute("insert into pred_stats (p, part_group, n, ns, no) select p, 0, count(*), count(distinct s), count(distinct o) from quad_head group by p")
+                    await c.execute("truncate approval_rule restart identity")
+                    await app.store.reset_end(c, to, ixa)
+                    if mark:
+                        d = mark["data"]
+                        for t in SNAP:
+                            if t not in d:
+                                continue
+                            if t in ("event", "audit"):
+                                await c.execute(f"delete from {t} where id > %s", (d[t],))
+                                continue
+                            await c.execute(f"delete from {t}")
+                            rows = d[t]
+                            if rows:
+                                cols = list(rows[0].keys())
+                                await c.execute(f"insert into {t} ({', '.join(cols)}) select {', '.join(cols)} from jsonb_populate_recordset(null::{t}, %s)",
+                                                (json.dumps(rows, default=str),))
+                        for t, col in (("cs", "id"), ("cs_approval", "id"), ("comment", "id"), ("workspace", "id"), ("saved_query", "id")):
+                            await c.execute(f"select setval(pg_get_serial_sequence('{t}', '{col}'), greatest(1, coalesce((select max({col}) from {t}), 0) + 1), false)")
+                    else:
+                        keep = await (await c.execute("select coalesce(max(cs), 0) as m from vmeta")).fetchone()
+                        await c.execute("delete from release where version > %s", (to,))
+                        await c.execute("delete from cs_approval where cs > %s", (keep["m"],))
+                        await c.execute("delete from cs_check where cs > %s", (keep["m"],))
+                        await c.execute("delete from comment where target like 'cs:%%' and substr(target, 4)::bigint > %s", (keep["m"],))
+                        await c.execute("delete from cs where id > %s", (keep["m"],))
+                        await c.execute("delete from workspace where id > coalesce((select max(workspace) from cs), 0)")
+        await app.seed_rules()
+        for c in await app.store.q("select * from cs where action = 'setRule' and status = 'applied' order by id"):
+            c = dict(c)
+            c["params"] = dict(c["params"])
+            if not c["params"].get("previous"):
+                c["params"]["id"] = None
+            await app.changes.apply_rule(c)
+        keep = {r["key"] for r in await app.store.q("select key from data_graph")}
+        for k in [k for k in cfg.graphs if cfg.dynamic_key(k) and k not in keep]:
+            cfg.graph_by_iri.pop(cfg.graphs.pop(k)["iri"], None)
+        app.store._ids.clear()
+        app.head_changed()
+        app.publish()
+        await app.changes.event("head.moved", None, {"version": to, "reset": True})
+        return j({"version": await app.store.head()})
+
+    async def admin_migrate(req, p):
+        b = await body(req)
+        return j(await app.changes.migrate(b.get("items", []), p))
+
+    async def api_missing(req):
+        for r in routes[:-4]:
+            if r.matches(req.scope)[0] == Match.PARTIAL:
+                return err("method not allowed", 405, path=req.url.path, method=req.method)
+        return err("not found", 404, path=req.url.path)
+
+    async def index(req):
+        return FileResponse(os.path.join(WEB, "index.html"), headers={"Cache-Control": "no-cache"})
+
+    A = authed
+    ANY = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+    routes = [
+        Route("/api/session", A(session)),
+        Route("/api/login/fixtures", fixtures),
+        Route("/api/login", login, methods=["POST"]),
+        Route("/api/logout", logout, methods=["POST"]),
+        Route("/api/search", A(search)),
+        Route("/api/similar", A(similar)),
+        Route("/api/terms", A(term)),
+        Route("/api/terms/facts", A(facts)),
+        Route("/api/terms/history", A(history)),
+        Route("/api/terms/preview", A(term_preview)),
+        Route("/api/terms/changesets", A(term_changesets)),
+        Route("/api/terms/consumers", A(term_consumers)),
+        Route("/api/terms/count", A(term_count)),
+        Route("/api/resolve", A(resolve)),
+        Route("/api/impact", A(impact)),
+        Route("/api/schema", A(schema_ep)),
+        Route("/sparql", sparql_ep, methods=["GET", "POST"]),
+        Route("/api/query", A(ui_query, "sparql"), methods=["POST"]),
+        Route("/api/query/cancel", A(ui_query_cancel, "sparql"), methods=["POST"]),
+        Route("/api/typed-query", A(typed_query, "query"), methods=["POST"]),
+        Route("/api/changesets", A(cs_list)),
+        Route("/api/changesets", A(cs_propose, "propose"), methods=["POST"]),
+        Route("/api/changesets/counts", A(cs_counts)),
+        Route("/api/validate", A(cs_validate, "validate"), methods=["POST"]),
+        Route("/api/changesets/{id}", A(cs_get)),
+        Route("/api/changesets/{id}/{act}", A(cs_action, "changeset"), methods=["POST"]),
+        Route("/api/artifacts", A(upload, "artifact"), methods=["POST"]),
+        Route("/api/artifacts/{sha}", A(artifact_get)),
+        Route("/api/versions", A(versions)),
+        Route("/api/versions/head", A(head)),
+        Route("/api/diff", A(diff)),
+        Route("/api/diff/count", A(diff_count)),
+        Route("/api/releases", A(release, "release"), methods=["POST"]),
+        Route("/api/deprecations", A(deprecations)),
+        Route("/api/audit", A(audit_list)),
+        Route("/api/workspaces", A(workspaces), methods=["GET", "POST"]),
+        Route("/api/rules", A(rules_list)),
+        Route("/api/rules/{id}", A(rule_get)),
+        Route("/api/config", A(config_ep)),
+        Route("/api/ontology", A(ontology_ep)),
+        Route("/api/ontology/check", A(ontology_check, "ontology.check"), methods=["POST"]),
+        Route("/api/graphs", A(graphs_ep)),
+        Route("/api/catalog", A(catalog_ep)),
+        Route("/api/comments", A(comments), methods=["GET", "POST"]),
+        Route("/api/watch", A(watch), methods=["POST"]),
+        Route("/api/queries", A(queries), methods=["GET", "POST"]),
+        Route("/api/events", events),
+        Route("/api/embeddings", A(embeddings)),
+        Route("/api/admin/embed", A(admin_embed, "embed"), methods=["POST"]),
+        Route("/api/admin/clock", A(admin_clock), methods=["POST"]),
+        Route("/api/admin/reset", A(admin_reset, "reset"), methods=["POST"]),
+        Route("/api/admin/mark", A(admin_mark), methods=["POST"]),
+        Route("/api/admin/migrate", A(admin_migrate, "migrate"), methods=["POST"]),
+        Mount("/web", StaticFiles(directory=WEB)),
+        Route("/api/{path:path}", api_missing, methods=ANY),
+        Route("/sparql/{path:path}", api_missing, methods=ANY),
+        Route("/", index),
+        Route("/{path:path}", index),
+    ]
+
+    async def lifespan(_):
+        await app.start()
+        yield
+        await app.stop()
+
+    s = Starlette(routes=routes, lifespan=lifespan)
+    s.add_middleware(GZipMiddleware, minimum_size=2000)
+
+    inner = s
+
+    async def asgi(scope, receive, send):
+        if scope["type"] != "http":
+            return await inner(scope, receive, send)
+
+        async def snd(msg):
+            if msg["type"] == "http.response.start":
+                msg = dict(msg)
+                msg["headers"] = list(msg.get("headers", [])) + [(b"x-onto-now", app.clock.now().isoformat().encode())]
+            await send(msg)
+        return await inner(scope, receive, snd)
+    return asgi
+
+
+class _QP(dict):
+    def getlist(self, k):
+        v = self.get(k)
+        return [v] if v else []
+
+
+def query_form(text):
+    import re
+    t = re.sub(r"#[^\n]*", "", text)
+    t = re.sub(r"(?is)^\s*((PREFIX|BASE)\s+[^\n]*\n?)*", "", t).strip().upper()
+    for f in ("SELECT", "CONSTRUCT", "ASK", "DESCRIBE", "INSERT", "DELETE"):
+        if t.startswith(f):
+            return f
+    return "SELECT"
+
+
+async def git_grep(root, globs, needles, limit=50, timeout=5):
+    args = ["git", "-C", root, "grep", "-l", "-F", "-I"]
+    for n in needles:
+        if n:
+            args += ["-e", n]
+    args += ["--"] + list(globs)
+    try:
+        pr = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return []
+    hits = []
+    try:
+        async with asyncio.timeout(timeout):
+            while len(hits) < limit:
+                line = await pr.stdout.readline()
+                if not line:
+                    break
+                hits.append(line.decode(errors="replace").rstrip("\n"))
+    except TimeoutError:
+        pass
+    if pr.returncode is None:
+        pr.kill()
+    await pr.wait()
+    return hits

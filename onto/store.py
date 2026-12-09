@@ -1,0 +1,639 @@
+import hashlib
+import json
+import re
+
+from . import terms
+
+VMAX = 9223372036854775807
+
+IX_BUILD_SQL = """
+insert into ix (term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search)
+select t.id, t.lex, pf.qn, x.label, x.def, x.types, coalesce(ns.prefix, ''), coalesce(ns.gkey, ''),
+  case when x.dep then 'deprecated' else coalesce(x.status, ns.status, 'draft') end,
+  coalesce(ns.owner, ''), coalesce(ns.marking, ''), x.rby, x.since,
+  setweight(to_tsvector('simple', x.label || ' ' || regexp_replace(x.label, '[_./:-]', ' ', 'g')), 'A')
+  || setweight(to_tsvector('simple', coalesce(pf.qn, '') || ' ' || regexp_replace(t.lex, '[_./:#-]', ' ', 'g')), 'B')
+  || setweight(to_tsvector('simple', x.def), 'C')
+from ix_todo d
+join term t on t.id = d.term and t.kind = 1
+left join lateral (select * from ix_ns n where starts_with(t.lex, n.base) order by length(n.base) desc limit 1) ns on true
+left join lateral (select n.name || ':' || substr(t.lex, length(n.base) + 1) as qn from ix_pfx n
+                   where starts_with(t.lex, n.base) and length(t.lex) > length(n.base)
+                     and substr(t.lex, length(n.base) + 1) ~ '^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$' and right(t.lex, 1) <> '.'
+                   order by length(n.base) desc limit 1) pf on true
+cross join lateral (select
+  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%(lp)s)
+                   order by array_position(%(lp)s, q.p), o.lang <> 'en', o.lex limit 1), ''),
+           substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label,
+  coalesce((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = any(%(dp)s)
+            order by array_position(%(dp)s, q.p), o.lex limit 1), '') as def,
+  array(select z.lex from (select distinct o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %(ty)s) z
+        order by z.lex like 'http://www.w3.org/%%', z.lex) as types,
+  nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %(st)s limit 1), '') as status,
+  exists (select 1 from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %(de)s and o.lex = 'true') as dep,
+  (select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = %(rb)s limit 1) as rby,
+  (select min(added_in) from quad_head q where q.s = t.id) as since) x
+where exists (select 1 from quad_head q where q.s = t.id)
+"""
+
+
+
+def qsrc(v):
+    if v is None:
+        return "(select id, g, s, p, o, added_in from quad_head)"
+    v = int(v)
+    return (f"(select id, g, s, p, o, added_in from quad_head where added_in <= {v} union all "
+            f"select id, g, s, p, o, added_in from quad_hist where added_in <= {v} and retired_in > {v})")
+
+
+class Store:
+    lateral_max = 64
+
+    def __init__(self, cfg, pool, schema):
+        self.cfg, self.pool, self.schema = cfg, pool, schema
+        self._ids = {}
+        self.cap = int((cfg.limits or {}).get("count_cap", 10000))
+
+    async def q(self, sql, args=None):
+        async with self.pool.connection() as c:
+            cur = await c.execute(sql, args)
+            return await cur.fetchall() if cur.description else []
+
+    async def q1(self, sql, args=None):
+        r = await self.q(sql, args)
+        return r[0] if r else None
+
+    async def x(self, sql, args=None):
+        async with self.pool.connection() as c:
+            await c.execute(sql, args)
+
+    async def head(self):
+        r = await self.q1("select coalesce(max(id), 0) as v from version")
+        return r["v"]
+
+    async def tid(self, iri):
+        if iri in self._ids:
+            return self._ids[iri]
+        r = await self.q1("select id from term where h = sp_hash(1, %s, '', '')", (iri,))
+        if r:
+            self._ids[iri] = r["id"]
+            return r["id"]
+        return None
+
+    async def tids(self, iris):
+        out = []
+        for i in iris:
+            t = await self.tid(i)
+            out.append(t if t is not None else -1)
+        return out
+
+    def readable_graphs(self, person):
+        ms = self.cfg.readable_markings(person)
+        return [g["iri"] for g in self.cfg.graphs.values() if g["marking"] in ms]
+
+    async def readable_gids(self, person):
+        ids = [0]
+        for i in self.readable_graphs(person):
+            t = await self.tid(i)
+            if t is not None:
+                ids.append(t)
+        return ids
+
+    def short(self, nt):
+        return self.cfg.prefixes.short(nt)
+
+    async def labels(self, iris):
+        iris = [i for i in set(iris) if i]
+        if not iris:
+            return {}
+        rows = await self.q("select iri, label from ix where iri = any(%s)", (iris,))
+        return {r["iri"]: r["label"] for r in rows}
+
+    def ix_rows(self):
+        ns = []
+        for n in self.cfg.namespaces:
+            gk = self.cfg.graph_key_for(n["iri"])
+            g = self.cfg.graph_info(gk) if gk else None
+            ns.append((n["iri"], n["prefix"], gk or "", (g or {}).get("steward") or "", (g or {}).get("marking") or "", self.cfg.default_status(g)))
+        pf = sorted({base: name for name, base in self.cfg.prefixes.pairs}.items())
+        return ns, [(b, n) for b, n in pf]
+
+    def ix_hash(self):
+        ns, pf = self.ix_rows()
+        return hashlib.sha256(json.dumps([ns, pf, self.cfg.label_preds, self.cfg.def_preds]).encode()).hexdigest()
+
+    async def _ix_args(self):
+        return {"lp": await self.tids(self.cfg.label_preds), "dp": await self.tids(self.cfg.def_preds),
+                "ty": await self.tid(terms.RDF_TYPE) or -1, "st": await self.tid(terms.STATUS) or -1,
+                "de": await self.tid(terms.DEPRECATED) or -1, "rb": await self.tid(terms.REPLACED_BY) or -1}
+
+    async def _todo(self, c, sql, args=None):
+        await c.execute("drop table if exists ix_todo")
+        await c.execute("create temp table ix_todo (term bigint primary key) on commit drop")
+        await c.execute("insert into ix_todo " + sql + " on conflict do nothing", args)
+
+    async def _reindex_todo(self, c, args):
+        await c.execute("delete from ix using ix_todo d where ix.term = d.term")
+        await c.execute(IX_BUILD_SQL, args)
+
+    async def _lock(self, c):
+        await c.execute("select pg_advisory_xact_lock(hashtext(current_schema() || ':ix'))")
+
+    async def _head(self, c):
+        return (await (await c.execute("select coalesce(max(id), 0) as v from version")).fetchone())["v"]
+
+    async def _rebuild(self, c, args):
+        head = await self._head(c)
+        ns, pf = self.ix_rows()
+        await c.execute("delete from ix_ns")
+        await c.execute("delete from ix_pfx")
+        async with c.cursor() as cur:
+            await cur.executemany("insert into ix_ns (base, prefix, gkey, owner, marking, status) values (%s, %s, %s, %s, %s, %s)", ns)
+            await cur.executemany("insert into ix_pfx (base, name) values (%s, %s)", pf)
+        await c.execute("truncate ix")
+        await self._todo(c, "select distinct s from quad_head")
+        await c.execute(IX_BUILD_SQL, args)
+        await c.execute("""insert into ix_state (id, version, config) values (1, %s, %s)
+                           on conflict (id) do update set version = excluded.version, config = excluded.config""", (head, self.ix_hash()))
+
+    async def catch_up(self, c):
+        await self._lock(c)
+        args = await self._ix_args()
+        st = await (await c.execute("select version, config from ix_state where id = 1")).fetchone()
+        if not st or st["config"] != self.ix_hash():
+            await self._rebuild(c, args)
+            return
+        head = await self._head(c)
+        if head <= st["version"]:
+            return
+        await self._todo(c, "select distinct s from edit where version > %s and version <= %s", (st["version"], head))
+        await self._reindex_todo(c, args)
+        await c.execute("update ix_state set version = %s where id = 1", (head,))
+
+    async def index(self):
+        async with self.pool.connection() as c:
+            async with c.transaction():
+                await self.catch_up(c)
+
+    async def rebuild(self):
+        async with self.pool.connection() as c:
+            async with c.transaction():
+                await self._lock(c)
+                await self._rebuild(c, await self._ix_args())
+
+    async def reset_begin(self, c, to):
+        await self.catch_up(c)
+        await self._todo(c, "select distinct s from edit where version > %s", (to,))
+        return await self._ix_args()
+
+    async def reset_end(self, c, to, args):
+        await self._reindex_todo(c, args)
+        await c.execute("update ix_state set version = %s where id = 1", (to,))
+
+    async def count_cap(self, sql, args, cap=None):
+        cap = cap or self.cap
+        r = await self.q1(f"select count(*) as n from ({sql} limit {cap + 1}) z", args)
+        return min(r["n"], cap), r["n"] > cap
+
+    def _filters(self, f, person, skip=None):
+        w, a = [], []
+        ms = list(self.cfg.readable_markings(person))
+        w.append("marking = any(%s)")
+        a.append(ms)
+        for dim, col in (("prefix", "prefix"), ("status", "status"), ("owner", "owner"), ("graph", "graph")):
+            vals = f.get(dim) or []
+            if vals and dim != skip:
+                w.append(f"{col} = any(%s)")
+                a.append(vals)
+        if f.get("type") and skip != "type":
+            w.append("types && %s")
+            a.append(f["type"])
+        q = (f.get("q") or "").strip()
+        if q:
+            w.append("(search @@ plainto_tsquery('simple', %s) or lower(label) like %s or lower(iri) like %s or lower(qname) like %s)")
+            like = "%" + q.lower().replace("%", "") + "%"
+            a += [q, like, like, like]
+        return " and ".join(w) or "true", a
+
+    async def _facet(self, dim, f, person, ms):
+        w, a = self._filters(f, person, skip=dim)
+        cap = self.cap
+        if dim == "type":
+            rows = await self.q(f"""with s as (select types from ix where {w} limit {cap + 1})
+                                    select k, count(*) as n, (select count(*) from s) > {cap} as capped
+                                    from s, unnest(s.types) k group by k order by n desc, k limit 200""", a)
+        else:
+            sql = f"""with s as (select {dim} as k from ix where {w} limit {cap + 1})
+                      select k, count(*) as n, (select count(*) from s) > {cap} as capped from s group by k order by n desc, k"""
+            rows = await self.q(sql, a)
+        return [(r["k"], r["n"], r["capped"]) for r in rows]
+
+    async def search(self, f, person, page=1, size=50, sort="relevance"):
+        w, a = self._filters(f, person)
+        ms = list(self.cfg.readable_markings(person))
+        q = (f.get("q") or "").strip()
+        cap = self.cap
+        page = max(1, min(page, max(1, cap // size)))
+        total, capped = await self.count_cap(f"select 1 from ix where {w}", a)
+        if sort == "relevance" and q:
+            rows = await self.q(f"""select ix.* from ix join (select term from ix where {w} and lower(label) = %s
+                                    union select term from (select term from ix where {w} limit {cap}) c) z using (term)
+                                  order by ts_rank(search, plainto_tsquery('simple', %s)) desc, (lower(label) = %s) desc,
+                                           similarity(lower(label), %s) desc, label limit %s offset %s""",
+                                a + [q.lower()] + a + [q, q.lower(), q.lower(), size, (page - 1) * size])
+        else:
+            order = "since desc nulls last, label" if sort == "recent" else "label"
+            rows = await self.q(f"select * from ix where {w} order by {order} limit %s offset %s", a + [size, (page - 1) * size])
+        facets = {d: await self._facet(d, f, person, ms) for d in ("prefix", "status", "owner", "type")}
+        tl = await self.labels([k for k, _, _ in facets["type"]])
+        types_all = set()
+        for r in rows:
+            types_all.update(r["types"])
+        tl.update(await self.labels(list(types_all)))
+        hi = await self.with_instances([r["term"] for r in rows], person)
+        lab = {"prefix": lambda k: k + ":" if k else "(none)", "type": lambda k: tl.get(k) or terms.local_name(k),
+               "status": self.cfg.status_label, "owner": self.cfg.group_label}
+        return {"total": total, "total_capped": capped, "cap": cap, "page": page, "size": size,
+                "items": [dict(self.item(r, tl), has_instances=r["term"] in hi) for r in rows],
+                "facets": {d: [{"value": k, "label": lab[d](k), "n": n, "capped": c} for k, n, c in facets[d]] for d in facets}}
+
+    async def with_instances(self, ids, person):
+        ids = [i for i in ids if i is not None and i >= 0]
+        ty = await self.tid(terms.RDF_TYPE)
+        if not ids or ty is None:
+            return set()
+        rows = await self.q("select t from unnest(%s::bigint[]) t where exists (select 1 from quad_head q where q.p = %s and q.o = t and q.g = any(%s))",
+                            (ids, ty, await self.readable_gids(person)))
+        return {r["t"] for r in rows}
+
+    def item(self, r, tl=None):
+        tl = tl or {}
+        return {"iri": r["iri"], "qname": r["qname"], "label": r["label"], "definition": r["definition"],
+                "types": [{"iri": t, "label": tl.get(t) or terms.local_name(t)} for t in r["types"]],
+                "prefix": r["prefix"], "graph": r["graph"], "status": r["status"], "status_label": self.cfg.status_label(r["status"]),
+                "owner": r["owner"], "owner_label": self.cfg.group_label(r["owner"]), "marking": r["marking"],
+                "replaced_by": r["replaced_by"], "since": r["since"]}
+
+    async def similar(self, text, person, limit=10):
+        ms = list(self.cfg.readable_markings(person))
+        rows = await self.q("""select *, greatest(similarity(lower(label), lower(%s)), similarity(lower(definition), lower(%s))) as score
+                               from ix where marking = any(%s) and (lower(label) %% lower(%s) or lower(definition) %% lower(%s))
+                               order by score desc limit %s""", (text, text, ms, text, text, limit))
+        return [dict(self.item(r), score=round(r["score"], 3)) for r in rows]
+
+    async def resolve(self, iri, version=None):
+        seen = [iri]
+        cur = iri
+        rb = await self.tid(terms.REPLACED_BY)
+        for _ in range(8):
+            t = await self.tid(cur)
+            if t is None or rb is None:
+                break
+            r = await self.q1(f"select o.lex from {qsrc(version)} q join term o on o.id = q.o where q.s = %s and q.p = %s limit 1", (t, rb))
+            if not r or r["lex"] in seen:
+                break
+            cur = r["lex"]
+            seen.append(cur)
+        return {"iri": cur, "chain": seen}
+
+    SKOS_MATCH = [terms.SKOS + x for x in ("exactMatch", "closeMatch", "broadMatch", "narrowMatch", "relatedMatch")]
+
+    @staticmethod
+    def cursor(v):
+        try:
+            return [int(x) for x in v.split(".")] if v else None
+        except ValueError:
+            return None
+
+    async def facts(self, iri, person, version=None, direction="out", preds=None, after=None, size=50, skip=None):
+        t = await self.tid(iri)
+        if t is None:
+            return {"items": [], "next": None}
+        gids = await self.readable_gids(person)
+        col, other = ("s", "o") if direction == "out" else ("o", "s")
+        keys = ("p", "o", "g") if direction == "out" else ("s", "p", "g")
+        w = f"q.{col} = %s and q.g = any(%s)"
+        a = [t, gids]
+        if preds is not None:
+            pids = [x for x in await self.tids(list(preds)) if x >= 0] if preds else []
+            w += " and q.p = any(%s)"
+            a.append(pids or [-1])
+        if skip:
+            sids = [x for x in await self.tids(list(skip)) if x >= 0]
+            if sids:
+                w += " and q.p <> all(%s)"
+                a.append(sids)
+        cur = self.cursor(after) if isinstance(after, str) else after
+        if cur and len(cur) == 3:
+            w += f" and (q.{keys[0]}, q.{keys[1]}, q.{keys[2]}) > (%s, %s, %s)"
+            a += cur
+        kl = ", ".join(f"q.{k}" for k in keys)
+        rows = await self.q(f"""
+            select z.id, sp_ntid(z.p) as p, sp_ntid(z.x) as x, sp_ntid(z.g) as g, z.added_in, z.k,
+              (select string_agg(sp_ntid(qs.source), ' ') from quad_source qs where qs.quad = z.id) as src,
+              (select m.cs from vmeta m where m.version = z.added_in) as cs
+            from (select q.id, q.p, q.{other} as x, q.g, q.added_in, array[{kl}] as k
+                  from {qsrc(version)} q where {w} order by {kl} limit %s) z order by z.k""", a + [size + 1])
+        nxt = None
+        if len(rows) > size:
+            rows = rows[:size]
+            nxt = ".".join(str(x) for x in rows[-1]["k"])
+        iris = []
+        for r in rows:
+            for k in ("p", "x"):
+                if r[k] and r[k].startswith("<"):
+                    iris.append(r[k][1:-1])
+        lab = await self.labels(iris)
+        items = []
+        for r in rows:
+            items.append({"p": self.term_view(r["p"], lab), "value": self.term_view(r["x"], lab), "graph": r["g"][1:-1] if r["g"] else "",
+                          "since": r["added_in"], "cs": r["cs"], "source": [self.term_view(s, lab) for s in (r["src"] or "").split()]})
+        return {"items": items, "next": nxt}
+
+    def term_view(self, nt, lab=None):
+        lab = lab or {}
+        t = terms.parse(nt)
+        if t is None:
+            return None
+        if t["type"] == "uri":
+            return {"kind": "iri", "iri": t["value"], "qname": self.cfg.prefixes.qname(t["value"]), "label": lab.get(t["value"]),
+                    "nt": nt}
+        if t["type"] == "literal":
+            dt = t.get("datatype")
+            return {"kind": "literal", "value": t["value"], "datatype": dt, "dt_short": self.cfg.prefixes.qname(dt) if dt else None,
+                    "lang": t.get("xml:lang"), "nt": nt}
+        return {"kind": "bnode", "value": t["value"], "nt": nt}
+
+    async def head_row(self, iri, person):
+        r = await self.q1("select * from ix where iri = %s", (iri,))
+        t = await self.tid(iri)
+        if not r and t is None:
+            return None, None, None
+        if r and r["marking"] not in self.cfg.readable_markings(person):
+            return {"iri": iri, "forbidden": True}, t, r
+        tl = await self.labels(r["types"] if r else [])
+        base = self.item(r, tl) if r else {"iri": iri, "qname": self.cfg.prefixes.qname(iri), "label": terms.local_name(iri), "types": [],
+                                            "status": "", "status_label": "", "owner": "", "owner_label": "", "marking": "", "definition": ""}
+        base["has_instances"] = t is not None and t in await self.with_instances([t], person)
+        return base, t, r
+
+    async def redirects_in(self, t, limit=20):
+        rb = await self.tid(terms.REPLACED_BY)
+        if rb is None or t is None:
+            return [], False
+        rows = await self.q("""select s.lex, z.added_in from (select q.s, q.added_in from quad_head q where q.p = %s and q.o = %s order by q.s limit %s) z
+                               join term s on s.id = z.s order by z.s""", (rb, t, limit + 1))
+        return [{"iri": x["lex"], "qname": self.cfg.prefixes.qname(x["lex"]), "since": x["added_in"]} for x in rows[:limit]], len(rows) > limit
+
+    async def term(self, iri, person, version=None, size=50):
+        base, t, r = await self.head_row(iri, person)
+        if base is None or base.get("forbidden"):
+            return base
+        gk = self.cfg.graph_key_for(iri)
+        g = self.cfg.graphs.get(gk) if gk else None
+        redirects, more = await self.redirects_in(t)
+        rel = await self.q1("select name from release where version >= %s order by version limit 1", (r["since"] if r and r["since"] else VMAX,))
+        ns = self.cfg.ns_for(iri)
+        base.update({
+            "facts": await self.facts(iri, person, version, "out", size=size), "redirects_in": redirects, "redirects_more": more,
+            "namespace": (ns["prefix"] + ":") if ns else "", "module": g["module"] if g else None, "graph_iri": g["iri"] if g else None,
+            "read_only": bool(g and g["read_only"]) or self.cfg.in_ontology(iri), "marking_label": self.cfg.markings.get(base.get("marking") or "", {}).get("label", ""),
+            "release": rel["name"] if rel else None, "version": version,
+        })
+        return base
+
+    async def tab_count(self, iri, person, tab, version=None, preds=None):
+        t = await self.tid(iri)
+        if tab == "changesets":
+            return await self.count_cap("select 1 from cs where subjects @> array[%s]", (iri,))
+        if tab == "comments":
+            return await self.count_cap("select 1 from comment where target = %s", (iri,))
+        if t is None:
+            return 0, False
+        if tab == "history":
+            return await self.count_cap("""
+                with recursive v(version) as (
+                  (select e.version from edit e where e.s = %(t)s order by e.version desc limit 1)
+                  union all
+                  select (select e.version from edit e where e.s = %(t)s and e.version < v.version order by e.version desc limit 1) from v where v.version is not null)
+                select version from v where version is not null""", {"t": t})
+        gids = await self.readable_gids(person)
+        col = "o" if tab == "links" else "s"
+        w, a = f"q.{col} = %s and q.g = any(%s)", [t, gids]
+        if preds is not None:
+            pids = [x for x in await self.tids(list(preds)) if x >= 0]
+            w += " and q.p = any(%s)"
+            a.append(pids or [-1])
+        return await self.count_cap(f"select 1 from {qsrc(version)} q where {w}", a)
+
+    async def preview(self, iri, person, version=None, size=6):
+        base, t, r = await self.head_row(iri, person)
+        if base is None or base.get("forbidden"):
+            return base
+        base["facts"] = (await self.facts(iri, person, version, "out", size=size, skip=[terms.RDF_TYPE, terms.RDFS + "label"]))["items"]
+        return base
+
+    async def history(self, iri, before=None, limit=50, cap=1000):
+        t = await self.tid(iri)
+        if t is None:
+            return {"items": [], "next": None}
+        b = int(before) if before else VMAX
+        rows = await self.q(f"""
+            with recursive v(version) as (
+              (select e.version from edit e where e.s = %(t)s and e.version < %(b)s order by e.version desc limit 1)
+              union all
+              select (select e.version from edit e where e.s = %(t)s and e.version < v.version order by e.version desc limit 1) from v where v.version is not null)
+            select z.version, c.adds, c.retires, c.n > {cap} as capped, m.title, m.cs, m.author, m.at, m.action
+            from (select version from v where version is not null limit %(n)s) z
+            left join vmeta m on m.version = z.version
+            cross join lateral (select count(*) filter (where y.op = 1) as adds, count(*) filter (where y.op = 2) as retires, count(*) as n
+                                from (select e.op from edit e where e.s = %(t)s and e.version = z.version limit {cap + 1}) y) c
+            order by z.version desc""", {"t": t, "b": b, "n": limit + 1})
+        nxt = None
+        if len(rows) > limit:
+            rows = rows[:limit]
+            nxt = rows[-1]["version"]
+        return {"items": [{"version": r["version"], "adds": r["adds"], "retires": r["retires"], "capped": r["capped"], "title": r["title"], "cs": r["cs"],
+                           "author": r["author"], "at": r["at"].isoformat() if r["at"] else None, "action": r["action"]} for r in rows], "next": nxt}
+
+    async def versions(self, page=1, size=50, releases=False, prefix=None, breaking=False):
+        w, a = ["v.id > 0"], []
+        if releases:
+            w.append("exists (select 1 from release r where r.version = v.id)")
+        if prefix:
+            g = [k for k, gg in self.cfg.graphs.items() if any(n["prefix"] == prefix and self.cfg.graph_key_for(n["iri"]) == k for n in self.cfg.namespaces)]
+            w.append("m.graphs && %s")
+            a.append(g or ["-"])
+        if breaking:
+            w.append("exists (select 1 from cs where cs.id = m.cs and cs.class = 'breaking')")
+        wh = " and ".join(w)
+        total = (await self.q1(f"select count(*) as n from version v left join vmeta m on m.version = v.id where {wh}", a))["n"]
+        nrel = (await self.q1("select count(*) as n from release"))["n"]
+        rows = await self.q(f"""select v.id, coalesce(m.adds, v.adds) as adds, coalesce(m.retires, v.retires) as retires, v.at, m.title, m.cs, m.author, m.action, m.kind, m.graphs, m.at as mat,
+                                  (select array_agg(name order by name) from release r where r.version = v.id) as rels
+                                from version v left join vmeta m on m.version = v.id where {wh}
+                                order by v.id desc limit %s offset %s""", a + [size, (page - 1) * size])
+        head = await self.head()
+        return {"total": total, "releases": nrel, "head": head, "items": [
+            {"version": r["id"], "adds": r["adds"], "retires": r["retires"], "at": (r["mat"] or r["at"]).isoformat(),
+             "title": r["title"] or "", "cs": r["cs"], "author": r["author"], "action": r["action"], "kind": r["kind"],
+             "graphs": r["graphs"] or [], "releases": r["rels"] or [], "latest": r["id"] == head} for r in rows]}
+
+    async def _diff_rows(self, lo, hi, gids, key, n):
+        k0 = key or (-1, -1, -1, -1)
+        cols = "e.version, e.seq, e.op, e.g, e.s, e.p, e.o"
+        if hi - lo <= self.lateral_max:
+            rows = await self.q(f"""select {cols} from version vs cross join lateral (
+                                      select {cols} from edit e where e.version = vs.id and e.g = any(%(g)s) and (e.s, e.p, e.o, e.g) > (%(s)s, %(p)s, %(o)s, %(gg)s)
+                                      order by e.s, e.p, e.o, e.g, e.seq limit %(n)s) e
+                                    where vs.id > %(lo)s and vs.id <= %(hi)s""",
+                                {"lo": lo, "hi": hi, "g": gids, "s": k0[0], "p": k0[1], "o": k0[2], "gg": k0[3], "n": n})
+            per = {}
+            for r in rows:
+                per.setdefault(r["version"], []).append(r)
+            cut = [max((r["s"], r["p"], r["o"], r["g"]) for r in rs) for rs in per.values() if len(rs) >= n]
+        else:
+            rows = await self.q(f"""select {cols} from edit e where (e.s, e.p, e.o, e.g) > (%(s)s, %(p)s, %(o)s, %(gg)s)
+                                      and e.version > %(lo)s and e.version <= %(hi)s and e.g = any(%(g)s)
+                                    order by e.s, e.p, e.o, e.g, e.version, e.seq limit %(n)s""",
+                                {"lo": lo, "hi": hi, "g": gids, "s": k0[0], "p": k0[1], "o": k0[2], "gg": k0[3], "n": n})
+            cut = [(rows[-1]["s"], rows[-1]["p"], rows[-1]["o"], rows[-1]["g"])] if len(rows) >= n else []
+        if not cut:
+            return rows, None
+        edge = min(cut)
+        keep = [r for r in rows if (r["s"], r["p"], r["o"], r["g"]) < edge]
+        if keep:
+            return keep, max((r["s"], r["p"], r["o"], r["g"]) for r in keep)
+        full = await self.q(f"""select {cols} from edit e where e.s = %s and e.p = %s and e.o = %s and e.g = %s and e.version > %s and e.version <= %s""",
+                            (edge[0], edge[1], edge[2], edge[3], lo, hi))
+        return full, edge
+
+    @staticmethod
+    def _net(rows):
+        by = {}
+        for r in rows:
+            by.setdefault((r["s"], r["p"], r["o"], r["g"]), []).append(r)
+        out = []
+        for k in sorted(by):
+            es = sorted(by[k], key=lambda r: (r["version"], r["seq"]))
+            if es[0]["op"] == es[-1]["op"]:
+                out.append((k, es[-1]["op"], es[-1]["version"]))
+        return out
+
+    async def diff(self, a, b, person, after=None, size=200, budget=20000):
+        lo, hi = min(a, b), max(a, b)
+        gids = await self.readable_gids(person)
+        key = tuple(int(x) for x in after.split(".")) if after else None
+        size = max(1, min(1000, size))
+        facts, scanned = [], 0
+        while True:
+            rows, key = await self._diff_rows(lo, hi, gids, key, size)
+            facts += self._net(rows)
+            scanned += len(rows)
+            if key is None or len(facts) >= size or scanned >= budget:
+                break
+        if len(facts) > size:
+            facts = facts[:size]
+            key = facts[-1][0]
+        ids = sorted({x for k, _, _ in facts for x in (k[0], k[1], k[2])})
+        nt = {r["id"]: r["nt"] for r in await self.q("select u as id, sp_ntid(u) as nt from unnest(%s::bigint[]) u", (ids,))} if ids else {}
+        items = [{"op": "+" if op == 1 else "-", "s": self.short(nt[k[0]]), "p": self.short(nt[k[1]]), "o": self.short(nt[k[2]]),
+                  "s_iri": nt[k[0]][1:-1] if nt[k[0]].startswith("<") else nt[k[0]], "version": v} for k, op, v in facts]
+        return {"from": lo, "to": hi, "items": items, "next": ".".join(map(str, key)) if key else None}
+
+    async def diff_count(self, a, b, person, cap=10000, budget=200000):
+        lo, hi = min(a, b), max(a, b)
+        gids = await self.readable_gids(person)
+        key, adds, rets, scanned = None, 0, 0, 0
+        while True:
+            rows, key = await self._diff_rows(lo, hi, gids, key, 5000)
+            for _, op, _ in self._net(rows):
+                if op == 1:
+                    adds += 1
+                else:
+                    rets += 1
+            scanned += len(rows)
+            if key is None or adds + rets > cap or scanned >= budget:
+                break
+        return {"from": lo, "to": hi, "adds": adds, "retires": rets, "capped": key is not None, "cap": cap}
+
+
+def action_label(key, acts):
+    if key in acts:
+        return acts[key].get("label", key)
+    return {"importRdf": "Import", "sparqlUpdate": "SPARQL update", "setValue": "Change value", "addValue": "Add value",
+            "removeValue": "Remove value", "createTerm": "Add term", "deprecate": "Deprecate", "setStatus": "Change status",
+            "attachSource": "Add citation", "map": "Add mapping", "promote": "Promote", "revert": "Revert", "migration": "Import",
+            "workspace": "Workspace"}.get(key, key)
+
+
+def turtle(qs, prefixes):
+    by = {}
+    for g, s, p, o in qs:
+        by.setdefault(s, {}).setdefault(p, set()).add(o)
+    used = set()
+
+    def sh(nt):
+        if nt.startswith("<"):
+            q = prefixes.qname(nt[1:-1])
+            if q and not re.fullmatch(r"[A-Za-z][\w\-.]*:[\w:][\w\-.:]*", q) or (q and q.endswith(".")):
+                q = None
+            if q:
+                used.add(q.split(":", 1)[0])
+                return q
+            return nt
+        if nt.startswith('"'):
+            t = terms.parse(nt)
+            dt = t.get("datatype")
+            if dt == terms.XSD + "integer" and re.fullmatch(r"[+-]?\d+", t["value"]):
+                return t["value"]
+            if dt == terms.XSD + "boolean" and t["value"] in ("true", "false"):
+                return t["value"]
+            if dt:
+                q = prefixes.qname(dt)
+                if q:
+                    used.add(q.split(":", 1)[0])
+                    return '"' + terms.esc(t["value"]) + '"^^' + q
+        return nt
+
+    body = []
+    for s in sorted(by):
+        preds = by[s]
+        order = sorted(preds, key=lambda p: (p != "<" + terms.RDF_TYPE + ">", p))
+        lines = []
+        for p in order:
+            ps = "a" if p == "<" + terms.RDF_TYPE + ">" else sh(p)
+            objs = sorted(sh(o) for o in preds[p])
+            lines.append("    " + ps + " " + (",\n        ".join(objs)))
+        body.append(sh(s) + "\n" + " ;\n".join(lines) + " .\n")
+    head = "".join(f"@prefix {n}: <{prefixes.by_name[n]}> .\n" for n in sorted(used))
+    return head + ("\n" if head else "") + "\n".join(body)
+
+
+def jsonld(qs):
+    import json
+    graphs = {}
+    for g, s, p, o in qs:
+        node = graphs.setdefault(g, {}).setdefault(s, {"@id": s[1:-1] if s.startswith("<") else s})
+        t = terms.parse(o)
+        if t["type"] == "uri":
+            v = {"@id": t["value"]}
+        else:
+            v = {"@value": t["value"]}
+            if t.get("datatype"):
+                v["@type"] = t["datatype"]
+            if t.get("xml:lang"):
+                v["@language"] = t["xml:lang"]
+        key = "@type" if p == "<" + terms.RDF_TYPE + ">" else p[1:-1]
+        if key == "@type":
+            node.setdefault("@type", []).append(t["value"])
+        else:
+            node.setdefault(key, []).append(v)
+    out = []
+    for g in sorted(graphs):
+        nodes = [graphs[g][s] for s in sorted(graphs[g])]
+        if g:
+            out.append({"@id": g[1:-1], "@graph": nodes})
+        else:
+            out.extend(nodes)
+    return json.dumps(out, indent=1, sort_keys=True)

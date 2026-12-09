@@ -1,0 +1,13 @@
+@prefix fw: <https://example.org/onto/firmware#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+fw:ReleaseShape a sh:NodeShape ; rdfs:label "Release" ; sh:targetClass fw:FirmwareRelease ;
+  sh:property [ sh:path fw:version ; sh:minCount 1 ; sh:maxCount 1 ; sh:pattern "^[0-9]+\\.[0-9]+\\.[0-9]+$" ] ;
+  sh:property [ sh:path rdfs:label ; sh:minCount 1 ] .
+fw:FunctionShape a sh:NodeShape ; rdfs:label "Function" ; sh:targetClass fw:Function ;
+  sh:property [ sh:path fw:implements ; sh:minCount 1 ; sh:class fw:Feature ] ;
+  sh:property [ sh:path fw:sourceFile ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+fw:FeatureShape a sh:NodeShape ; rdfs:label "Feature" ; sh:targetClass fw:Feature ;
+  sh:property [ sh:path rdfs:label ; sh:minCount 1 ] .

@@ -1,0 +1,5 @@
+name: upper
+label: Upper ontology
+prefix: up
+namespace: "https://example.org/onto/upper#"
+files: [upper.ttl]

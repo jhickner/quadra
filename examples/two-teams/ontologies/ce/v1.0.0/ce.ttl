@@ -1,0 +1,22 @@
+@prefix ce: <https://example.org/onto/ce#> .
+@prefix up: <https://example.org/onto/upper#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ce:Ticket a owl:Class ; rdfs:subClassOf up:Ticket ; rdfs:label "Ticket" .
+ce:DiagnosticLog a owl:Class ; rdfs:label "Diagnostic log" ;
+  skos:definition "A log captured on the customer system, carrying the exact build version." .
+ce:Severity a owl:Class ; rdfs:label "Severity" .
+ce:High a ce:Severity ; rdfs:label "High" .
+ce:Medium a ce:Severity ; rdfs:label "Medium" .
+ce:Low a ce:Severity ; rdfs:label "Low" .
+
+ce:severity a owl:ObjectProperty ; rdfs:label "severity" ; rdfs:domain ce:Ticket ; rdfs:range ce:Severity .
+ce:status a owl:DatatypeProperty ; rdfs:label "status" ; rdfs:domain ce:Ticket ; rdfs:range xsd:string .
+ce:similarTo a owl:ObjectProperty ; rdfs:label "similar to" ; rdfs:domain ce:Ticket ; rdfs:range ce:Ticket .
+ce:duplicateOf a owl:ObjectProperty ; rdfs:label "duplicate of" ; rdfs:domain ce:Ticket ; rdfs:range ce:Ticket .
+ce:hasLog a owl:ObjectProperty ; rdfs:label "has log" ; rdfs:domain ce:Ticket ; rdfs:range ce:DiagnosticLog .
+ce:tool a owl:DatatypeProperty ; rdfs:label "tool" ; rdfs:domain ce:DiagnosticLog ; rdfs:range xsd:string .
+ce:reportedVersion a owl:DatatypeProperty ; rdfs:label "reported version" ; rdfs:domain ce:DiagnosticLog ; rdfs:range xsd:string .

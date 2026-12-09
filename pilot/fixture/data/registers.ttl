@@ -1,0 +1,1466 @@
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix fw: <https://example.org/fw/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix reg: <https://example.org/fw/reg/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://example.org/fw/regdb/register:BLK_A.CLK_CTRL.CLK_CTRL_MASK27> a fw:Register ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK27" ;
+    dcterms:title "Made-up control register block" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK27.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK27.MODE> ;
+    reg:headerMnemonic "CLK_CTRL_MASK27" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_A.CLK_CTRL.CLK_CTRL_MASK3> a fw:Register ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.ACK>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.CLAMP_N>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.DIV>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.DONE>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.GATE_EN>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.GATE_OVRD>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.ISO_EN>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.MODE>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.PWROK>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.PWR_DN>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.PWR_UP>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.REQ>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.RESET_N>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.SEL>,
+        <https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.STATUS> ;
+    reg:headerMnemonic "CLK_CTRL_MASK3" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_A.DMA_CTRL.DMA_CTRL_OVRD21> a fw:Register ;
+    rdfs:label "BLK_A::DMA_CTRL::DMA_CTRL_OVRD21" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.DMA_CTRL.DMA_CTRL_OVRD21.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.DMA_CTRL.DMA_CTRL_OVRD21.MODE>,
+        <https://example.org/fw/regdb/field:BLK_A.DMA_CTRL.DMA_CTRL_OVRD21.STATUS> ;
+    reg:headerMnemonic "DMA_CTRL_OVRD21" ;
+    reg:width 8 .
+
+<https://example.org/fw/regdb/register:BLK_A.LINK_CTRL.LINK_CTRL_STATE12> a fw:Register ;
+    rdfs:label "BLK_A::LINK_CTRL::LINK_CTRL_STATE12" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.LINK_CTRL.LINK_CTRL_STATE12.DIV>,
+        <https://example.org/fw/regdb/field:BLK_A.LINK_CTRL.LINK_CTRL_STATE12.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.LINK_CTRL.LINK_CTRL_STATE12.MODE>,
+        <https://example.org/fw/regdb/field:BLK_A.LINK_CTRL.LINK_CTRL_STATE12.STATUS> ;
+    reg:headerMnemonic "LINK_CTRL_STATE12" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18> a fw:Register ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.ACK>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.CLAMP_N>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.COUNT>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.DIV>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.DONE>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.DS>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.DST>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.ERR>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.GATE_EN>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.GATE_OVRD>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.INT_EN>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.INT_STS>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.ISO_EN>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.LEVEL>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.LOCK>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.MODE>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.PERIOD>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.PWROK>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.PWR_DN>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.PWR_UP>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.REQ>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.RESET_N>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.RET>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.SD>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.SEL>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.SRC>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.STATUS>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.THRESH>,
+        <https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.WAKE> ;
+    reg:headerMnemonic "MBX_CTRL_CONFIG18" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_A.PWR_CTRL.PWR_CTRL0> a fw:Register ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.ACK>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.CLAMP_N>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.DIV>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.DONE>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.ISO_EN>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.MODE>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_DS>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_SD>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_hard_reset_b>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PWR_DN>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PWR_UP>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.REQ>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.SEL>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.STATUS> ;
+    reg:headerMnemonic "PWR_CTRL0" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_A.PWR_CTRL.PWR_CTRL_CNTL0> a fw:Register ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL_CNTL0" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL_CNTL0.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL_CNTL0.Reserved> ;
+    reg:headerMnemonic "PWR_CTRL_CNTL0" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_A.PWR_CTRL.PWR_CTRL_CNTL24> a fw:Register ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL_CNTL24" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL_CNTL24.EN> ;
+    reg:headerMnemonic "PWR_CTRL_CNTL24" ;
+    reg:width 8 .
+
+<https://example.org/fw/regdb/register:BLK_A.RST_CTRL.RST_CTRL_SEL30> a fw:Register ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL30" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL30.EN> ;
+    reg:headerMnemonic "RST_CTRL_SEL30" .
+
+<https://example.org/fw/regdb/register:BLK_A.RST_CTRL.RST_CTRL_SEL6> a fw:Register ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL6" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.DIV>,
+        <https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.MODE>,
+        <https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.SEL>,
+        <https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.STATUS> ;
+    reg:headerMnemonic "RST_CTRL_SEL6" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_A.SNS_CTRL.SNS_CTRL_DIV15> a fw:Register ;
+    rdfs:label "BLK_A::SNS_CTRL::SNS_CTRL_DIV15" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.SNS_CTRL.SNS_CTRL_DIV15.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.SNS_CTRL.SNS_CTRL_DIV15.MODE>,
+        <https://example.org/fw/regdb/field:BLK_A.SNS_CTRL.SNS_CTRL_DIV15.STATUS> ;
+    reg:headerMnemonic "SNS_CTRL_DIV15" ;
+    reg:width 8 .
+
+<https://example.org/fw/regdb/register:BLK_A.SRAM_CTRL.SRAM_CTRL_STATUS9> a fw:Register ;
+    rdfs:label "BLK_A::SRAM_CTRL::SRAM_CTRL_STATUS9" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_A.SRAM_CTRL.SRAM_CTRL_STATUS9.EN>,
+        <https://example.org/fw/regdb/field:BLK_A.SRAM_CTRL.SRAM_CTRL_STATUS9.MODE>,
+        <https://example.org/fw/regdb/field:BLK_A.SRAM_CTRL.SRAM_CTRL_STATUS9.STATUS> ;
+    reg:headerMnemonic "SRAM_CTRL_STATUS9" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.CLK_CTRL.CLK_CTRL_STATE28> a fw:Register ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE28" ;
+    dcterms:title "Made-up control register block" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.DIV>,
+        <https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.EN>,
+        <https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.MODE>,
+        <https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.SEL>,
+        <https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.STATUS> ;
+    reg:headerMnemonic "CLK_CTRL_STATE28" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.CLK_CTRL.CLK_CTRL_STATE4> a fw:Register ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE4" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE4.EN>,
+        <https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE4.MODE> ;
+    reg:headerMnemonic "CLK_CTRL_STATE4" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.DMA_CTRL.DMA_CTRL_SEL22> a fw:Register ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.DIV>,
+        <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.DONE>,
+        <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.EN>,
+        <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.MODE>,
+        <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.REQ>,
+        <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.SEL>,
+        <https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.STATUS> ;
+    reg:headerMnemonic "DMA_CTRL_SEL22" ;
+    reg:width 16 .
+
+<https://example.org/fw/regdb/register:BLK_B.LINK_CTRL.LINK_CTRL_OVRD13> a fw:Register ;
+    rdfs:label "BLK_B::LINK_CTRL::LINK_CTRL_OVRD13" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.LINK_CTRL.LINK_CTRL_OVRD13.EN> ;
+    reg:headerMnemonic "LINK_CTRL_OVRD13" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.MBX_CTRL.MBX_CTRL_MASK19> a fw:Register ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.ACK>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.CLAMP_N>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.DIV>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.DONE>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.DS>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.EN>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.GATE_EN>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.GATE_OVRD>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.ISO_EN>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.MODE>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.PWROK>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.PWR_DN>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.PWR_UP>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.REQ>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.RESET_N>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.RET>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.SD>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.SEL>,
+        <https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.STATUS> ;
+    reg:headerMnemonic "MBX_CTRL_MASK19" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25> a fw:Register ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.DIV>,
+        <https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.DONE>,
+        <https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.EN>,
+        <https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.MODE>,
+        <https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.SEL>,
+        <https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.STATUS> ;
+    reg:headerMnemonic "PWR_CTRL_STATUS25" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.RST_CTRL.RST_CTRL_DIV31> a fw:Register ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.ACK>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.CLAMP_N>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.DIV>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.DONE>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.DS>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.EN>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.GATE_EN>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.GATE_OVRD>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.ISO_EN>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.MODE>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.PWROK>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.PWR_DN>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.PWR_UP>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.REQ>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.RESET_N>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.Reserved>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.SD>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.SEL>,
+        <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.STATUS> ;
+    reg:headerMnemonic "RST_CTRL_DIV31" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.RST_CTRL.RST_CTRL_DIV7> a fw:Register ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV7" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV7.EN> ;
+    reg:headerMnemonic "RST_CTRL_DIV7" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16> a fw:Register ;
+    rdfs:label "BLK_B::SNS_CTRL::SNS_CTRL_CNTL16" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16.DIV>,
+        <https://example.org/fw/regdb/field:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16.EN>,
+        <https://example.org/fw/regdb/field:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16.MODE>,
+        <https://example.org/fw/regdb/field:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16.STATUS> ;
+    reg:headerMnemonic "SNS_CTRL_CNTL16" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_B.SRAM_CTRL.SRAM_CTRL_CONFIG10> a fw:Register ;
+    rdfs:label "BLK_B::SRAM_CTRL::SRAM_CTRL_CONFIG10" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_B.SRAM_CTRL.SRAM_CTRL_CONFIG10.EN> ;
+    reg:headerMnemonic "SRAM_CTRL_CONFIG10" ;
+    reg:width 8 .
+
+<https://example.org/fw/regdb/register:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29> a fw:Register ;
+    rdfs:label "BLK_C::CLK_CTRL::CLK_CTRL_OVRD29" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29.DIV>,
+        <https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29.EN>,
+        <https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29.MODE>,
+        <https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29.STATUS> ;
+    reg:headerMnemonic "CLK_CTRL_OVRD29" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_C.CLK_CTRL.CLK_CTRL_OVRD5> a fw:Register ;
+    rdfs:label "BLK_C::CLK_CTRL::CLK_CTRL_OVRD5" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD5.EN>,
+        <https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD5.MODE> ;
+    reg:headerMnemonic "CLK_CTRL_OVRD5" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_C.DMA_CTRL.DMA_CTRL_DIV23> a fw:Register ;
+    rdfs:label "BLK_C::DMA_CTRL::DMA_CTRL_DIV23" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.DMA_CTRL.DMA_CTRL_DIV23.DIV>,
+        <https://example.org/fw/regdb/field:BLK_C.DMA_CTRL.DMA_CTRL_DIV23.EN>,
+        <https://example.org/fw/regdb/field:BLK_C.DMA_CTRL.DMA_CTRL_DIV23.MODE>,
+        <https://example.org/fw/regdb/field:BLK_C.DMA_CTRL.DMA_CTRL_DIV23.STATUS> ;
+    reg:headerMnemonic "DMA_CTRL_DIV23" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_C.LINK_CTRL.LINK_CTRL_SEL14> a fw:Register ;
+    rdfs:label "BLK_C::LINK_CTRL::LINK_CTRL_SEL14" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.LINK_CTRL.LINK_CTRL_SEL14.EN> ;
+    reg:headerMnemonic "LINK_CTRL_SEL14" ;
+    reg:width 8 .
+
+<https://example.org/fw/regdb/register:BLK_C.MBX_CTRL.MBX_CTRL_STATE20> a fw:Register ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.ACK>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.DIV>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.DONE>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.EN>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.MODE>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.REQ>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.SEL>,
+        <https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.STATUS> ;
+    reg:headerMnemonic "MBX_CTRL_STATE20" ;
+    reg:width 16 .
+
+<https://example.org/fw/regdb/register:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2> a fw:Register ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.ACK>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.BUSY>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.DIV>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.DONE>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.EN>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.MODE>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.OVRD>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.PWR_UP>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.REQ>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.SEL>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.STATUS> ;
+    reg:headerMnemonic "PWR_CTRL_CONFIG2" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26> a fw:Register ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG26" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.DIV>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.EN>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.MODE>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.Reserved>,
+        <https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.STATUS> ;
+    reg:headerMnemonic "PWR_CTRL_CONFIG26" ;
+    reg:width 32 .
+
+<https://example.org/fw/regdb/register:BLK_C.RST_CTRL.RST_CTRL_CNTL8> a fw:Register ;
+    rdfs:label "BLK_C::RST_CTRL::RST_CTRL_CNTL8" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.RST_CTRL.RST_CTRL_CNTL8.EN> ;
+    reg:headerMnemonic "RST_CTRL_CNTL8" ;
+    reg:width 8 .
+
+<https://example.org/fw/regdb/register:BLK_C.SNS_CTRL.SNS_CTRL_STATUS17> a fw:Register ;
+    rdfs:label "BLK_C::SNS_CTRL::SNS_CTRL_STATUS17" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.SNS_CTRL.SNS_CTRL_STATUS17.EN>,
+        <https://example.org/fw/regdb/field:BLK_C.SNS_CTRL.SNS_CTRL_STATUS17.MODE> ;
+    reg:headerMnemonic "SNS_CTRL_STATUS17" ;
+    reg:width 16 .
+
+<https://example.org/fw/regdb/register:BLK_C.SRAM_CTRL.SRAM_CTRL_MASK11> a fw:Register ;
+    rdfs:label "BLK_C::SRAM_CTRL::SRAM_CTRL_MASK11" ;
+    fw:hasField <https://example.org/fw/regdb/field:BLK_C.SRAM_CTRL.SRAM_CTRL_MASK11.EN>,
+        <https://example.org/fw/regdb/field:BLK_C.SRAM_CTRL.SRAM_CTRL_MASK11.MODE>,
+        <https://example.org/fw/regdb/field:BLK_C.SRAM_CTRL.SRAM_CTRL_MASK11.STATUS> ;
+    reg:headerMnemonic "SRAM_CTRL_MASK11" ;
+    reg:width 8 .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK27.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK27[EN]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "30" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK27.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK27[MODE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "31" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.ACK> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[ACK]" ;
+    fw:bitRange "12" ;
+    reg:fieldName "ACK" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[BUSY]" ;
+    fw:bitRange "14" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.CLAMP_N> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[CLAMP_N]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "CLAMP_N" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[DIV]" ;
+    fw:bitRange "17" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[DONE]" ;
+    fw:bitRange "15" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[EN]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.GATE_EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[GATE_EN]" ;
+    fw:bitRange "4" ;
+    reg:fieldName "GATE_EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.GATE_OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[GATE_OVRD]" ;
+    fw:bitRange "5" ;
+    reg:fieldName "GATE_OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.ISO_EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[ISO_EN]" ;
+    fw:bitRange "8" ;
+    reg:fieldName "ISO_EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[MODE]" ;
+    fw:bitRange "9" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[OVRD]" ;
+    fw:bitRange "16" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.PWROK> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[PWROK]" ;
+    fw:bitRange "3" ;
+    reg:fieldName "PWROK" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.PWR_DN> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[PWR_DN]" ;
+    fw:bitRange "6" ;
+    reg:fieldName "PWR_DN" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.PWR_UP> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[PWR_UP]" ;
+    fw:bitRange "7" ;
+    reg:fieldName "PWR_UP" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.REQ> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[REQ]" ;
+    fw:bitRange "13" ;
+    reg:fieldName "REQ" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.RESET_N> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[RESET_N]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "RESET_N" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[SEL]" ;
+    fw:bitRange "10" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_A.CLK_CTRL.CLK_CTRL_MASK3.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_A::CLK_CTRL::CLK_CTRL_MASK3[STATUS]" ;
+    fw:bitRange "11" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_A.DMA_CTRL.DMA_CTRL_OVRD21.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::DMA_CTRL::DMA_CTRL_OVRD21[EN]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.DMA_CTRL.DMA_CTRL_OVRD21.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::DMA_CTRL::DMA_CTRL_OVRD21[MODE]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.DMA_CTRL.DMA_CTRL_OVRD21.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_A::DMA_CTRL::DMA_CTRL_OVRD21[STATUS]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_A.LINK_CTRL.LINK_CTRL_STATE12.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_A::LINK_CTRL::LINK_CTRL_STATE12[DIV]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_A.LINK_CTRL.LINK_CTRL_STATE12.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::LINK_CTRL::LINK_CTRL_STATE12[EN]" ;
+    fw:bitRange "7:4" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.LINK_CTRL.LINK_CTRL_STATE12.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::LINK_CTRL::LINK_CTRL_STATE12[MODE]" ;
+    fw:bitRange "3:1" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.LINK_CTRL.LINK_CTRL_STATE12.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_A::LINK_CTRL::LINK_CTRL_STATE12[STATUS]" ;
+    fw:bitRange "23:8" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.ACK> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[ACK]" ;
+    fw:bitRange "17" ;
+    reg:fieldName "ACK" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[BUSY]" ;
+    fw:bitRange "15" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.CLAMP_N> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[CLAMP_N]" ;
+    fw:bitRange "20" ;
+    reg:fieldName "CLAMP_N" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.COUNT> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[COUNT]" ;
+    fw:bitRange "30" ;
+    reg:fieldName "COUNT" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[DIV]" ;
+    fw:bitRange "11" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[DONE]" ;
+    fw:bitRange "14" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.DS> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[DS]" ;
+    fw:bitRange "26" ;
+    reg:fieldName "DS" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.DST> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[DST]" ;
+    fw:bitRange "5" ;
+    reg:fieldName "DST" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[EN]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.ERR> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[ERR]" ;
+    fw:bitRange "7" ;
+    reg:fieldName "ERR" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.GATE_EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[GATE_EN]" ;
+    fw:bitRange "23" ;
+    reg:fieldName "GATE_EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.GATE_OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[GATE_OVRD]" ;
+    fw:bitRange "24" ;
+    reg:fieldName "GATE_OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.INT_EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[INT_EN]" ;
+    fw:bitRange "8" ;
+    reg:fieldName "INT_EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.INT_STS> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[INT_STS]" ;
+    fw:bitRange "9" ;
+    reg:fieldName "INT_STS" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.ISO_EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[ISO_EN]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "ISO_EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.LEVEL> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[LEVEL]" ;
+    fw:bitRange "29" ;
+    reg:fieldName "LEVEL" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.LOCK> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[LOCK]" ;
+    fw:bitRange "6" ;
+    reg:fieldName "LOCK" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[MODE]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[OVRD]" ;
+    fw:bitRange "13" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.PERIOD> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[PERIOD]" ;
+    fw:bitRange "31" ;
+    reg:fieldName "PERIOD" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.PWROK> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[PWROK]" ;
+    fw:bitRange "22" ;
+    reg:fieldName "PWROK" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.PWR_DN> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[PWR_DN]" ;
+    fw:bitRange "19" ;
+    reg:fieldName "PWR_DN" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.PWR_UP> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[PWR_UP]" ;
+    fw:bitRange "18" ;
+    reg:fieldName "PWR_UP" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.REQ> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[REQ]" ;
+    fw:bitRange "16" ;
+    reg:fieldName "REQ" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.RESET_N> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[RESET_N]" ;
+    fw:bitRange "21" ;
+    reg:fieldName "RESET_N" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.RET> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[RET]" ;
+    fw:bitRange "27" ;
+    reg:fieldName "RET" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.SD> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[SD]" ;
+    fw:bitRange "25" ;
+    reg:fieldName "SD" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[SEL]" ;
+    fw:bitRange "12" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.SRC> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[SRC]" ;
+    fw:bitRange "4" ;
+    reg:fieldName "SRC" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[STATUS]" ;
+    fw:bitRange "10" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.THRESH> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[THRESH]" ;
+    fw:bitRange "3" ;
+    reg:fieldName "THRESH" .
+
+<https://example.org/fw/regdb/field:BLK_A.MBX_CTRL.MBX_CTRL_CONFIG18.WAKE> a fw:RegisterField ;
+    rdfs:label "BLK_A::MBX_CTRL::MBX_CTRL_CONFIG18[WAKE]" ;
+    fw:bitRange "28" ;
+    reg:fieldName "WAKE" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.ACK> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[ACK]" ;
+    fw:bitRange "20:5" ;
+    reg:fieldName "ACK" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[BUSY]" ;
+    fw:bitRange "28" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.CLAMP_N> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[CLAMP_N]" ;
+    fw:bitRange "22" ;
+    reg:fieldName "CLAMP_N" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[DIV]" ;
+    fw:bitRange "27" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[DONE]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[EN]" ;
+    fw:bitRange "31" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.ISO_EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[ISO_EN]" ;
+    fw:bitRange "4" ;
+    reg:fieldName "ISO_EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[MODE]" ;
+    fw:bitRange "29" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[OVRD]" ;
+    fw:bitRange "26" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_DS> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[PD_DS]" ;
+    fw:bitRange "23" ;
+    reg:fieldName "PD_DS" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_SD> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[PD_SD]" ;
+    fw:bitRange "24" ;
+    reg:fieldName "PD_SD" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_hard_reset_b> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[PD_hard_reset_b]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "PD_hard_reset_b" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PWR_DN> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[PWR_DN]" ;
+    fw:bitRange "21" ;
+    reg:fieldName "PWR_DN" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PWR_UP> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[PWR_UP]" ;
+    fw:bitRange "3" ;
+    reg:fieldName "PWR_UP" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.REQ> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[REQ]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "REQ" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[SEL]" ;
+    fw:bitRange "25" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL0[STATUS]" ;
+    fw:bitRange "30" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL_CNTL0.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL_CNTL0[EN]" ;
+    fw:bitRange "15:0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL_CNTL0.Reserved> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL_CNTL0[Reserved]" ;
+    fw:bitRange "31:16" ;
+    reg:fieldName "Reserved" .
+
+<https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL_CNTL24.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::PWR_CTRL::PWR_CTRL_CNTL24[EN]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL30.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL30[EN]" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL6[DIV]" ;
+    fw:bitRange "28:13" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL6[EN]" ;
+    fw:bitRange "5:0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL6[MODE]" ;
+    fw:bitRange "6" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL6[OVRD]" ;
+    fw:bitRange "29" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL6[SEL]" ;
+    fw:bitRange "31:30" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_A.RST_CTRL.RST_CTRL_SEL6.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_A::RST_CTRL::RST_CTRL_SEL6[STATUS]" ;
+    fw:bitRange "12:7" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_A.SNS_CTRL.SNS_CTRL_DIV15.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::SNS_CTRL::SNS_CTRL_DIV15[EN]" ;
+    fw:bitRange "1:0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.SNS_CTRL.SNS_CTRL_DIV15.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::SNS_CTRL::SNS_CTRL_DIV15[MODE]" ;
+    fw:bitRange "3:2" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.SNS_CTRL.SNS_CTRL_DIV15.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_A::SNS_CTRL::SNS_CTRL_DIV15[STATUS]" ;
+    fw:bitRange "6:5" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_A.SRAM_CTRL.SRAM_CTRL_STATUS9.EN> a fw:RegisterField ;
+    rdfs:label "BLK_A::SRAM_CTRL::SRAM_CTRL_STATUS9[EN]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    dcterms:title "Made-up control register block" ;
+    fw:bitRange "31" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_A.SRAM_CTRL.SRAM_CTRL_STATUS9.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_A::SRAM_CTRL::SRAM_CTRL_STATUS9[MODE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    dcterms:title "Made-up control register block" ;
+    fw:bitRange "30" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_A.SRAM_CTRL.SRAM_CTRL_STATUS9.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_A::SRAM_CTRL::SRAM_CTRL_STATUS9[STATUS]" ;
+    fw:bitRange "31:0" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE28[DIV]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "28" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE28[EN]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "31" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE28[MODE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    dcterms:title "Made-up control register block" ;
+    fw:bitRange "25:24" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE28[OVRD]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    dcterms:title "Made-up control register block" ;
+    fw:bitRange "27:26" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE28[SEL]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "30:29" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE28.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE28[STATUS]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "23" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE4.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE4[EN]" ;
+    fw:bitRange "31:16" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.CLK_CTRL.CLK_CTRL_STATE4.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_B::CLK_CTRL::CLK_CTRL_STATE4[MODE]" ;
+    fw:bitRange "15:0" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[BUSY]" ;
+    fw:bitRange "8" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[DIV]" ;
+    fw:bitRange "4" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[DONE]" ;
+    fw:bitRange "7" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[EN]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[MODE]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[OVRD]" ;
+    fw:bitRange "6" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.REQ> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[REQ]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "REQ" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[SEL]" ;
+    fw:bitRange "5" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_B.DMA_CTRL.DMA_CTRL_SEL22.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_B::DMA_CTRL::DMA_CTRL_SEL22[STATUS]" ;
+    fw:bitRange "3" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_B.LINK_CTRL.LINK_CTRL_OVRD13.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::LINK_CTRL::LINK_CTRL_OVRD13[EN]" ;
+    fw:bitRange "31:0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.ACK> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[ACK]" ;
+    fw:bitRange "17" ;
+    reg:fieldName "ACK" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[BUSY]" ;
+    fw:bitRange "7" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.CLAMP_N> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[CLAMP_N]" ;
+    fw:bitRange "9" ;
+    reg:fieldName "CLAMP_N" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[DIV]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[DONE]" ;
+    fw:bitRange "4" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.DS> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[DS]" ;
+    fw:bitRange "15" ;
+    reg:fieldName "DS" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[EN]" ;
+    fw:bitRange "6" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.GATE_EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[GATE_EN]" ;
+    fw:bitRange "12" ;
+    reg:fieldName "GATE_EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.GATE_OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[GATE_OVRD]" ;
+    fw:bitRange "13" ;
+    reg:fieldName "GATE_OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.ISO_EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[ISO_EN]" ;
+    fw:bitRange "20" ;
+    reg:fieldName "ISO_EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[MODE]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[OVRD]" ;
+    fw:bitRange "5" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.PWROK> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[PWROK]" ;
+    fw:bitRange "11" ;
+    reg:fieldName "PWROK" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.PWR_DN> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[PWR_DN]" ;
+    fw:bitRange "19" ;
+    reg:fieldName "PWR_DN" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.PWR_UP> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[PWR_UP]" ;
+    fw:bitRange "18" ;
+    reg:fieldName "PWR_UP" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.REQ> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[REQ]" ;
+    fw:bitRange "8" ;
+    reg:fieldName "REQ" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.RESET_N> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[RESET_N]" ;
+    fw:bitRange "10" ;
+    reg:fieldName "RESET_N" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.RET> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[RET]" ;
+    fw:bitRange "16" ;
+    reg:fieldName "RET" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.SD> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[SD]" ;
+    fw:bitRange "14" ;
+    reg:fieldName "SD" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[SEL]" ;
+    fw:bitRange "3" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_B.MBX_CTRL.MBX_CTRL_MASK19.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_B::MBX_CTRL::MBX_CTRL_MASK19[STATUS]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25[BUSY]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "17" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25[DIV]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "1" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25[DONE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "18" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25[EN]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "3" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25[MODE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "12:5" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25[OVRD]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "2" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25[SEL]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "4" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_B.PWR_CTRL.PWR_CTRL_STATUS25.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_B::PWR_CTRL::PWR_CTRL_STATUS25[STATUS]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "16:13" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.ACK> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[ACK]" ;
+    fw:bitRange "7:5" ;
+    reg:fieldName "ACK" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[BUSY]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "4" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.CLAMP_N> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[CLAMP_N]" ;
+    fw:bitRange "31" ;
+    reg:fieldName "CLAMP_N" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[DIV]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "30" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[DONE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "28" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.DS> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[DS]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "2" ;
+    reg:fieldName "DS" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[EN]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "22" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.GATE_EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[GATE_EN]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "8" ;
+    reg:fieldName "GATE_EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.GATE_OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[GATE_OVRD]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "29" ;
+    reg:fieldName "GATE_OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.ISO_EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[ISO_EN]" ;
+    fw:bitRange "21" ;
+    reg:fieldName "ISO_EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[MODE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "10" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[OVRD]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "26" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.PWROK> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[PWROK]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "20" ;
+    reg:fieldName "PWROK" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.PWR_DN> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[PWR_DN]" ;
+    fw:bitRange "11" ;
+    reg:fieldName "PWR_DN" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.PWR_UP> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[PWR_UP]" ;
+    fw:bitRange "9" ;
+    reg:fieldName "PWR_UP" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.REQ> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[REQ]" ;
+    fw:bitRange "3" ;
+    reg:fieldName "REQ" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.RESET_N> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[RESET_N]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "25:23" ;
+    reg:fieldName "RESET_N" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.Reserved> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[Reserved]" ;
+    fw:bitRange "1:0" ;
+    reg:fieldName "Reserved" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.SD> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[SD]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "19:13" ;
+    reg:fieldName "SD" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[SEL]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "27" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV31.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV31[STATUS]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "12" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_B.RST_CTRL.RST_CTRL_DIV7.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::RST_CTRL::RST_CTRL_DIV7[EN]" ;
+    fw:bitRange "31:0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_B::SNS_CTRL::SNS_CTRL_CNTL16[DIV]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::SNS_CTRL::SNS_CTRL_CNTL16[EN]" ;
+    fw:bitRange "31" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_B::SNS_CTRL::SNS_CTRL_CNTL16[MODE]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_B.SNS_CTRL.SNS_CTRL_CNTL16.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_B::SNS_CTRL::SNS_CTRL_CNTL16[STATUS]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_B.SRAM_CTRL.SRAM_CTRL_CONFIG10.EN> a fw:RegisterField ;
+    rdfs:label "BLK_B::SRAM_CTRL::SRAM_CTRL_CONFIG10[EN]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_C::CLK_CTRL::CLK_CTRL_OVRD29[DIV]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "2" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::CLK_CTRL::CLK_CTRL_OVRD29[EN]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "31" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_C::CLK_CTRL::CLK_CTRL_OVRD29[MODE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "1" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD29.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_C::CLK_CTRL::CLK_CTRL_OVRD29[STATUS]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "0" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD5.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::CLK_CTRL::CLK_CTRL_OVRD5[EN]" ;
+    fw:bitRange "15:0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.CLK_CTRL.CLK_CTRL_OVRD5.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_C::CLK_CTRL::CLK_CTRL_OVRD5[MODE]" ;
+    fw:bitRange "31:16" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_C.DMA_CTRL.DMA_CTRL_DIV23.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_C::DMA_CTRL::DMA_CTRL_DIV23[DIV]" ;
+    fw:bitRange "15" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_C.DMA_CTRL.DMA_CTRL_DIV23.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::DMA_CTRL::DMA_CTRL_DIV23[EN]" ;
+    fw:bitRange "16" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.DMA_CTRL.DMA_CTRL_DIV23.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_C::DMA_CTRL::DMA_CTRL_DIV23[MODE]" ;
+    fw:bitRange "5:0" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_C.DMA_CTRL.DMA_CTRL_DIV23.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_C::DMA_CTRL::DMA_CTRL_DIV23[STATUS]" ;
+    fw:bitRange "14:6" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_C.LINK_CTRL.LINK_CTRL_SEL14.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::LINK_CTRL::LINK_CTRL_SEL14[EN]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.ACK> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[ACK]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "ACK" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[BUSY]" ;
+    fw:bitRange "8" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[DIV]" ;
+    fw:bitRange "4" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[DONE]" ;
+    fw:bitRange "7" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[EN]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[MODE]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[OVRD]" ;
+    fw:bitRange "6" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.REQ> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[REQ]" ;
+    fw:bitRange "9" ;
+    reg:fieldName "REQ" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[SEL]" ;
+    fw:bitRange "5" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_C.MBX_CTRL.MBX_CTRL_STATE20.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_C::MBX_CTRL::MBX_CTRL_STATE20[STATUS]" ;
+    fw:bitRange "3" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.ACK> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[ACK]" ;
+    fw:bitRange "5" ;
+    reg:fieldName "ACK" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.BUSY> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[BUSY]" ;
+    fw:bitRange "3" ;
+    reg:fieldName "BUSY" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[DIV]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.DONE> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[DONE]" ;
+    fw:bitRange "2" ;
+    reg:fieldName "DONE" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[EN]" ;
+    fw:bitRange "7" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[MODE]" ;
+    fw:bitRange "8" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.OVRD> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[OVRD]" ;
+    fw:bitRange "1" ;
+    reg:fieldName "OVRD" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.PWR_UP> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[PWR_UP]" ;
+    fw:bitRange "31:10" ;
+    reg:fieldName "PWR_UP" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.REQ> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[REQ]" ;
+    fw:bitRange "4" ;
+    reg:fieldName "REQ" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.SEL> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[SEL]" ;
+    fw:bitRange "9" ;
+    reg:fieldName "SEL" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG2.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG2[STATUS]" ;
+    fw:bitRange "6" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.DIV> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG26[DIV]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "1" ;
+    reg:fieldName "DIV" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG26[EN]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "2" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG26[MODE]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "4" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.Reserved> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG26[Reserved]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "31:5" ;
+    reg:fieldName "Reserved" .
+
+<https://example.org/fw/regdb/field:BLK_C.PWR_CTRL.PWR_CTRL_CONFIG26.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_C::PWR_CTRL::PWR_CTRL_CONFIG26[STATUS]" ;
+    dcterms:description "Generic control field of a made-up register." ;
+    fw:bitRange "0" ;
+    reg:fieldName "STATUS" .
+
+<https://example.org/fw/regdb/field:BLK_C.RST_CTRL.RST_CTRL_CNTL8.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::RST_CTRL::RST_CTRL_CNTL8[EN]" ;
+    fw:bitRange "3:0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.SNS_CTRL.SNS_CTRL_STATUS17.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::SNS_CTRL::SNS_CTRL_STATUS17[EN]" ;
+    fw:bitRange "8:1" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.SNS_CTRL.SNS_CTRL_STATUS17.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_C::SNS_CTRL::SNS_CTRL_STATUS17[MODE]" ;
+    fw:bitRange "0" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_C.SRAM_CTRL.SRAM_CTRL_MASK11.EN> a fw:RegisterField ;
+    rdfs:label "BLK_C::SRAM_CTRL::SRAM_CTRL_MASK11[EN]" ;
+    fw:bitRange "1:0" ;
+    reg:fieldName "EN" .
+
+<https://example.org/fw/regdb/field:BLK_C.SRAM_CTRL.SRAM_CTRL_MASK11.MODE> a fw:RegisterField ;
+    rdfs:label "BLK_C::SRAM_CTRL::SRAM_CTRL_MASK11[MODE]" ;
+    fw:bitRange "3:2" ;
+    reg:fieldName "MODE" .
+
+<https://example.org/fw/regdb/field:BLK_C.SRAM_CTRL.SRAM_CTRL_MASK11.STATUS> a fw:RegisterField ;
+    rdfs:label "BLK_C::SRAM_CTRL::SRAM_CTRL_MASK11[STATUS]" ;
+    fw:bitRange "6:5" ;
+    reg:fieldName "STATUS" .
+

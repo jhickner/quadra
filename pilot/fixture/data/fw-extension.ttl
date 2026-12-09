@@ -1,0 +1,144 @@
+@prefix fw: <https://example.org/fw/> .
+@prefix teamcode: <https://example.org/team/code/> .
+@prefix spec: <https://example.org/team/spec/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix lc: <https://example.org/lifecycle/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sdlc: <https://example.org/lifecycle/sdlc/> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+fw:Behavior a owl:Class ;
+    rdfs:label "Behavior" ;
+    skos:definition "A firmware behavior within a sub-feature. Requirements contribute to it." ;
+    rdfs:comment "One firmware behavior inside a feature spec; its requirements contribute to it." ;
+    rdfs:subClassOf lc:Spec .
+
+fw:precedes a owl:ObjectProperty, owl:TransitiveProperty ;
+    rdfs:label "precedes" ;
+    rdfs:comment "Requirement -> Requirement: the firmware carries out the subject before the object." ;
+    rdfs:subPropertyOf lc:relatedTo ;
+    rdfs:domain lc:Requirement ;
+    rdfs:range lc:Requirement .
+
+fw:uses a owl:ObjectProperty ;
+    rdfs:label "uses" ;
+    rdfs:comment "Requirement -> Behavior: the requirement is carried out as the behavior describes." ;
+    rdfs:subPropertyOf lc:relatedTo ;
+    rdfs:domain lc:Requirement ;
+    rdfs:range fw:Behavior .
+
+sdlc:partOf a owl:ObjectProperty ;
+    rdfs:label "part of" ;
+    rdfs:comment "Code -> the node it sits in: a span is part of its function (or of its file for file-scope code), a function of its file, a file of its folder module, a folder module of the source tree snapshot. Parents do not list their children." .
+
+fw:version a owl:DatatypeProperty ;
+    rdfs:label "version" ;
+    rdfs:comment "Document -> version string of the held copy, e.g. 1.1." ;
+    rdfs:domain lc:Document ;
+    rdfs:range xsd:string .
+
+fw:section a owl:DatatypeProperty ;
+    rdfs:label "section" ;
+    rdfs:comment "Source reference -> section number in its document, e.g. 9.2. The document links the reference by docstruct:hasSection." ;
+    rdfs:range xsd:string .
+
+fw:table a owl:DatatypeProperty ;
+    rdfs:label "table" ;
+    rdfs:comment "Source reference -> table number in its document, e.g. 90 for T90." ;
+    rdfs:range xsd:integer .
+
+fw:row a owl:DatatypeProperty ;
+    rdfs:label "row" ;
+    rdfs:comment "Source reference -> table row, counted from 1 at the header row." ;
+    rdfs:range xsd:integer .
+
+fw:page a owl:DatatypeProperty ;
+    rdfs:label "page" ;
+    rdfs:comment "Source reference -> page in the PDF rendition of its document (dcterms:hasFormat), counted from 1." ;
+    rdfs:range xsd:integer .
+
+fw:step a owl:DatatypeProperty ;
+    rdfs:label "step" ;
+    rdfs:comment "Source reference -> step label in the Step column of a cited row, e.g. 1.a." ;
+    rdfs:range xsd:string .
+
+fw:item a owl:DatatypeProperty ;
+    rdfs:label "list item" ;
+    rdfs:comment "Source reference -> numbered or bulleted list item in its section, counted from 1." ;
+    rdfs:range xsd:integer .
+
+fw:Feature a owl:Class ;
+    rdfs:label "Feature" ;
+    skos:definition "The root of a feature map, a tree that contains sub-features." ;
+    rdfs:comment "A firmware feature spec; the root of a feature map. Its sub-features hang off it by sdlc:contains." ;
+    rdfs:subClassOf lc:Spec .
+
+fw:SubFeature a owl:Class ;
+    rdfs:label "Sub-feature" ;
+    skos:definition "A part of a feature that contains behaviors." ;
+    rdfs:comment "One part of a firmware feature spec; its behaviors and requirements contribute to it." ;
+    rdfs:subClassOf lc:Spec .
+
+lc:Requirement skos:definition "A requirement that contributes to a behavior and is fulfilled by lines of generated firmware C code." .
+
+fw:Register a owl:Class ;
+    rdfs:label "Register" .
+
+fw:RegisterField a owl:Class ;
+    rdfs:label "Register field" .
+
+fw:RegisterAccess a owl:Class ;
+    rdfs:label "Register access" ;
+    skos:definition "One register or field access that a requirement states: the firmware writes it, reads it or leaves it unchanged, with the value, bit mask and condition when the requirement states them." .
+
+fw:access a owl:ObjectProperty ;
+    rdfs:label "access" ;
+    rdfs:comment "Requirement -> fw:RegisterAccess: a register or field access the requirement states. Each access belongs to one requirement." ;
+    rdfs:domain lc:Requirement ;
+    rdfs:range fw:RegisterAccess .
+
+fw:writes a owl:ObjectProperty ;
+    rdfs:label "writes" ;
+    rdfs:comment "fw:RegisterAccess -> register DB field or register: the firmware writes it; fw:value is the value written." ;
+    rdfs:domain fw:RegisterAccess .
+
+fw:reads a owl:ObjectProperty ;
+    rdfs:label "reads" ;
+    rdfs:comment "fw:RegisterAccess -> register DB field or register: the firmware reads it; fw:value is the value it waits for." ;
+    rdfs:domain fw:RegisterAccess .
+
+fw:leavesUnchanged a owl:ObjectProperty ;
+    rdfs:label "leaves unchanged" ;
+    rdfs:comment "fw:RegisterAccess -> register DB field or register: the firmware must not write it." ;
+    rdfs:domain fw:RegisterAccess .
+
+fw:value a owl:DatatypeProperty ;
+    rdfs:label "value" ;
+    rdfs:comment "fw:RegisterAccess -> the field or register value written or waited for, as the requirement states it." ;
+    rdfs:domain fw:RegisterAccess ;
+    rdfs:range xsd:string .
+
+fw:mask a owl:DatatypeProperty ;
+    rdfs:label "bit mask" ;
+    rdfs:comment "fw:RegisterAccess -> the bits of the field the access covers, when the requirement names single bits; fw:value is then the value of each of those bits." ;
+    rdfs:domain fw:RegisterAccess ;
+    rdfs:range xsd:string .
+
+fw:when a owl:DatatypeProperty ;
+    rdfs:label "when" ;
+    rdfs:comment "fw:RegisterAccess -> the step or condition at which the requirement makes this access." ;
+    rdfs:domain fw:RegisterAccess ;
+    rdfs:range xsd:string .
+
+spec:Component a owl:Class ;
+    rdfs:label "Component" ;
+    rdfs:isDefinedBy <https://example.org/team/spec/> .
+
+teamcode:CodeModule a owl:Class ;
+    rdfs:label "Code Module" ;
+    rdfs:isDefinedBy <https://example.org/team/code/> .
+
+teamcode:Function a owl:Class ;
+    rdfs:label "Function" ;
+    rdfs:isDefinedBy <https://example.org/team/code/> .

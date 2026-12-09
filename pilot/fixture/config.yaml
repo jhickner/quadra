@@ -1,0 +1,240 @@
+instance:
+  name: Example Firmware
+  subtitle: "https://example.org/fw"
+  base_iri: "https://example.org/"
+  graph_pattern: "https://example.org/fw/graph/{key}"
+  skolem_pattern: "https://example.org/fw/{module}/genid/{hash}"
+
+dev:
+  fixture_logins: true
+  reset: true
+  clock: true
+
+board: ontology-board
+core_module: core
+
+statuses:
+  draft: Draft
+  candidate: Candidate
+  provisional: Provisional
+  released: Released
+  deprecated: Deprecated
+
+modules:
+  core:
+    label: Core
+    steward: ontology-board
+    default_status: released
+    graphs:
+      shapes: {}
+  hw:
+    label: Hardware
+    steward: power-hw-owners
+    default_status: released
+    graphs:
+      regdb: {label: Register DB, steward: regdb-owners, marking: restricted}
+      power: {}
+  interface: {label: Interface, steward: interface-owners, default_status: released}
+  feature:
+    label: Feature
+    steward: feature-architects
+    default_status: provisional
+    graphs:
+      moda: {label: Module A feature graph, steward: moda-fw-owners, marking: spec-docs, agent_approvers: [moda-fw-agent]}
+  source:
+    label: Sources
+    steward: moda-fw-owners
+    default_status: released
+    graphs:
+      moda-code: {}
+      moda-docs: {marking: spec-docs}
+  external:
+    label: External vocabularies
+    steward: ontology-board
+    read_only: true
+    default_status: released
+    graphs:
+      lc: {}
+
+team_namespaces:
+  plat: {prefix: "https://example.org/team/", owner: plat-fw-team, default_status: draft}
+
+namespaces:
+  - {prefix: fw, iri: "https://example.org/fw/", module: core}
+  - {prefix: comp, iri: "https://example.org/fw/component/", module: hw, graph: power}
+  - {prefix: regdb, iri: "https://example.org/fw/regdb/", module: hw, graph: regdb}
+  - {prefix: reg, iri: "https://example.org/fw/reg/", module: hw, graph: regdb}
+  - {prefix: moda, iri: "https://example.org/fw/moda/", module: feature, graph: moda}
+  - {prefix: access, iri: "https://example.org/fw/moda/access/", module: feature, graph: moda}
+  - {prefix: order, iri: "https://example.org/fw/moda/order/", module: feature, graph: moda}
+  - {prefix: res, iri: "https://example.org/fw/moda/resolution/", module: feature, graph: moda}
+  - {prefix: term, iri: "https://example.org/fw/moda/term/", module: feature, graph: moda}
+  - {prefix: code, iri: "https://example.org/fw/moda/code/", module: source, graph: moda-code}
+  - {prefix: src, iri: "https://example.org/fw/moda/source/", module: source, graph: moda-docs}
+  - {prefix: plat, iri: "https://example.org/team/", team: plat}
+  - {prefix: platcode, iri: "https://example.org/team/code/", team: plat}
+  - {prefix: spec, iri: "https://example.org/team/spec/", team: plat}
+  - {prefix: plathw, iri: "https://example.org/team/hw/", team: plat}
+  - {prefix: lc, iri: "https://example.org/lifecycle/", module: external, graph: lc}
+  - {prefix: sdlc, iri: "https://example.org/lifecycle/sdlc/", module: external, graph: lc}
+  - {prefix: docstruct, iri: "https://example.org/lifecycle/sdlc/docstruct/", module: external, graph: lc}
+  - {prefix: doc, iri: "https://example.org/lifecycle/doc/", module: external, graph: lc}
+  - {prefix: role, iri: "https://example.org/lifecycle/role/", module: external, graph: lc}
+  - {prefix: lcex, iri: "https://example.org/lifecycle-example/", module: external, graph: lc}
+  - {prefix: shapes, iri: "https://example.org/fw/shapes/", module: core, graph: shapes}
+
+owner_groups:
+  ontology-board: {label: Ontology board}
+  regdb-owners: {label: RegDB team}
+  power-hw-owners: {label: Power HW team}
+  feature-architects: {label: Feature architects}
+  moda-fw-owners: {label: Module A firmware team}
+  interface-owners: {label: Interface team}
+  flow-owners: {label: Flow team}
+  plat-fw-team: {label: Platform firmware team}
+
+markings:
+  restricted: {label: Restricted, readers: [ontology-board, regdb-owners, power-hw-owners, moda-fw-owners]}
+  spec-docs: {label: Spec, readers: [ontology-board, moda-fw-owners, power-hw-owners, interface-owners, feature-architects]}
+
+roles:
+  contributor: {kind: human, can: [propose, comment]}
+  steward: {kind: human, can: [propose, approve, comment, release]}
+  agent: {kind: agent, can: [propose, comment_own]}
+  service: {kind: service, can: [propose, attach, checks]}
+
+people:
+  - {id: admin, name: Admin, title: Admin, role: steward, token: dev-admin, groups: [ontology-board, feature-architects, moda-fw-owners, regdb-owners]}
+  - {id: steward2, name: Second steward, title: Steward, role: steward, token: dev-steward2, groups: [regdb-owners, power-hw-owners]}
+  - {id: contributor, name: Contributor, title: Contributor, role: contributor, token: dev-contributor, groups: [plat-fw-team]}
+  - {id: moda-fw-agent, name: moda-fw-agent, role: agent, token: dev-moda-fw-agent, modules: [feature, source], groups: []}
+  - {id: fw-coverage, name: fw-coverage, role: agent, token: dev-fw-coverage, modules: [feature, source], groups: []}
+  - {id: regdb-ingest, name: regdb-ingest, role: service, token: dev-regdb-ingest, groups: []}
+  - {id: onto-demo, name: onto-demo, role: service, token: dev-onto-demo, groups: []}
+  - {id: code-linker, name: code-linker, role: service, token: dev-code-linker, groups: []}
+  - {id: coverage-ci, name: coverage-ci, role: service, token: dev-coverage-ci, groups: []}
+
+derived_graphs:
+  source/moda-code:
+    subject_namespaces: ["https://example.org/fw/moda/code/"]
+    predicates: ["https://example.org/lifecycle/fulfilledBy", "http://www.w3.org/ns/prov#wasDerivedFrom", "https://example.org/lifecycle/implementsSpec"]
+    object_namespaces: ["https://example.org/fw/moda/code/"]
+
+graph_policies:
+  - {name: Code links, graph: source/moda-code, review_required: false, writers: [code-linker], change_class: all}
+
+approval_rules:
+  - {name: Breaking changes, class: breaking, module: "*", approvers: [ontology-board]}
+  - {name: "Register DB, breaking", class: breaking, graph: hw/regdb, approvers: [regdb-owners], quorum: 2}
+  - {name: Clear or drop a graph, class: clear_or_drop, module: "*", approvers: [ontology-board]}
+
+standing_rules:
+  regdb-header-ingest:
+    name: Register DB ingest
+    author: regdb-ingest
+    graphs: [hw/regdb]
+    predicates: ["https://example.org/fw/reg/headerMnemonic", "https://example.org/fw/reg/width", "http://www.w3.org/2000/01/rdf-schema#label", "https://example.org/fw/hasField", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"]
+    object_namespaces: ["https://example.org/fw/regdb/", "https://example.org/fw/"]
+    retire_share_needs_person: 0.05
+
+required_checks:
+  - {name: fw-coverage, graphs: [feature/moda]}
+
+transitive_predicates: ["https://example.org/lifecycle/sdlc/partOf"]
+
+labels:
+  label: ["http://www.w3.org/2000/01/rdf-schema#label", "http://www.w3.org/2004/02/skos/core#prefLabel"]
+  definition: ["http://www.w3.org/2004/02/skos/core#definition", "https://example.org/lifecycle/description", "http://www.w3.org/2000/01/rdf-schema#comment"]
+
+typed_actions:
+  fw.setRequirementValue:
+    label: Change value
+    class: additive
+    params: {requirement: iri, property: iri, value: literal, source: iri}
+    template: |
+      DELETE { GRAPH $graph { $requirement $property ?old } }
+      INSERT { GRAPH $graph { $requirement $property $value . $requirement <http://www.w3.org/ns/prov#wasDerivedFrom> $source } }
+      WHERE { OPTIONAL { GRAPH $graph { $requirement $property ?old } } }
+  fw.attachSource:
+    label: Add citation
+    class: additive
+    params: {term: iri, source: iri}
+    template: |
+      INSERT DATA { GRAPH $graph { $term <http://www.w3.org/ns/prov#wasDerivedFrom> $source } }
+  fw.retireRequirement:
+    label: Retire requirement
+    class: breaking
+    params: {requirement: iri, reason: string}
+    template: |
+      DELETE { GRAPH $graph { $requirement <http://www.w3.org/2003/06/sw-vocab-status/ns#term_status> ?s } }
+      INSERT { GRAPH $graph { $requirement <http://www.w3.org/2002/07/owl#deprecated> true ; <http://www.w3.org/2003/06/sw-vocab-status/ns#term_status> "deprecated" ; <http://www.w3.org/2004/02/skos/core#historyNote> $reason } }
+      WHERE { OPTIONAL { GRAPH $graph { $requirement <http://www.w3.org/2003/06/sw-vocab-status/ns#term_status> ?s } } }
+
+source_kinds:
+  spec: {format: pdf, marking: spec-docs}
+  datasheet: {format: pdf, marking: restricted}
+  jira: {format: json}
+  header: {format: c-header}
+  code: {format: c-source}
+
+load_allowlist: []
+
+consumer_kinds:
+  code-span:
+    label: code span
+    adapter: data-links
+    class: "https://example.org/lifecycle/Code"
+  spec-span:
+    label: spec span
+    adapter: data-links
+    class: "https://example.org/lifecycle/sdlc/docstruct/Section"
+  flow-contract:
+    label: Flow contract
+    adapter: git-scan
+    path: "~/src/flow"
+    globs: ["*.ttl"]
+
+origins:
+  onto-demo: {label: onto-demo, url: "http://localhost:7362/changes/{client_ref}", action_handler: ""}
+
+code_links:
+  tag: '@(fact|omitted)\s+((?:[a-z]+:[A-Za-z0-9_.-]+\s*)+)'
+  repos:
+    pilot-fw:
+      label: Pilot firmware
+      code: "*.c"
+      tag_prefixes: {pf: "urn:pilot:fw:"}
+      ttl: "{work}/onto.ttl"
+      shipping:
+        source: "{work}/shipmap.src.yaml"
+        map: "{work}/shipmap.yaml"
+        tree: "git:{work}/fw@HEAD"
+        key_prefix: "pf:"
+        prune: [refs]
+        exempt: {sections: [none]}
+
+mcp:
+  agent:
+    tools: ["*"]
+    deny: [onto_config, onto_release, onto_rule_change, onto_migrate, "onto_admin_*", onto_post_check, onto_attach, onto_return, onto_audit]
+    sparql_update: false
+  contributor:
+    tools: ["*"]
+    deny: [onto_config, onto_release, onto_approve, onto_reject, onto_return, onto_migrate, "onto_admin_*", onto_post_check, onto_attach, onto_audit]
+    sparql_update: true
+  service:
+    tools: [onto_session, onto_search, onto_get, onto_facts, onto_resolve, onto_query, onto_sparql, onto_validate, onto_propose, onto_changesets,
+            onto_changeset_status, onto_post_check, onto_attach, "onto_artifact_*", onto_events, onto_head, onto_rules, onto_rule, "onto_code_*"]
+    sparql_update: false
+  steward:
+    tools: ["*"]
+    sparql_update: true
+
+limits:
+  human: {timeout_ms: 10000, max_patterns: 30, page_rows: 10000, max_cost: 50000000, concurrent: 4}
+  agent: {timeout_ms: 30000, max_patterns: 30, page_rows: 1000, max_cost: 50000000, concurrent: 2}
+  service: {timeout_ms: 600000, max_patterns: 100, page_rows: 100000, max_cost: 0, concurrent: 1}
+  search_page: 50
+
+artifacts: {backend: local, path: var/artifacts}
+embeddings: {endpoint: "", markings: []}

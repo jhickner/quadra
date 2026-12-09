@@ -1,0 +1,246 @@
+create extension if not exists pg_trgm with schema public;
+
+create table if not exists cs (
+  id bigserial primary key,
+  title text not null,
+  note text not null default '',
+  action text not null,
+  params jsonb not null default '{}',
+  update_text text not null default '',
+  class text not null default 'additive',
+  author text not null,
+  author_kind text not null default 'human',
+  model text,
+  prompt_hash text,
+  origin jsonb,
+  workspace bigint,
+  base_version bigint not null,
+  staged_head bigint,
+  status text not null,
+  review_note text not null default '',
+  edits jsonb not null default '[]',
+  adds integer not null default 0,
+  retires integer not null default 0,
+  edit_hash text not null default '',
+  graphs text[] not null default '{}',
+  subjects text[] not null default '{}',
+  checks jsonb not null default '[]',
+  checks_ok boolean not null default true,
+  required jsonb not null default '[]',
+  client_edits boolean not null default false,
+  standing_rule text,
+  ext_required text[] not null default '{}',
+  rules text[] not null default '{}',
+  gating text[] not null default '{shacl,rules}',
+  applied_version bigint,
+  created timestamptz not null,
+  updated timestamptz not null
+);
+create index if not exists cs_status on cs (status, updated);
+create index if not exists cs_subjects on cs using gin (subjects);
+
+create table if not exists cs_approval (
+  id bigserial primary key,
+  cs bigint not null,
+  person text not null,
+  groups text[] not null default '{}',
+  decision text not null,
+  hash text not null default '',
+  note text not null default '',
+  valid boolean not null default true,
+  at timestamptz not null
+);
+create index if not exists cs_approval_cs on cs_approval (cs);
+alter table cs_approval add column if not exists kind text not null default 'human';
+alter table cs_approval add column if not exists rule text;
+
+create table if not exists cs_check (
+  cs bigint not null,
+  name text not null,
+  state text not null,
+  summary text not null default '',
+  details_url text not null default '',
+  by text not null default '',
+  at timestamptz not null,
+  primary key (cs, name)
+);
+
+create table if not exists comment (
+  id bigserial primary key,
+  target text not null,
+  person text not null,
+  body text not null,
+  at timestamptz not null
+);
+create index if not exists comment_target on comment (target, at);
+
+create table if not exists watch (
+  person text not null,
+  target text not null,
+  primary key (person, target)
+);
+
+create table if not exists workspace (
+  id bigserial primary key,
+  name text not null,
+  author text not null,
+  status text not null default 'open',
+  applied_version bigint,
+  created timestamptz not null
+);
+
+create table if not exists release (
+  name text primary key,
+  version bigint not null,
+  by text not null,
+  at timestamptz not null
+);
+
+create table if not exists saved_query (
+  id bigserial primary key,
+  name text not null,
+  body text not null,
+  owner text not null,
+  owner_kind text not null default 'human',
+  scope text not null default '',
+  params jsonb not null default '[]',
+  created timestamptz not null
+);
+
+create table if not exists audit (
+  id bigserial primary key,
+  at timestamptz not null,
+  person text not null,
+  kind text not null,
+  model text,
+  prompt_hash text,
+  action text not null,
+  target text not null default '',
+  base_version bigint,
+  result text not null,
+  error text not null default ''
+);
+create index if not exists audit_at on audit (at desc);
+alter table audit add column if not exists rule text;
+
+create table if not exists event (
+  id bigserial primary key,
+  at timestamptz not null,
+  kind text not null,
+  cs bigint,
+  version bigint,
+  origin_app text,
+  data jsonb not null default '{}'
+);
+
+create table if not exists app_config (
+  id serial primary key,
+  yaml text not null,
+  hash text not null,
+  by text not null,
+  at timestamptz not null
+);
+
+create table if not exists vmeta (
+  version bigint primary key,
+  cs bigint,
+  title text not null,
+  author text not null,
+  action text not null,
+  kind text not null default 'change',
+  graphs text[] not null default '{}',
+  adds integer not null default 0,
+  retires integer not null default 0,
+  config integer,
+  at timestamptz not null
+);
+
+create table if not exists ix (
+  term bigint primary key,
+  iri text not null,
+  qname text,
+  label text not null,
+  definition text not null default '',
+  types text[] not null default '{}',
+  prefix text not null default '',
+  graph text not null default '',
+  status text not null default '',
+  owner text not null default '',
+  marking text not null default '',
+  replaced_by text,
+  since bigint,
+  search tsvector
+);
+create index if not exists ix_search on ix using gin (search);
+create index if not exists ix_label_trgm on ix using gin (lower(label) gin_trgm_ops);
+create index if not exists ix_iri_trgm on ix using gin (lower(iri) gin_trgm_ops);
+create index if not exists ix_types on ix using gin (types);
+
+create table if not exists approval_rule (
+  id serial primary key,
+  name text not null,
+  pattern text not null,
+  change_class text not null default 'all',
+  writer_kinds text[] not null default '{}',
+  writers text[] not null default '{}',
+  review_required boolean not null default true,
+  approver_group text,
+  quorum integer not null default 1,
+  checks text[] not null default '{shacl,rules}',
+  predicates text[] not null default '{}',
+  object_namespaces text[] not null default '{}',
+  retire_share real,
+  active boolean not null default true,
+  origin text not null default 'config',
+  created timestamptz not null,
+  created_by text not null,
+  updated timestamptz not null,
+  cs bigint
+);
+
+alter table approval_rule add column if not exists agent_approvers text[] not null default '{}';
+
+create table if not exists admin_mark (
+  name text primary key,
+  version bigint not null,
+  data jsonb not null,
+  at timestamptz not null
+);
+
+create unique index if not exists ix_iri on ix (iri);
+create index if not exists ix_label on ix (label);
+create index if not exists ix_label_lower on ix (lower(label));
+create index if not exists ix_since on ix (since desc nulls last);
+create index if not exists ix_status on ix (status, marking);
+create index if not exists ix_def_trgm on ix using gin (lower(definition) gin_trgm_ops);
+
+create table if not exists ix_ns (
+  base text primary key,
+  prefix text not null,
+  gkey text not null,
+  owner text not null,
+  marking text not null,
+  status text not null
+);
+
+create table if not exists ix_pfx (
+  base text primary key,
+  name text not null
+);
+
+create table if not exists ix_state (
+  id integer primary key default 1,
+  version bigint not null,
+  config text not null
+);
+
+
+
+create index if not exists quad_head_spo on quad_head (s, p, o);
+create index if not exists edit_s on edit (s, version);
+create index if not exists edit_vkey on edit (version, s, p, o, g, seq);
+create index if not exists edit_key on edit (s, p, o, g, version, seq);
+create index if not exists watch_target on watch (target);
+create index if not exists quad_source_quad on quad_source (quad);
+create index if not exists comment_target_id on comment (target, id);
+create index if not exists release_version on release (version);

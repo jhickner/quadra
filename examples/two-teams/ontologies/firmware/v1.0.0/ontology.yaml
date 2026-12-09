@@ -1,0 +1,7 @@
+name: firmware
+label: Firmware ontology
+prefix: fw
+namespace: "https://example.org/onto/firmware#"
+files: [firmware.ttl, shapes.ttl]
+imports:
+  - {repo: ../upper, tag: v1.0.0}

@@ -1,0 +1,228 @@
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix fw: <https://example.org/fw/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix src: <https://example.org/fw/moda/source/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+src:module-a-spec dcterms:hasFormat src:module-a-spec-pdf .
+
+src:rail-up-clear-gating-override fw:page 90 .
+
+src:spec-bus-check-38 fw:page 89 .
+
+src:spec-bus-clear-40 fw:page 89 .
+
+src:spec-bus-disable-86 fw:page 93 .
+
+src:spec-bus-gate-2 fw:page 90 .
+
+src:spec-bus-up-79 fw:page 94 .
+
+src:spec-cache-check-53 fw:page 94 .
+
+src:spec-cache-set-23 fw:page 89 .
+
+src:spec-cache-set-82 fw:page 94 .
+
+src:spec-clock-down-73 fw:page 93 .
+
+src:spec-clock-enable-22 fw:page 89 .
+
+src:spec-clock-gate-63 fw:page 91 .
+
+src:spec-clock-release-31 fw:page 89 .
+
+src:spec-clock-set-7 fw:page 91 .
+
+src:spec-dma-check-71 fw:page 94 .
+
+src:spec-dma-disable-54 fw:page 94 .
+
+src:spec-dma-down-3 fw:page 94 .
+
+src:spec-dma-gate-41 fw:page 89 .
+
+src:spec-dma-gate-93 fw:page 93 .
+
+src:spec-dma-latch-24 fw:page 89 .
+
+src:spec-dma-poll-76 fw:page 94 .
+
+src:spec-dma-report-20 fw:page 90 .
+
+src:spec-dma-set-81 fw:page 94 .
+
+src:spec-dma-up-13 fw:page 90 .
+
+src:spec-dma-up-49 fw:page 89 .
+
+src:spec-dma-wait-5 fw:page 94 .
+
+src:spec-dma-wait-87 fw:page 93 .
+
+src:spec-fabric-check-65 fw:page 94 .
+
+src:spec-fabric-enable-6 fw:page 94 .
+
+src:spec-fabric-poll-1 fw:page 88 .
+
+src:spec-fabric-wait-78 fw:page 94 .
+
+src:spec-fault-clear-75 fw:page 93 .
+
+src:spec-fault-release-90 fw:page 93 .
+
+src:spec-fault-report-4 fw:page 91 .
+
+src:spec-fault-sample-2 fw:page 94 .
+
+src:spec-fuse-gate-72 fw:page 94 .
+
+src:spec-fuse-hold-3 fw:page 91 .
+
+src:spec-fuse-poll-68 fw:page 94 .
+
+src:spec-fuse-retry-67 fw:page 94 .
+
+src:spec-fuse-sample-46 fw:page 89 .
+
+src:spec-isolation-check-26 fw:page 90 .
+
+src:spec-isolation-disable-83 fw:page 89 .
+
+src:spec-isolation-down-74 fw:page 93 .
+
+src:spec-isolation-release-2 fw:page 91 .
+
+src:spec-isolation-report-3 fw:page 88 .
+
+src:spec-link-clear-15 fw:page 90 .
+
+src:spec-link-enable-39 fw:page 89 .
+
+src:spec-link-sample-60 fw:page 92 .
+
+src:spec-mailbox-check-27 fw:page 90 .
+
+src:spec-mailbox-check-42 fw:page 89 .
+
+src:spec-mailbox-clear-30 fw:page 89 .
+
+src:spec-mailbox-gate-33 fw:page 89 .
+
+src:spec-mailbox-latch-89 fw:page 93 .
+
+src:spec-queue-check-44 fw:page 89 .
+
+src:spec-queue-poll-18 fw:page 90 .
+
+src:spec-queue-release-32 fw:page 89 .
+
+src:spec-queue-release-47 fw:page 89 .
+
+src:spec-queue-retry-4 fw:page 91 .
+
+src:spec-queue-up-59 fw:page 92 .
+
+src:spec-rail-clear-1 fw:page 92 .
+
+src:spec-rail-hold-4 fw:page 94 .
+
+src:spec-rail-retry-56 fw:page 92 .
+
+src:spec-rail-sample-21 fw:page 89 .
+
+src:spec-regulator-check-5 fw:page 88 .
+
+src:spec-regulator-down-64 fw:page 93 .
+
+src:spec-regulator-down-91 fw:page 93 .
+
+src:spec-regulator-poll-70 fw:page 94 .
+
+src:spec-regulator-poll-94 fw:page 93 .
+
+src:spec-reset-check-84 fw:page 93 .
+
+src:spec-reset-enable-1 fw:page 91 .
+
+src:spec-reset-gate-62 fw:page 92 .
+
+src:spec-reset-poll-50 fw:page 89 .
+
+src:spec-reset-poll-6 fw:page 91 .
+
+src:spec-reset-report-55 fw:page 92 .
+
+src:spec-reset-sample-88 fw:page 93 .
+
+src:spec-sensor-disable-34 fw:page 89 .
+
+src:spec-sensor-gate-36 fw:page 89 .
+
+src:spec-sensor-gate-80 fw:page 94 .
+
+src:spec-sensor-hold-52 fw:page 89 .
+
+src:spec-sensor-poll-8 fw:page 91 .
+
+src:spec-sensor-release-57 fw:page 92 .
+
+src:spec-sensor-up-35 fw:page 89 .
+
+src:spec-sram-disable-69 fw:page 94 .
+
+src:spec-sram-retry-58 fw:page 92 .
+
+src:spec-sram-set-5 fw:page 91 .
+
+src:spec-sram-set-9 fw:page 91 .
+
+src:spec-sram-up-51 fw:page 89 .
+
+src:spec-standby-up-85 fw:page 93 .
+
+src:spec-standby-wait-17 fw:page 90 .
+
+src:spec-tile-check-43 fw:page 89 .
+
+src:spec-tile-check-45 fw:page 89 .
+
+src:spec-tile-enable-37 fw:page 89 .
+
+src:spec-tile-gate-77 fw:page 94 .
+
+src:spec-tile-hold-66 fw:page 94 .
+
+src:spec-tile-set-16 fw:page 90 .
+
+src:spec-tile-wait-7 fw:page 88 .
+
+src:spec-timer-check-25 fw:page 89 .
+
+src:spec-timer-latch-28 fw:page 89 .
+
+src:spec-timer-release-10 fw:page 91 .
+
+src:spec-timer-release-61 fw:page 92 .
+
+src:spec-timer-sample-11 fw:page 91 .
+
+src:spec-timer-up-19 fw:page 90 .
+
+src:spec-timer-wait-48 fw:page 89 .
+
+src:spec-wake-clear-95 fw:page 89 .
+
+src:spec-wake-down-92 fw:page 93 .
+
+src:spec-wake-report-12 fw:page 90 .
+
+src:spec-wake-retry-29 fw:page 89 .
+
+src:module-a-spec-pdf a prov:Entity ;
+    rdfs:label "Module A Architecture Spec (PDF)" ;
+    dcterms:format "Made-up note about the block clock of block 3." ;
+    prov:value "sha256:ca5b8c3b457fc6cf369ad2450fed513b86dc0626ea86e23275819db35989e238" .
+

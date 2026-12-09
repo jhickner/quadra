@@ -1,0 +1,136 @@
+@prefix doc: <https://example.org/lifecycle/doc/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix lc: <https://example.org/lifecycle/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix role: <https://example.org/lifecycle/role/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+lc: a owl:Ontology ;
+    rdfs:label "Lifecycle Ontology" .
+
+lc:Code a owl:Class,
+        lc:Artifact ;
+    rdfs:label "Code" ;
+    rdfs:comment "Source code artefact." ;
+    rdfs:subClassOf lc:Artifact .
+
+lc:JiraIssue a owl:Class ;
+    rdfs:label "Jira Issue" ;
+    rdfs:comment "A tracked work item in the Jira issue tracker. Can represent an Activity (Story, Task, Sub-task) or a Deliverable (Epic, Feature). Distinct from lc:Issue (a blocking problem): a JiraIssue is a planned unit of tracked work, not necessarily a problem." ;
+    rdfs:subClassOf lc:Concept .
+
+lc:contributesToSpec a owl:ObjectProperty ;
+    rdfs:label "contributes to spec" ;
+    rdfs:comment "Requirement → Spec: the downstream formal contract this Requirement helps define." ;
+    rdfs:domain lc:Requirement .
+
+lc:definedIn a owl:DatatypeProperty ;
+    rdfs:label "defined in" ;
+    rdfs:comment "File path where the concept is defined." ;
+    rdfs:domain lc:Concept ;
+    rdfs:range xsd:string .
+
+lc:description a owl:DatatypeProperty ;
+    rdfs:label "description" ;
+    rdfs:comment "Human-readable description." ;
+    rdfs:domain lc:Concept ;
+    rdfs:range xsd:string .
+
+doc:Glossary a owl:Class,
+        lc:Document ;
+    rdfs:label "Glossary" ;
+    rdfs:comment "Domain terms, acronyms, definitions." ;
+    rdfs:subClassOf lc:Document .
+
+lc:fulfilledBy a owl:ObjectProperty ;
+    rdfs:label "fulfilled by" ;
+    rdfs:comment "A Spec is fulfilled by the implementation that realizes it. Range is lc:Concept so it can point at any deliverable, such as code or a release." ;
+    rdfs:domain lc:Spec ;
+    rdfs:range lc:Concept .
+
+lc:hasClarificationLoop a owl:ObjectProperty ;
+    rdfs:label "has clarification loop" ;
+    rdfs:domain lc:Requirement ;
+    rdfs:range lc:ClarificationLoop .
+
+lc:implementsSpec a owl:ObjectProperty ;
+    rdfs:label "implements spec" ;
+    rdfs:comment "Inverse of lc:fulfilledBy. Declare on the implementation side when that direction is the natural read." ;
+    rdfs:domain lc:Concept ;
+    rdfs:range lc:Spec .
+
+lc:lineRange a owl:DatatypeProperty ;
+    rdfs:label "line range" ;
+    rdfs:comment "Line range in source file (e.g. '120-280')." ;
+    rdfs:domain lc:Concept ;
+    rdfs:range xsd:string .
+
+lc:loopAnswer a owl:DatatypeProperty ;
+    rdfs:label "loop answer" ;
+    rdfs:domain lc:ClarificationLoop ;
+    rdfs:range xsd:string .
+
+lc:loopQuestion a owl:DatatypeProperty ;
+    rdfs:label "loop question" ;
+    rdfs:domain lc:ClarificationLoop ;
+    rdfs:range xsd:string .
+
+lc:referencesDoc a owl:ObjectProperty ;
+    rdfs:label "references document" ;
+    rdfs:comment "Concept references a document." ;
+    rdfs:domain lc:Concept ;
+    rdfs:range lc:Document .
+
+lc:relatedTo a owl:ObjectProperty ;
+    rdfs:label "related to" ;
+    rdfs:comment "General semantic relationship between concepts." ;
+    rdfs:domain lc:Concept ;
+    rdfs:range lc:Concept .
+
+role:OntologyReviewer a owl:Class ;
+    rdfs:label "Ontology Reviewer" ;
+    rdfs:comment "Validates ontology consistency, completeness, and drift." ;
+    rdfs:subClassOf lc:Critic .
+
+lc:Critic a owl:Class,
+        lc:Agent ;
+    rdfs:label "Critic" ;
+    rdfs:comment "Agent that reviews outputs against standards." ;
+    rdfs:subClassOf prov:SoftwareAgent,
+        lc:Agent .
+
+lc:Agent a owl:Class ;
+    rdfs:label "Agent" ;
+    rdfs:comment "An AI agent definition that performs a role in the development lifecycle." ;
+    rdfs:subClassOf lc:Concept .
+
+lc:Requirement a owl:Class ;
+    rdfs:label "Requirement" ;
+    rdfs:comment "An elaborated, testable statement derived from an Intent and contributing to a Spec. Distinct from Intent (human-stated outcome, often vague) and Spec (formal contract)." .
+
+lc:Spec a owl:Class,
+        lc:Artifact ;
+    rdfs:label "Specification" ;
+    rdfs:comment "A formal specification." ;
+    rdfs:subClassOf lc:Artifact .
+
+lc:ClarificationLoop a owl:Class ;
+    rdfs:label "Clarification Loop" ;
+    rdfs:comment "One Q&A round between a requirements agent and a human (or upstream agent) that resolves ambiguity in a Requirement. Counting these is one of the most diagnostic signals of requirements quality." .
+
+lc:Document a owl:Class ;
+    rdfs:label "Document" ;
+    rdfs:comment "A knowledge artefact — spec, guide, rule, index." ;
+    rdfs:subClassOf lc:Concept .
+
+lc:Artifact a owl:Class ;
+    rdfs:label "Artifact" ;
+    rdfs:comment "A produced work product — code, ticket, test, spec draft." ;
+    rdfs:subClassOf prov:Entity,
+        lc:Concept .
+
+lc:Concept a owl:Class ;
+    rdfs:label "Concept" ;
+    rdfs:comment "Any named semantic concept within the lifecycle vocabulary or a project." .
+

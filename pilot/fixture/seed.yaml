@@ -1,0 +1,95 @@
+start: "2026-11-09T15:00:00+00:00"
+steps:
+  - do: migrate
+    as: admin
+    items:
+      - {message: "Import external vocabularies", files: [lifecycle.ttl, sdlc.ttl]}
+      - {message: "Import core vocabulary, shapes and register DB", files: [fw-extension.ttl, shapes.ttl, registers.ttl]}
+      - {message: "Import Module A feature map", files: [moda-features.ttl], derived: exclude}
+  - do: import
+    as: code-linker
+    file: moda-features.ttl
+    derived: only
+    title: "Link Module A requirements to code"
+  - do: release
+    name: "2026.11-rc1"
+    as: admin
+  - do: query
+    as: admin
+    name: requirements-by-spec
+    body: |
+      PREFIX lc: <https://example.org/lifecycle/>
+      PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+      SELECT ?req ?label ?spec WHERE {
+        ?req a lc:Requirement ;
+             rdfs:label ?label ;
+             lc:contributesToSpec ?spec .
+      } ORDER BY ?spec ?label
+  - do: query
+    as: admin
+    name: requirements-without-code
+    body: |
+      PREFIX lc: <https://example.org/lifecycle/>
+      SELECT ?req WHERE {
+        ?req a lc:Requirement .
+        FILTER NOT EXISTS { ?req lc:fulfilledBy ?code }
+      }
+  - do: query
+    as: steward2
+    name: register-widths
+    body: |
+      PREFIX fw: <https://example.org/fw/>
+      PREFIX reg: <https://example.org/fw/reg/>
+      SELECT ?reg ?width (COUNT(?f) AS ?fields) WHERE {
+        ?reg a fw:Register ; reg:width ?width ; fw:hasField ?f .
+      } GROUP BY ?reg ?width ORDER BY DESC(?fields)
+  - do: query
+    as: moda-fw-agent
+    name: ordering-rules
+    body: |
+      PREFIX fw: <https://example.org/fw/>
+      SELECT ?a ?b WHERE { ?a fw:precedes ?b }
+  - advance_ms: 3600000
+  - do: propose
+    as: moda-fw-agent
+    action: setValue
+    params:
+      term: "https://example.org/fw/moda/rail-up-gating"
+      property: "http://www.w3.org/2000/01/rdf-schema#label"
+      value: "Enable core array clock gating in debug builds"
+    note: "Label now names the debug-only condition from the description."
+    meta: {model: claude-sonnet, prompt_hash: "9f2c41d0"}
+    comments:
+      - {as: moda-fw-agent, body: "The description limits this to debug builds; the old label did not say so."}
+      - {as: admin, body: "Checking the debug build flags before approving.", advance_ms: 600000}
+  - advance_ms: 1800000
+  - do: propose
+    as: steward2
+    action: deprecate
+    params:
+      term: "https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_SD"
+      replacedBy: "https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_DS"
+      reason: "PD_SD merged into PD_DS in the rev B register map."
+  - advance_ms: 900000
+  - do: propose
+    as: fw-coverage
+    action: attachSource
+    params:
+      term: "https://example.org/fw/moda/cg-fine"
+      source: "https://example.org/fw/moda/source/clock-gating-note"
+    origin: {app: onto-demo, client_ref: "chg-0042"}
+    meta: {model: claude-opus, prompt_hash: "51ab77e3"}
+    checks:
+      - {as: coverage-ci, name: fw-coverage, state: success, summary: "1,682 lines mapped, 0 new gaps"}
+  - advance_ms: 900000
+  - do: propose
+    as: contributor
+    action: createTerm
+    params:
+      iri: "https://example.org/team/spec/RailSettleLimit"
+      type: "https://example.org/lifecycle/Requirement"
+      label: "Rail settle limit"
+      definition: "Maximum time firmware waits for a rail to reach regulation before reporting a fault."
+  - do: watch
+    as: admin
+    target: "https://example.org/fw/moda/rail-up-gating"

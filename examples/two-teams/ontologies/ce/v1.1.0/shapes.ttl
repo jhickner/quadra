@@ -1,0 +1,12 @@
+@prefix ce: <https://example.org/onto/ce#> .
+@prefix up: <https://example.org/onto/upper#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+ce:TicketShape a sh:NodeShape ; rdfs:label "Ticket" ; sh:targetClass ce:Ticket ;
+  sh:property [ sh:path rdfs:label ; sh:minCount 1 ] ;
+  sh:property [ sh:path ce:severity ; sh:minCount 1 ; sh:maxCount 1 ; sh:class ce:Severity ] ;
+  sh:property [ sh:path up:observedIn ; sh:minCount 1 ; sh:maxCount 1 ; sh:message "A ticket names exactly one release it was observed in" ] ;
+  sh:property [ sh:path ce:hasLog ; sh:minCount 1 ; sh:message "Every ticket carries a diagnostic log" ] .
+ce:LogShape a sh:NodeShape ; rdfs:label "Diagnostic log" ; sh:targetClass ce:DiagnosticLog ;
+  sh:property [ sh:path ce:reportedVersion ; sh:minCount 1 ; sh:maxCount 1 ] .

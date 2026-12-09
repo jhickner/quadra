@@ -1,0 +1,23 @@
+start: "2026-11-03T15:00:00+00:00"
+steps:
+  - do: migrate
+    as: lead
+    items:
+      - {message: "Load diagnostic logs", files: [logs.ttl]}
+      - {message: "Load tickets", files: [tickets.ttl]}
+  - do: query
+    as: lead
+    name: tickets-by-release
+    body: |
+      PREFIX up: <https://example.org/onto/upper#>
+      SELECT ?release (COUNT(?t) AS ?tickets) WHERE { ?t up:observedIn ?release } GROUP BY ?release ORDER BY ?release
+  - advance_ms: 3600000
+  - do: propose
+    as: triage-agent
+    action: addValue
+    params:
+      term: "https://example.org/data/ce/ticket/T-1003"
+      property: "https://example.org/onto/ce#similarTo"
+      value: "https://example.org/data/ce/ticket/T-1001"
+    note: "Both tickets show a power rail held high after a state change."
+    meta: {model: example-model, prompt_hash: "0a1b2c3d"}

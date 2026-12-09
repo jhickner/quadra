@@ -1,0 +1,2577 @@
+import argparse
+from urllib.parse import parse_qs, urlparse
+import asyncio
+import hashlib
+import json
+import os
+import re
+import shutil
+import urllib.parse
+import subprocess
+import sys
+import time
+
+import httpx
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PY = os.path.join(ROOT, ".venv", "bin", "python")
+SHOTS = os.path.join(ROOT, "var", "pilot")
+T0 = "2026-11-11T16:00:00+00:00"
+GROUPS = ["api", "rules", "reindex", "notfound", "ui", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks"]
+
+FAILS = []
+PASSES = [0]
+
+
+def check(cond, what):
+    if cond:
+        PASSES[0] += 1
+    else:
+        FAILS.append(what)
+        print("  FAIL", what, flush=True)
+    return cond
+
+
+def port_free(port):
+    r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    return not r.stdout.strip()
+
+
+class Api:
+    def __init__(self, base):
+        self.base = base
+        self.c = {}
+
+    def as_(self, token, **h):
+        key = (token, tuple(sorted(h.items())))
+        if key not in self.c:
+            hd = {"Authorization": f"Bearer {token}"}
+            hd.update(h)
+            self.c[key] = httpx.AsyncClient(base_url=self.base, headers=hd, timeout=60)
+        return self.c[key]
+
+    async def close(self):
+        for c in self.c.values():
+            await c.aclose()
+
+
+async def j(r):
+    try:
+        return r.json()
+    except Exception:
+        return {"_text": r.text}
+
+
+FIXTURE_CONFIG = "pilot/fixture/config.yaml"
+SEEDS = {"pilot": (FIXTURE_CONFIG, "pilot/fixture"), "dgs_fw": ("examples/two-teams/firmware.yaml", "examples/two-teams/firmware"),
+         "dgs_ce": ("examples/two-teams/ce.yaml", "examples/two-teams/ce")}
+TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "teammcp", "pin", "deploy", "vector"]
+
+
+def seed_hash(schema="pilot"):
+    cfg, ex = SEEDS[schema]
+    h = hashlib.sha256()
+    extra = ["onto/ontology.py", "onto/catalog.py"] if schema != "pilot" else []
+    for rel in [cfg, ex + "/seed.yaml", "onto/schema.sql", "onto/seed.py", "onto/changes.py", "onto/rules.py", "onto/config.py", "build/bin/onto-engine"] + extra:
+        with open(os.path.join(ROOT, rel), "rb") as f:
+            h.update(f.read())
+    for sub in ("data", "files"):
+        d = os.path.join(ROOT, ex, sub)
+        for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            with open(os.path.join(d, n), "rb") as f:
+                h.update(f.read())
+    if schema != "pilot":
+        od = os.path.join(ROOT, "examples/two-teams/ontologies")
+        for dp, dn, fn in sorted(os.walk(od)):
+            dn.sort()
+            for n in sorted(fn):
+                h.update(os.path.relpath(os.path.join(dp, n), od).encode())
+                with open(os.path.join(dp, n), "rb") as f:
+                    h.update(f.read())
+    return h.hexdigest()[:16]
+
+
+async def ensure_seed(env, db, schema="pilot"):
+    import psycopg
+    cfg, ex = SEEDS[schema]
+    want = seed_hash(schema)
+    have = None
+    try:
+        with psycopg.connect(db, autocommit=True) as c:
+            r = c.execute(f"select val from {schema}.meta where key = 'pilot_seed'").fetchone()
+            have = r[0] if r else None
+    except Exception:
+        have = None
+    if have == want:
+        return False
+    print(f"seeding {schema} schema", flush=True)
+    await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", schema, "--config", cfg, "init", "--reset", "--example", ex], cwd=ROOT, env=env,
+                            check=True, stdout=subprocess.DEVNULL)
+    with psycopg.connect(db, autocommit=True) as c:
+        c.execute(f"insert into {schema}.meta values ('pilot_seed', %s) on conflict (key) do update set val = excluded.val", (want,))
+        c.execute(f"delete from {schema}.admin_mark where name <> 'seed'")
+    return True
+
+
+async def wait_ready(pg, view, after):
+    try:
+        await pg.wait_for_function(
+            "([v, a]) => { const r = document.documentElement.dataset.ready || ''; const [n, s] = r.split(':'); return n === v && +s > a; }",
+            arg=[view, after], timeout=8000)
+    except Exception:
+        cur = await pg.evaluate("document.documentElement.dataset.ready")
+        err = await pg.evaluate("(document.querySelector('.banner.red, .err, .qerr') || {}).textContent || ''")
+        raise RuntimeError(f"waiting for {view} after {after} at {pg.url}: ready={cur} {err}")
+
+
+async def seq(pg):
+    r = await pg.evaluate("document.documentElement.dataset.ready || ':0'")
+    return int(r.split(":")[1] or 0)
+
+
+async def nav(pg, base, path, view):
+    s = await seq(pg)
+    await pg.goto(base + path)
+    await wait_ready(pg, view, 0 if s == 0 else -1)
+
+
+async def click_wait(pg, selector, view):
+    s = await seq(pg)
+    await pg.click(selector)
+    await wait_ready(pg, view, s)
+
+
+async def g_notfound(A, base):
+    tb = A.as_("dev-admin")
+    for m, path in [("GET", "/api/export"), ("GET", "/api/nonexistent"), ("POST", "/api/nope/deeper"), ("DELETE", "/api/x"), ("GET", "/sparql/extra")]:
+        r = await tb.request(m, path)
+        b = await j(r)
+        check(r.status_code == 404 and r.headers.get("content-type", "").startswith("application/json") and isinstance(b, dict) and b.get("error") == "not found", f"notfound: {m} {path} -> 404 JSON ({r.status_code} {r.headers.get('content-type')})")
+    r = await tb.post("/api/changesets/counts")
+    b = await j(r)
+    check(r.status_code == 405 and isinstance(b, dict) and "error" in b, f"notfound: POST on GET-only API route -> 405 JSON ({r.status_code})")
+    r = await tb.get("/api/changesets/counts")
+    check(r.status_code == 200 and r.headers.get("content-type", "").startswith("application/json"), "notfound: known API route still answers")
+    for path, params, param in [("/api/diff", {"to": 1}, "from"), ("/api/diff", {"from": 0}, "to"), ("/api/diff", {"from": "x", "to": 1}, "from"),
+                                ("/api/diff", {"from": 0, "to": 99999}, "to"), ("/api/diff", {"from": -1, "to": 1}, "from"), ("/api/diff", {"from": 0, "to": 1, "size": "big"}, "size"),
+                                ("/api/diff", {"from": 0, "to": 1, "after": "1.2"}, "after"), ("/api/diff/count", {"from": 0}, "to"), ("/api/diff/count", {"from": 0, "to": "y"}, "to")]:
+        r = await tb.get(path, params=params)
+        b = await j(r)
+        check(r.status_code == 400 and r.headers.get("content-type", "").startswith("application/json") and isinstance(b, dict) and b.get("error") and b.get("param") == param,
+              f"notfound: {path} {params} -> 400 JSON param={param} ({r.status_code} {b})")
+    r = await tb.get("/api/diff", params={"from": 0, "to": 1, "size": 5})
+    b = await j(r)
+    check(r.status_code == 200 and len(b["items"]) <= 5, "notfound: valid diff still answers")
+    for path in ("/audit", "/terms/x/y"):
+        r = await tb.get(path)
+        check(r.status_code == 200 and "text/html" in r.headers.get("content-type", ""), f"notfound: SPA fallback serves {path}")
+    r = await tb.get("/sparql", params={"query": "ASK {}"}, headers={"Accept": "application/sparql-results+json"})
+    check(r.status_code == 200, f"notfound: /sparql endpoint still answers ({r.status_code})")
+
+
+async def g_api(A, base):
+    tb = A.as_("dev-admin")
+    km = A.as_("dev-steward2")
+    av = A.as_("dev-contributor")
+    ag = A.as_("dev-moda-fw-agent", **{"X-Onto-Model": "pilot-model", "X-Onto-Prompt-Hash": "abc123"})
+    ci = A.as_("dev-coverage-ci")
+    cl = A.as_("dev-code-linker")
+    rg = A.as_("dev-regdb-ingest")
+    od = A.as_("dev-onto-demo")
+    s = await j(await tb.get("/api/session"))
+    check(s["instance"]["name"] == "Example Firmware" and s["person"]["board"], "session: instance name from config, admin on board")
+    head0 = s["head"]
+    r = await j(await tb.get("/api/search", params={"q": "rail", "prefix": "moda"}))
+    check(r["total"] > 0 and all(i["prefix"] == "moda" for i in r["items"]), "search: prefix filter")
+    check(any(f["value"] == "moda" for f in r["facets"]["prefix"]) and len(r["facets"]["prefix"]) > 1, "search: facet counts ignore own filter")
+    r2 = await j(await av.get("/api/search", params={"q": "rail"}))
+    check(all(i["marking"] == "" for i in r2["items"]), "markings: contributor without spec group sees no spec terms")
+    r3 = await j(await tb.get("/api/search", params={"size": 2, "page": 2}))
+    check(r3["page"] == 2 and len(r3["items"]) == 2 and r3["total"] > 1000, "search: paging over thousands of terms")
+    t = await j(await tb.get("/api/terms", params={"iri": "https://example.org/fw/moda/rail-up-gating"}))
+    check(t["label"] == "Core array clock gating, debug only" and len(t["facts"]["items"]) >= 5 and t["owner_label"] == "Module A firmware team", "term: facts and owner from config")
+    check(t["open_changeset"] and t["open_changeset"]["ref"] == "CS-5", "term: open change set shown")
+    t403 = await av.get("/api/terms", params={"iri": "https://example.org/fw/moda/rail-up-gating"})
+    check(t403.status_code == 403, "term: restricted for contributor without marking")
+    q = "PREFIX lc: <https://example.org/lifecycle/> SELECT (COUNT(?r) AS ?n) WHERE { ?r a lc:Requirement }"
+    r = await tb.post("/sparql", content=q, headers={"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json"})
+    nreq = int(r.json()["results"]["bindings"][0]["n"]["value"])
+    check(r.status_code == 200 and nreq > 200, f"sparql: protocol POST JSON ({nreq} requirements)")
+    r = await tb.get("/sparql", params={"query": "SELECT ?s WHERE { GRAPH ?g { ?s a <https://example.org/fw/Register> } } LIMIT 3"}, headers={"Accept": "text/csv"})
+    check(r.status_code == 200 and r.text.startswith("s\r\n") and r.text.count("\r\n") == 4, "sparql: GET CSV")
+    r = await tb.post("/sparql", data={"query": "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH ?g { ?s ?p ?o } } LIMIT 5"}, headers={"Accept": "text/turtle"})
+    check(r.status_code == 200 and "@prefix" in r.text, "sparql: CONSTRUCT as Turtle with stored prefixes")
+    r = await tb.post("/sparql", data={"query": "ASK { ?s <https://example.org/fw/reg/width> 32 }"}, headers={"Accept": "application/sparql-results+xml"})
+    check("<boolean>true</boolean>" in r.text, "sparql: ASK as XML")
+    r = await tb.post("/api/query", json={"query": "SELECT ?s WHERE { SERVICE <http://x/> { ?s ?p ?o } }"})
+    check(r.status_code == 400, "sparql: SERVICE rejected")
+    r = await tb.post("/api/query", json={"query": "SELECT ?s WHERE { ?s ?p "})
+    b = await j(r)
+    check(r.status_code == 400 and b.get("line") == 1, "sparql: syntax error with line and column")
+    many = " . ".join(f"?s{i} ?p{i} ?o{i}" for i in range(31))
+    r = await ag.post("/api/query", json={"query": f"SELECT * WHERE {{ {many} }}"})
+    check(r.status_code == 400 and "patterns" in (await j(r)).get("error", ""), "sparql: pattern limit")
+    r = await tb.post("/api/query", json={"query": "SELECT ?l WHERE { GRAPH ?g { <https://example.org/fw/moda/rail-up-gating> <http://www.w3.org/2000/01/rdf-schema#label> ?l } }", "version": 3})
+    check((await j(r))["rows"][0][0]["value"] == "Core array clock gating, debug only", "sparql: as-of version")
+    r = await tb.post("/api/query", json={"query": "SELECT ?l WHERE { ?x <http://www.w3.org/2000/01/rdf-schema#label> ?l } LIMIT 1", "version": "2026.11-rc1"})
+    check(r.status_code == 200, "sparql: release name as version")
+
+    up = 'INSERT DATA { GRAPH <https://example.org/fw/graph/feature/moda> { <https://example.org/fw/moda/rail-up-gating> <http://www.w3.org/2004/02/skos/core#note> "pilot note" } }'
+    r = await tb.post("/sparql", content=up, headers={"Content-Type": "application/sparql-update"})
+    b = await j(r)
+    check(r.status_code == 202 and b["changeset"].startswith("CS-") and b["status"] == "proposed" and b["adds"] == 1, "sparql update: 202 change set, nothing applied")
+    up_cs = b["changeset"]
+    r = await tb.post("/api/query", json={"query": 'ASK { ?s <http://www.w3.org/2004/02/skos/core#note> "pilot note" }'})
+    check((await j(r))["boolean"] is False, "sparql update: not visible before approval")
+    r = await tb.post("/api/query", json={"query": 'ASK { ?s <http://www.w3.org/2004/02/skos/core#note> "pilot note" }', "changeset": up_cs})
+    check((await j(r))["boolean"] is True, "sparql: preview with changeset staged")
+    r = await ag.post("/sparql", content=up, headers={"Content-Type": "application/sparql-update"})
+    check(r.status_code == 403, "sparql update: off for agent role")
+    r = await tb.post("/sparql", content="LOAD <http://example.org/x.ttl>", headers={"Content-Type": "application/sparql-update"})
+    check(r.status_code == 400 and "allowlist" in (await j(r))["error"], "sparql update: LOAD allowlist")
+    r = await tb.post(f"/api/changesets/{up_cs}/approve", json={})
+    check(r.status_code == 403, "approvals: author cannot approve")
+    r = await A.as_("dev-fw-coverage").post(f"/api/changesets/{up_cs}/approve", json={})
+    check(r.status_code == 403 and "agent approver" in (await j(r))["error"], "approvals: agent outside approval rule cannot approve")
+    wd = await j(await tb.post(f"/api/changesets/{up_cs}/withdraw", json={}))
+    check(wd["status"] == "withdrawn", "change set: author withdraws")
+
+    r = await j(await ag.post("/api/changesets", json={"action": "fw.setRequirementValue", "params": {"requirement": "https://example.org/fw/moda/rail-up-gating",
+        "property": "https://example.org/fw/settleLimitUs", "value": "2500", "source": "https://example.org/fw/moda/source/rail-up-clear-gating-override"}, "note": "pilot",
+        "origin": {"app": "onto-demo", "client_ref": "pilot-1"}}))
+    cs1 = r["ref"]
+    check(r["author_kind"] == "agent" and r["origin"]["url"].endswith("/changes/pilot-1") and r["required"][0]["group"] == "moda-fw-owners",
+          "propose: domain action from config, agent, origin link, steward routing")
+    check(r["external_checks"] and r["external_checks"][0]["name"] == "fw-coverage", "required external check from rule")
+    au = await j(await tb.get("/api/audit", params={"person": "moda-fw-agent"}))
+    check(any(a["model"] == "pilot-model" and a["prompt_hash"] == "abc123" for a in au["items"]), "audit: agent model and prompt hash")
+    am = await j(await ag.post(f"/api/changesets/{cs1}/amend", json={"params": {"requirement": "https://example.org/fw/moda/rail-up-gating", "property": "https://example.org/fw/settleLimitUs",
+        "value": "2600", "source": "https://example.org/fw/moda/source/rail-up-clear-gating-override"}}))
+    check(am["status"] == "proposed" and any("2600" in e["o"] for e in am["edits"]), "amend: author amends own set")
+    ap = await j(await tb.post(f"/api/changesets/{cs1}/approve", json={"note": "ok"}))
+    check(ap["status"] == "approved" and ap["waiting_on_checks"], "approve: approved, waiting on checks")
+    ev0 = (await j(await tb.get("/api/events", params={"since": 0})))["cursor"]
+    rr = await j(await ci.post(f"/api/changesets/{cs1}/checks", json={"name": "fw-coverage", "state": "success", "summary": "0 new gaps"}))
+    check(rr["status"] == "applied" and rr["applied_version"] == head0 + 1, "external check success applies the set")
+    ev = await j(await tb.get("/api/events", params={"since": ev0, "origin": "onto-demo"}))
+    kinds = [e["kind"] for e in ev["events"]]
+    check("cs.applied" in kinds and "head.moved" in kinds, "events: state changes and head moves filtered by origin")
+    h = await j(await tb.get("/api/versions/head", params={"wait_after": head0}))
+    check(h["version"] == head0 + 1 and h["ready"], "ready signal: versions/head wait_after")
+    t = await j(await tb.get("/api/terms/facts", params={"iri": "https://example.org/fw/moda/rail-up-gating", "pred": "https://example.org/fw/settleLimitUs"}))
+    check(any(f["p"]["iri"] == "https://example.org/fw/settleLimitUs" and f["value"]["value"] == "2600" for f in t["items"]), "applied value in term facts")
+
+    T = "https://example.org/fw/moda/cg-fine"
+    SK = "http://www.w3.org/2004/02/skos/core#"
+
+    async def prop(action, p, v):
+        return await j(await km.post("/api/changesets", json={"action": action, "params": {"term": T, "property": SK + p, "value": v}}))
+
+    async def ok(ref):
+        await tb.post(f"/api/changesets/{ref}/approve", json={})
+        return await j(await ci.post(f"/api/changesets/{ref}/checks", json={"name": "fw-coverage", "state": "success"}))
+
+    x1, x2 = await prop("addValue", "note", "a"), await prop("addValue", "editorialNote", "b")
+    await ok(x1["ref"])
+    y = await ok(x2["ref"])
+    check(y["status"] == "applied" and y["base"] < y["applied_version"] - 1, "replay: base moved, same edits apply")
+    x3, x4 = await prop("setValue", "note", "c"), await prop("setValue", "note", "d")
+    await ok(x3["ref"])
+    z = await ok(x4["ref"])
+    check(z["status"] == "proposed" and z["review_note"] == "Edits differ on latest" and z["required"][0]["have"] == 0, "replay: changed edits return to review, approvals reset")
+    r4 = x4
+    ret = await j(await ci.post(f"/api/changesets/{r4['ref']}/checks", json={"name": "fw-coverage", "state": "failure", "summary": "gap"}))
+    rt = await ci.post(f"/api/changesets/{r4['ref']}/return", json={"note": "coverage gap"})
+    check(rt.status_code == 200 and (await j(rt))["review_note"] == "coverage gap", "check owner returns set to review")
+    cnt = await j(await tb.get("/api/changesets/counts"))
+    check(cnt["states"]["failing"] >= 1, "external failure counts under Checks failing")
+
+    dep = await j(await km.post("/api/changesets", json={"action": "deprecate", "params": {"term": "https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_hard_reset_b",
+        "replacedBy": "https://example.org/fw/regdb/field:BLK_A.PWR_CTRL.PWR_CTRL0.PD_DS", "reason": "pilot"}}))
+    groups = {r["group"]: r["quorum"] for r in dep["required"]}
+    check(dep["class"] == "breaking" and groups.get("regdb-owners") == 2 and "ontology-board" in groups, "breaking regdb change: quorum 2 and board")
+    d1 = await j(await tb.post(f"/api/changesets/{dep['ref']}/approve", json={}))
+    check(d1["status"] == "proposed", "quorum: one approval is not enough")
+    rj = await j(await tb.post(f"/api/changesets/{dep['ref']}/reject", json={"note": "not yet"}))
+    check(rj["status"] == "rejected", "reject")
+    ro = await km.post("/api/changesets", json={"action": "addValue", "params": {"term": "https://example.org/lifecycle/Requirement", "property": "http://www.w3.org/2004/02/skos/core#note", "value": "x"}})
+    rob = await j(ro)
+    check(ro.status_code == 201 and any(c["name"] == "Rules" and c["state"] == "failure" for c in rob["checks"]) and any(x["group"] == "ontology-board" for x in rob["required"]),
+          "external vocabulary graph is read-only and board-owned")
+    rg1 = await j(await rg.post("/api/changesets", json={"action": "addValue", "params": {"term": "https://example.org/fw/regdb/register:BLK_A.PWR_CTRL.PWR_CTRL0",
+        "property": "https://example.org/fw/reg/headerMnemonic", "value": "PWR_CTRL0_PILOT"}}))
+    check(rg1["status"] == "applied" and rg1["standing_rule"], "standing rule: register ingest auto-applies within predicate allowlist")
+    rg2 = await j(await rg.post("/api/changesets", json={"action": "addValue", "params": {"term": "https://example.org/fw/regdb/register:BLK_A.PWR_CTRL.PWR_CTRL0",
+        "property": "http://www.w3.org/2004/02/skos/core#note", "value": "outside"}}))
+    check(rg2["status"] == "proposed" and not rg2["standing_rule"], "standing rule: predicate outside allowlist needs review")
+    ed = await j(await cl.post("/api/changesets", json={"edits": [["+", "<https://example.org/fw/graph/source/moda-code>", "<https://example.org/fw/moda/rail-up-gating>",
+        "<https://example.org/lifecycle/fulfilledBy>", "<https://example.org/fw/moda/code/pilot-span>"]], "title": "Link pilot span"}))
+    check(ed["status"] == "applied" and ed["rule_views"][0]["name"] == "Code links", "code links auto-apply under rule Code links (client edits)")
+
+    parent = await j(await od.post("/api/changesets", json={"action": "attachSource", "params": {"term": "https://example.org/fw/moda/rail-up-gating",
+        "source": "https://example.org/fw/moda/source/pilot-src"}, "origin": {"app": "onto-demo", "client_ref": "ws-1"}}))
+    await tb.post(f"/api/changesets/{parent['ref']}/approve", json={})
+    await ci.post(f"/api/changesets/{parent['ref']}/checks", json={"name": "fw-coverage", "state": "success"})
+    pv = await j(await tb.get(f"/api/changesets/{parent['ref']}"))
+    check(pv["status"] in ("applied", "approved"), "parent approved")
+    der = await od.post(f"/api/changesets/{pv['ref']}/derived", json={"action": "addValue", "params": {"term": "https://example.org/fw/moda/rail-up-gating",
+        "property": "http://www.w3.org/2004/02/skos/core#editorialNote", "value": "derived"}})
+    if pv["status"] == "approved":
+        dv = await j(der)
+        check(dv["workspace"] == (await j(await tb.get(f"/api/changesets/{pv['ref']}")))["workspace"], "derived set joins parent's workspace")
+    else:
+        check(der.status_code == 400, "derived set on applied parent rejected")
+
+    ws_parent = await j(await od.post("/api/changesets", json={"action": "attachSource", "params": {"term": "https://example.org/fw/moda/cg-fine",
+        "source": "https://example.org/fw/moda/source/rail-up-clear-gating-override"}, "origin": {"app": "onto-demo", "client_ref": "ws-2"}}))
+    await tb.post(f"/api/changesets/{ws_parent['ref']}/approve", json={})
+    dv = await j(await od.post(f"/api/changesets/{ws_parent['ref']}/derived", json={"action": "addValue", "params": {"term": "https://example.org/fw/moda/cg-fine",
+        "property": "http://www.w3.org/2004/02/skos/core#editorialNote", "value": "derived"}}))
+    hb = (await j(await tb.get("/api/session")))["head"]
+    await ci.post(f"/api/changesets/{ws_parent['ref']}/checks", json={"name": "fw-coverage", "state": "success"})
+    p1 = await j(await tb.get(f"/api/changesets/{ws_parent['ref']}"))
+    check(p1["status"] == "approved", "workspace: parent waits for derived member")
+    await tb.post(f"/api/changesets/{dv['ref']}/approve", json={})
+    await ci.post(f"/api/changesets/{dv['ref']}/checks", json={"name": "fw-coverage", "state": "success"})
+    p2 = await j(await tb.get(f"/api/changesets/{ws_parent['ref']}"))
+    p3 = await j(await tb.get(f"/api/changesets/{dv['ref']}"))
+    check(p2["status"] == "applied" and p2["applied_version"] == p3["applied_version"] == hb + 1, "workspace applies as one version")
+
+    rv = await j(await tb.post(f"/api/changesets/{cs1}/revert", json={}))
+    check(rv["action"] == "revert" and rv["retires"] >= 1, "revert proposes the inverse")
+    df = await j(await tb.get("/api/diff", params={"from": head0, "to": head0 + 1}))
+    dc = await j(await tb.get("/api/diff/count", params={"from": head0, "to": head0 + 1}))
+    check(len(df["items"]) >= 2 and df["next"] is None and dc["adds"] >= 2 and not dc["capped"], "diff lists the version's net facts")
+    rl = await tb.post("/api/releases", json={"name": "pilot-rel", "version": head0 + 1})
+    check(rl.status_code == 201, "release named")
+    mg = await km.post("/api/admin/migrate", json={"items": []})
+    check(mg.status_code == 403, "migration: board only")
+    sc = await j(await tb.get("/api/schema", params={"module": "core"}))
+    check(any(c["qname"] == "fw:Behavior" for c in sc["classes"]), "schema: classes per module")
+    sim = await j(await tb.get("/api/similar", params={"text": "Core array clock gating"}))
+    check(sim and sim[0]["iri"] == "https://example.org/fw/moda/rail-up-gating", "similar terms")
+    im = await j(await tb.get("/api/impact", params={"iri": "https://example.org/fw/moda/rail-up-gating"}))
+    check(any(c["kind"] == "code-span" for c in im["consumers"]), "impact: consumers from data")
+    pr = await j(await av.post("/api/changesets", json={"action": "promote", "params": {"term": "https://example.org/team/spec/Component", "target": "https://example.org/fw/Component"}}))
+    check(pr["class"] == "breaking" and any(r["group"] == "ontology-board" for r in pr["required"]), "promotion: board approval")
+    async with tb.stream("GET", "/api/events", params={"since": 0}, headers={"Accept": "text/event-stream"}) as sse:
+        got = None
+        async for line in sse.aiter_lines():
+            if line.startswith("event:"):
+                got = line
+                break
+    check(got and got.startswith("event: "), "events: SSE stream")
+
+
+def ix_drift(db, schema="pilot"):
+    import psycopg
+    sys.path.insert(0, ROOT)
+    from onto.store import IX_BUILD_SQL
+    with psycopg.connect(db) as c:
+        lib = c.execute(f"select val from {schema}.meta where key = 'lib'").fetchone()
+        c.execute(f"set search_path = {schema}" + (f", {lib[0]}" if lib else "") + ", public")
+        ids = lambda iris: [r[0] for r in c.execute("select id from term where kind = 1 and lex = any(%s) order by array_position(%s, lex)", (iris, iris)).fetchall()]
+        from onto import terms as T
+        from onto import config as cfgmod
+        cf = cfgmod.load(os.path.join(ROOT, SEEDS[schema][0]))
+        args = {"lp": ids(cf.label_preds), "dp": ids(cf.def_preds)}
+        for k, iri in (("ty", T.RDF_TYPE), ("st", T.STATUS), ("de", T.DEPRECATED), ("rb", T.REPLACED_BY)):
+            args[k] = (ids([iri]) or [-1])[0]
+        live = c.execute("select count(*) from ix").fetchone()[0]
+        c.execute("create temp table ix (like " + schema + ".ix)")
+        c.execute("create temp table ix_todo as select distinct s as term from " + schema + ".quad_head")
+        c.execute(IX_BUILD_SQL, args)
+        n = c.execute(f"""select count(*) from {schema}.ix a full join pg_temp.ix b using (term) where a.term is null or b.term is null
+                          or (a.iri, a.qname, a.label, a.definition, a.types, a.prefix, a.graph, a.status, a.owner, a.marking, a.replaced_by, a.since, a.search::text)
+                          is distinct from (b.iri, b.qname, b.label, b.definition, b.types, b.prefix, b.graph, b.status, b.owner, b.marking, b.replaced_by, b.since, b.search::text)""").fetchone()[0]
+        c.rollback()
+    return n, live
+
+
+async def g_reindex(A, db):
+    tb = A.as_("dev-admin")
+    km = A.as_("dev-steward2")
+    ci = A.as_("dev-coverage-ci")
+    G = "https://example.org/fw/graph/feature/moda"
+    C, X = "https://example.org/fw/moda/PilotProbeClass", "https://example.org/fw/moda/pilot-probe"
+    RT, RL = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "http://www.w3.org/2000/01/rdf-schema#label"
+
+    async def apply(up):
+        b = await j(await km.post("/sparql", content=up, headers={"Content-Type": "application/sparql-update"}))
+        ref = b.get("changeset")
+        await tb.post(f"/api/changesets/{ref}/approve", json={})
+        r = await j(await ci.post(f"/api/changesets/{ref}/checks", json={"name": "fw-coverage", "state": "success"}))
+        if r.get("status") != "applied":
+            r = await j(await tb.get(f"/api/changesets/{ref}"))
+        return r
+
+    async def term(iri):
+        return await j(await tb.get("/api/terms", params={"iri": iri}))
+
+    async def sparql_n(cls):
+        r = await j(await tb.post("/api/query", json={"query": "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?i a <%s> } }" % cls}))
+        return int(r["rows"][0][0]["value"])
+
+    n0, live0 = ix_drift(db)
+    check(n0 == 0 and live0 > 1000, f"reindex: index matches a full rebuild before edits ({n0} rows differ of {live0})")
+    r = await apply(f'INSERT DATA {{ GRAPH <{G}> {{ <{C}> a <http://www.w3.org/2002/07/owl#Class> ; <{RL}> "Pilot probe class" . <{X}> a <{C}> ; <{RL}> "Pilot reindex probe" }} }}')
+    check(r.get("status") == "applied", f"reindex: add class and typed term applied {r.get('status')} {r.get('review_note', '')}")
+    s = await j(await tb.get("/api/search", params={"q": "Pilot reindex probe"}))
+    it = [i for i in s["items"] if i["iri"] == X]
+    check(it and [t["iri"] for t in it[0]["types"]] == [C] and not it[0]["has_instances"], "reindex: new term searchable with its type right after apply")
+    s = await j(await tb.get("/api/search", params={"q": "Pilot probe class"}))
+    check(any(i["iri"] == C and i["has_instances"] for i in s["items"]), "reindex: new class row flags instances")
+    check((await term(C))["has_instances"] and await sparql_n(C) == 1, "reindex: class page flags instances, SPARQL counts 1")
+    check(ix_drift(db)[0] == 0, "reindex: index matches a full rebuild after add")
+    r = await apply(f"DELETE DATA {{ GRAPH <{G}> {{ <{X}> <{RT}> <{C}> }} }}")
+    check(r.get("status") == "applied", "reindex: remove type applied")
+    t = await term(X)
+    check(t["types"] == [] and not (await term(C))["has_instances"] and await sparql_n(C) == 0, "reindex: removing the type clears it from term and class")
+    check(ix_drift(db)[0] == 0, "reindex: index matches a full rebuild after type removal")
+    d0 = await j(await tb.get("/api/deprecations"))
+    r = await apply(f'INSERT DATA {{ GRAPH <{G}> {{ <{X}> <http://www.w3.org/2002/07/owl#deprecated> true }} }}')
+    t = await term(X)
+    d1 = await j(await tb.get("/api/deprecations"))
+    check(r.get("status") == "applied" and t["status"] == "deprecated" and d1["total"] == d0["total"] + 1, f"reindex: deprecate updates status and deprecations ({d0['total']} -> {d1['total']})")
+    s = await j(await tb.get("/api/search", params={"status": "deprecated"}))
+    check(any(i["iri"] == X for i in s["items"]) and any(f["value"] == "deprecated" for f in s["facets"]["status"]), "reindex: status filter finds deprecated term")
+    check(ix_drift(db)[0] == 0, "reindex: index matches a full rebuild after deprecate")
+    await tb.post("/api/admin/reset", json={"mark": "seed"})
+    gone = await j(await tb.get("/api/search", params={"q": "Pilot reindex probe"}))
+    n1, live1 = ix_drift(db)
+    check(not any(i["iri"] in (X, C) for i in gone["items"]) and n1 == 0 and live1 == live0, f"reindex: reset to seed drops probe terms, index matches rebuild ({n1} differ, {live1} rows)")
+    s = await j(await tb.get("/api/search"))
+    check(s["total_capped"] is False and 1000 < s["total"] <= s["cap"] and all(f["capped"] is False for f in s["facets"]["status"]), "reindex: totals and facets below the cap are exact")
+
+
+SCALE_SQL = """
+insert into term (id, kind, lex, h) select nextval('term_seq'), 1, x, sp_hash(1, x, '', '') from unnest(%(iris)s::text[]) x on conflict (h) do nothing;
+create temp table syn_c as select k, (select id from term where h = sp_hash(1, 'https://example.org/fw/moda/SynClass' || k, '', '')) as id from generate_series(0, 19) k;
+create temp table syn as select i, nextval('term_seq') as s, nextval('term_seq') as l, nextval('term_seq') as d from generate_series(1, %(n)s) i;
+insert into term (id, kind, lex, h) select s, 1, 'https://example.org/fw/moda/syn-' || i, sp_hash(1, 'https://example.org/fw/moda/syn-' || i, '', '') from syn;
+insert into term (id, kind, lex, dt, h) select l, 3, 'Synthetic term ' || i, %(xs)s, sp_hash(3, 'Synthetic term ' || i, 'http://www.w3.org/2001/XMLSchema#string', '') from syn;
+insert into term (id, kind, lex, dt, h) select d, 3, 'Generated definition ' || i || ' for scale', %(xs)s, sp_hash(3, 'Generated definition ' || i || ' for scale', 'http://www.w3.org/2001/XMLSchema#string', '') from syn;
+insert into version (id, changeset, adds) values (1, 1, 0);
+insert into quad_head (id, g, s, p, o, added_in)
+  select nextval('quad_seq'), %(g)s, s, %(ty)s, (select id from syn_c where k = case when i %% 2 = 0 then 0 else i %% 20 end), 1 from syn
+  union all select nextval('quad_seq'), %(g)s, s, %(lb)s, l, 1 from syn
+  union all select nextval('quad_seq'), %(g)s, s, %(df)s, d, 1 from syn
+  union all select nextval('quad_seq'), %(g)s, c.id, %(ty)s, %(cl)s, 1 from syn_c c;
+insert into edit (changeset, version, op, quad, g, s, p, o) select 1, 1, 1, id, g, s, p, o from quad_head;
+update version set adds = (select count(*) from quad_head) where id = 1;
+insert into meta values ('scale_rows', %(n)s::text);
+analyze;
+"""
+
+
+async def g_scale(db, n):
+    import psycopg
+    sdb = db.rsplit("/", 1)[0] + "/onto_scale"
+    if subprocess.run(["psql", sdb, "-c", "select 1"], capture_output=True).returncode != 0:
+        subprocess.run(["createdb", "-h", "127.0.0.1", "-p", sdb.rsplit(":", 1)[1].split("/")[0], "-U", "onto", "onto_scale"], check=True)
+    sys.path.insert(0, ROOT)
+    from onto import config as cfgmod, terms as T
+    from onto.app import App
+    cfg = cfgmod.load(os.path.join(ROOT, FIXTURE_CONFIG))
+    t = time.monotonic()
+    have = None
+    try:
+        with psycopg.connect(sdb) as c:
+            have = c.execute("select val from scale.meta where key = 'scale_rows'").fetchone()
+    except Exception:
+        pass
+    if not have or int(have[0]) != n:
+        subprocess.run([PY, "-m", "onto.cli", "--db", sdb, "--schema", "scale", "--config", os.path.join(ROOT, FIXTURE_CONFIG), "init", "--reset"],
+                       cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    app = App(cfg, sdb, "scale", os.path.join(ROOT, "build", "bin", "onto-engine"))
+    await app.start()
+    st = app.store
+    try:
+        if not have or int(have[0]) != n:
+            iris = [T.RDF_TYPE, T.RDFS + "label", T.SKOS + "definition", T.OWL + "Class", T.XSD + "string", cfg.graphs["feature/moda"]["iri"]] + [f"https://example.org/fw/moda/SynClass{k}" for k in range(20)]
+            async with st.pool.connection() as c:
+                async with c.transaction():
+                    await c.execute(SCALE_SQL.split(";")[0], {"iris": iris})
+                    ids = {r["lex"]: r["id"] for r in await (await c.execute("select id, lex from term where lex = any(%s)", (iris,))).fetchall()}
+                    args = {"n": n, "xs": ids[T.XSD + "string"], "g": ids[cfg.graphs["feature/moda"]["iri"]], "ty": ids[T.RDF_TYPE], "lb": ids[T.RDFS + "label"],
+                            "df": ids[T.SKOS + "definition"], "cl": ids[T.OWL + "Class"], "iris": iris}
+                    for stmt in SCALE_SQL.split(";")[1:]:
+                        if stmt.strip() and "analyze" not in stmt:
+                            await c.execute(stmt, args)
+            print(f"  scale: generated {n} subjects in {time.monotonic() - t:.1f}s", flush=True)
+            t = time.monotonic()
+            st._ids.clear()
+            await st.rebuild()
+            await st.x("analyze")
+            print(f"  scale: set-based full index build {time.monotonic() - t:.1f}s", flush=True)
+        nq = (await st.q1("select count(*) as n from quad_head"))["n"]
+        nix = (await st.q1("select count(*) as n from ix"))["n"]
+        print(f"  scale: {nq} quads, {nix} index rows", flush=True)
+        c0 = await st.tid("https://example.org/fw/moda/SynClass0")
+        x = "https://example.org/fw/moda/syn-777"
+        xt = await st.tid(x)
+        ms = list(cfg.readable_markings({"groups": [cfg.board] + list(cfg.groups)}))
+        gids = [0] + [i for i in [await st.tid(g["iri"]) for g in cfg.graphs.values()] if i]
+        ty = await st.tid(T.RDF_TYPE)
+        cap = st.cap
+
+        async def ex(name, sql, args, drop=()):
+            async with st.pool.connection() as c:
+                async with c.transaction():
+                    for d in drop:
+                        await c.execute(f"drop index if exists {d}")
+                    rows = await (await c.execute("explain (analyze, buffers, format json) " + sql, args)).fetchall()
+                    await c.execute("rollback")
+            plan = rows[0]["QUERY PLAN"][0]
+            top = plan["Plan"]
+            node = top
+            while node.get("Plans") and node["Node Type"] in ("Aggregate", "Limit", "Result", "Sort", "Subquery Scan", "Hash Join", "Nested Loop", "Unique", "Append"):
+                node = node["Plans"][0]
+            print(f"  explain {name}: {plan['Execution Time']:.1f} ms, rows read {top.get('Shared Hit Blocks', 0) + top.get('Shared Read Blocks', 0)} blocks, {node['Node Type']}{' ' + node.get('Index Name', '') if node.get('Index Name') else ''}", flush=True)
+            return plan["Execution Time"]
+
+        print("  scale: before", flush=True)
+        await ex("search total (full count)", "select count(*) from ix where marking = any(%s)", (ms,))
+        await ex("type facet (full group-by)", "select k, count(*) as n from ix, unnest(types) k where marking = any(%s) group by k order by n desc, k limit 200", (ms,))
+        await ex("status facet (full group-by)", "select status, count(*) from ix where marking = any(%s) group by status", (ms,))
+        await ex("instance count (ix unnest)", "select k, count(*) from ix, unnest(types) k where types && %s and k = any(%s) and marking = any(%s) group by k",
+                 (["https://example.org/fw/moda/SynClass0"], ["https://example.org/fw/moda/SynClass0"], ms))
+        await ex("term by iri (no ix_iri)", "select * from ix where iri = %s", (x,), drop=["ix_iri"])
+        await ex("incoming count (full)", "select count(*) from quad_head q where q.o = %s and q.g = any(%s)", (c0, gids))
+        await ex("history (no edit_s)", "select e.version, count(*) from edit e where e.s = %s group by e.version order by e.version desc limit 100", (xt,), drop=["edit_s"])
+        await ex("subject facts (no spo)", "select count(*) from quad_head q where q.s = %s and q.g = any(%s)", (xt, gids), drop=["quad_head_spo"])
+        await ex("term load: facts count + 500 by label", f"select count(*) from (select 1 from quad_head q where q.s = %s and q.g = any(%s) limit {cap + 1}) z", (c0, gids))
+        await ex("term load: consumers over all links", """select distinct s.lex from quad_head q join term s on s.id = (case when q.s = %s then q.o else q.s end)
+                 where (q.s = %s or q.o = %s) and q.g = any(%s) and exists (select 1 from quad_head y where y.s = s.id and y.p = %s and y.o = %s) order by s.lex limit 200""",
+                 (c0, c0, c0, gids, ty, c0))
+        await ex("term load: history group-by all edits", "select e.version, count(*) from edit e where e.s = %s group by e.version order by e.version desc limit 100", (c0,))
+        print("  scale: after", flush=True)
+        times = []
+        times.append(await ex("search total (capped)", f"select count(*) from (select 1 from ix where marking = any(%s) limit {cap + 1}) z", (ms,)))
+        times.append(await ex("type facet (capped sample)", f"with s as (select types from ix where marking = any(%s) limit {cap + 1}) select k, count(*) as n from s, unnest(s.types) k group by k order by n desc, k limit 200", (ms,)))
+        times.append(await ex("status facet (capped sample)", f"with s as (select status as k from ix where marking = any(%s) limit {cap + 1}) select k, count(*) from s group by k", (ms,)))
+        times.append(await ex("has instances (exists)", "select t from unnest(%s::bigint[]) t where exists (select 1 from quad_head q where q.p = %s and q.o = t and q.g = any(%s))", ([c0], ty, gids)))
+        times.append(await ex("term by iri", "select * from ix where iri = %s", (x,)))
+        times.append(await ex("incoming count (capped)", f"select count(*) from (select 1 from quad_head q where q.o = %s and q.g = any(%s) limit {cap + 1}) z", (c0, gids)))
+        times.append(await ex("history", "select e.version, count(*) from edit e where e.s = %s group by e.version order by e.version desc limit 100", (xt,)))
+        times.append(await ex("subject facts", "select count(*) from quad_head q where q.s = %s and q.g = any(%s)", (xt, gids)))
+        times.append(await ex("links page (index order)", "select q.s, q.p from quad_head q where q.o = %s and q.g = any(%s) order by q.s, q.p limit 50", (c0, gids)))
+        times.append(await ex("search q=synthetic, label sort", "select * from ix where marking = any(%s) and (search @@ plainto_tsquery('simple', %s)) order by label limit 50",
+                              (ms, "synthetic")))
+        times.append(await ex("facts page (keyset)", "select q.id, q.p, q.o, q.g from quad_head q where q.s = %s and q.g = any(%s) order by q.p, q.o, q.g limit 51", (xt, gids)))
+        times.append(await ex("links page 2 (keyset)", "select q.s, q.p, q.g from quad_head q where q.o = %s and q.g = any(%s) and (q.s, q.p, q.g) > (%s, 0, 0) order by q.s, q.p, q.g limit 51",
+                              (c0, gids, xt)))
+        times.append(await ex("consumers scan (bounded 500)", "select q.s as x from quad_head q where q.o = %s and q.g = any(%s) order by q.s, q.p, q.g limit 501", (c0, gids)))
+        times.append(await ex("history page (skip scan)", """with recursive v(version) as ((select e.version from edit e where e.s = %(t)s order by e.version desc limit 1)
+                 union all select (select e.version from edit e where e.s = %(t)s and e.version < v.version order by e.version desc limit 1) from v where v.version is not null)
+                 select version from v where version is not null limit 51""", {"t": c0}))
+        times.append(await ex("redirects in (limit 21)", "select q.s from quad_head q where q.p = %s and q.o = %s order by q.s limit 21", (ty, c0)))
+        pz = {"groups": [cfg.board] + list(cfg.groups)}
+        for nm, fn in (("term load", lambda: st.term("https://example.org/fw/moda/SynClass0", pz)), ("preview", lambda: st.preview("https://example.org/fw/moda/SynClass0", pz)),
+                       ("links page", lambda: st.facts("https://example.org/fw/moda/SynClass0", pz, None, "in")), ("history page", lambda: st.history("https://example.org/fw/moda/SynClass0")),
+                       ("diff v0->v1 first page", lambda: st.diff(0, 1, pz)), ("diff v0->v1 capped count", lambda: st.diff_count(0, 1, pz))):
+            t0 = time.monotonic()
+            await fn()
+            ms_ = (time.monotonic() - t0) * 1000
+            times.append(ms_)
+            print(f"  scale: {nm} on a class with {nq // 3} instances {ms_:.1f} ms", flush=True)
+        d1 = await st.diff(0, 1, pz)
+        d2 = await st.diff(0, 1, pz, d1["next"])
+        dc = await st.diff_count(0, 1, pz)
+        check(len(d1["items"]) == 200 and d1["next"] and d2["items"] and d1["items"][-1] != d2["items"][0],
+              "scale: diff pages a million-subject import by keyset")
+        check(dc["capped"] and dc["adds"] > dc["cap"] and dc["retires"] == 0, f"scale: diff count stops at the cap ({dc})")
+        r = await st.search({"q": "syn-777"}, {"groups": [cfg.board] + list(cfg.groups)}, 1, 50)
+        check(any(i["iri"] == x for i in r["items"]), "scale: search finds one term among a million")
+        r = await st.search({}, {"groups": [cfg.board] + list(cfg.groups)}, 1, 50)
+        check(r["total_capped"] and r["total"] == cap and all(f["capped"] for f in r["facets"]["status"]), "scale: unfiltered total and facets capped")
+        head = await st.head()
+        async with st.pool.connection() as c:
+            async with c.transaction():
+                await c.execute("insert into version (id, changeset, adds) values (%s, %s, 10)", (head + 1, head + 1))
+                await c.execute("""with q as (insert into quad_head (id, g, s, p, o, added_in) select nextval('quad_seq'), g, s, p, %s, %s from quad_head
+                                   where s in (select id from term where lex like 'https://example.org/fw/moda/syn-1_' and kind = 1) and p = %s returning *)
+                                   insert into edit (changeset, version, op, quad, g, s, p, o) select %s, %s, 1, id, g, s, p, o from q""",
+                                (await st.tid("https://example.org/fw/moda/SynClass1"), head + 1, ty, head + 1, head + 1))
+        t = time.monotonic()
+        await st.index()
+        dt = time.monotonic() - t
+        print(f"  scale: delta index after a 10-subject version {dt * 1000:.0f} ms", flush=True)
+        tc = await st.tid("https://example.org/fw/moda/SynClass1")
+        r = await st.q1("select count(*) as n from ix where %s = any(types) and iri like 'https://example.org/fw/moda/syn-1_'", ("https://example.org/fw/moda/SynClass1",))
+        check(r["n"] == 10 and tc is not None, f"scale: delta index picked up the 10 new types ({r['n']})")
+        check(dt < 1 and max(times) < 200, f"scale: per-request queries under 200 ms ({max(times):.0f}), delta index under 1 s ({dt:.2f})")
+        async with st.pool.connection() as c:
+            async with c.transaction():
+                ra = await st.reset_begin(c, head)
+                await c.execute("delete from quad_head where added_in = %s", (head + 1,))
+                await c.execute("delete from edit where version = %s", (head + 1,))
+                await c.execute("delete from version where id = %s", (head + 1,))
+                await st.reset_end(c, head, ra)
+    finally:
+        await app.stop()
+
+
+async def g_rules(A, base):
+    tb = A.as_("dev-admin")
+    av = A.as_("dev-contributor")
+    cl = A.as_("dev-code-linker")
+    rl = await j(await tb.get("/api/rules", params={"q": "code"}))
+    code = next(r for r in rl["items"] if r["name"] == "Code links")
+    check(not code["review_required"] and code["writers"] == ["code-linker"] and code["applied"] >= 1, "rules: Code links no review, applied count")
+    nr = await j(await tb.get("/api/rules", params={"state": "no_review"}))
+    check(all(not r["review_required"] for r in nr["items"]) and nr["counts"]["all"] > nr["counts"]["no_review"], "rules: filter by review state")
+    ch = await j(await av.post("/api/changesets", json={"action": "setRule", "params": {"id": code["id"], "review_required": True, "approver_group": "moda-fw-owners"}}))
+    check(ch["status"] == "proposed" and ch["required"][0]["group"] == "ontology-board", "rule change needs board approval")
+    pend = await j(await tb.get(f"/api/rules/{code['ref']}"))
+    check(pend["pending"] == ch["ref"], "rule shows pending change")
+    ok = await j(await cl.post("/api/changesets", json={"edits": [["+", "<https://example.org/fw/graph/source/moda-code>", "<https://example.org/fw/moda/cg-fine>",
+        "<https://example.org/lifecycle/fulfilledBy>", "<https://example.org/fw/moda/code/pilot-span-2>"]]}))
+    check(ok["status"] == "applied", "rule still in force while change is pending")
+    await tb.post(f"/api/changesets/{ch['ref']}/approve", json={})
+    after = await j(await tb.get(f"/api/rules/{code['ref']}"))
+    check(after["review_required"] and after["approver_group"] == "moda-fw-owners" and not after["pending"], "approved rule change takes effect")
+    ok2 = await j(await cl.post("/api/changesets", json={"edits": [["+", "<https://example.org/fw/graph/source/moda-code>", "<https://example.org/fw/moda/cg-fine>",
+        "<https://example.org/lifecycle/fulfilledBy>", "<https://example.org/fw/moda/code/pilot-span-3>"]]}))
+    check(ok2["status"] == "proposed" and ok2["required"][0]["group"] == "moda-fw-owners", "code links now need review")
+    bad = await av.post("/api/changesets", json={"action": "setRule", "params": {"name": "x", "pattern": "feature/*", "review_required": True}})
+    check(bad.status_code == 400, "rule validation: review needs approver group")
+
+    ag = A.as_("dev-moda-fw-agent")
+    fc = A.as_("dev-fw-coverage")
+    rl = await j(await tb.get("/api/rules", params={"q": "Module A feature graph"}))
+    moda = next(r for r in rl["items"] if r["name"] == "Module A feature graph")
+    check(moda["agent_approvers"] == ["moda-fw-agent"], "rules: agent approvers seeded from config")
+    nm = await j(await ag.get("/api/changesets", params={"state": "needs_me"}))
+    refs = [c["ref"] for c in nm["items"]]
+    check("CS-7" in refs and "CS-6" not in refs and "CS-5" not in refs, "agent queue: only sets its rules let it decide")
+    own = await ag.post("/api/changesets/CS-5/approve", json={})
+    check(own.status_code == 403, "agent cannot approve its own change set")
+    no = await ag.post("/api/changesets/CS-6/approve", json={})
+    nb = await j(no)
+    check(no.status_code == 403 and "Register DB" in nb["error"] and "R-" in nb["error"], "agent refused outside its rules, rule named: " + nb.get("error", "")[:120])
+    no2 = await fc.post("/api/changesets/CS-5/approve", json={})
+    check(no2.status_code == 403 and moda["ref"] in (await j(no2))["error"], "unlisted agent refused under the rule")
+    okv = await j(await ag.post("/api/changesets/CS-7/approve", json={"note": "citation matches the source"}))
+    check("status" in okv, "agent approve response: " + str(okv)[:300])
+    check(okv["status"] == "applied" and okv["agent_decision"] == "approve" and any("moda-fw-agent" in r["by_agent"] for r in okv["required"]),
+          "agent approval counts toward quorum and applies")
+    full = await j(await tb.get("/api/changesets/CS-7"))
+    check(any(a["kind"] == "agent" and a["person"] == "moda-fw-agent" for a in full["approvals"]), "approval records agent kind")
+    au = await j(await tb.get("/api/audit", params={"kind": "agent", "action": "changeset.approve"}))
+    okrow = [x for x in au["items"] if x["result"] == "ok" and x["target"] == "CS-7"]
+    norow = [x for x in au["items"] if x["result"] == "rejected" and x["target"] == "CS-6"]
+    check(okrow and okrow[0]["rule"] == moda["ref"] and norow and norow[0]["rule"], "audit: agent decisions with rule")
+    cand = await j(await av.post("/api/changesets", json={"action": "addValue", "params": {"term": "https://example.org/fw/moda/rail-switch",
+        "property": "http://www.w3.org/2004/02/skos/core#note", "value": "pilot reject"}}))
+    rjv = await j(await ag.post(f"/api/changesets/{cand['ref']}/reject", json={"note": "duplicate note"}))
+    check(rjv["status"] == "rejected" and rjv["agent_decision"] == "reject", "agent rejects under its rule")
+    bad2 = await av.post("/api/changesets", json={"action": "setRule", "params": {"id": moda["id"], "agent_approvers": ["admin"]}})
+    check(bad2.status_code == 400, "rule validation: agent approvers must be agents")
+    ch2 = await j(await av.post("/api/changesets", json={"action": "setRule", "params": {"id": moda["id"], "agent_approvers": ["moda-fw-agent", "fw-coverage"]}}))
+    check((await ag.post(f"/api/changesets/{ch2['ref']}/approve", json={})).status_code == 403, "agents cannot approve rule changes")
+    await tb.post(f"/api/changesets/{ch2['ref']}/approve", json={})
+    ok5 = await fc.post("/api/changesets/CS-5/approve", json={})
+    check(ok5.status_code == 200 and (await j(ok5))["agent_decision"] == "approve", "added agent approver may approve after rule change")
+
+
+async def g_ui(browser, base, A):
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+    ctx.set_default_timeout(8000)
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await pg.goto(base + "/search")
+    await wait_ready(pg, "login", 0)
+    names = sorted(await pg.locator(".login .who b").all_inner_texts())
+    check(names == ["Admin", "Contributor", "Second steward"], f"ui: sign-in lists humans only {names}")
+    s = await seq(pg)
+    await pg.click(".login .who:has-text('Admin')")
+    await wait_ready(pg, "search", s)
+    check("Example Firmware" in await pg.inner_text(".side .brand"), "ui: instance name from config")
+    card = (await pg.inner_text("#me .grow")).split()
+    check(card == ["Admin"] and await pg.locator("#me .me-sub").count() == 0, f"ui: user card shows name once {card!r}")
+    await pg.fill("#q", "rail")
+    s = await seq(pg)
+    await pg.press("#q", "Enter")
+    await wait_ready(pg, "search", s)
+    total = int((await pg.inner_text("#total")).replace(",", ""))
+    check(total > 50, "ui 1A: search results count")
+    s = await seq(pg)
+    await pg.click(".fopt:has-text('moda:') input")
+    await wait_ready(pg, "search", s)
+    t2 = int((await pg.inner_text("#total")).replace(",", ""))
+    check(0 < t2 < total and await pg.locator(".tag:has-text('moda:')").count() == 1, "ui 1A: namespace facet filters, chip shown")
+    await pg.hover(".row >> nth=1")
+    await pg.wait_for_selector("#preview h2")
+    check(await pg.locator(".row.sel").count() == 1 and await pg.locator("#preview .kv .r").count() >= 1, "ui 1A: hover shows preview pane")
+    await pg.focus("#results")
+    await pg.keyboard.press("ArrowDown")
+    await pg.wait_for_function("document.querySelectorAll('.row')[2].classList.contains('sel')")
+    check(True, "ui 1A: arrow keys move selection")
+    await pg.screenshot(path=os.path.join(SHOTS, "1A.png"))
+    await nav(pg, base, "/term?iri=https://example.org/fw/moda/rail-up-gating", "term")
+    check(await pg.inner_text(".th h1") == "Core array clock gating, debug only" and await pg.locator("table.facts tbody tr").count() >= 5, "ui 2A: term facts")
+    check(await pg.locator(".cs-card").count() == 1, "ui 2A: open change set card")
+    s = await seq(pg)
+    await pg.click("[data-tab=history]")
+    await wait_ready(pg, "term", s)
+    check(await pg.locator("table.facts tbody tr").count() >= 2, "ui 2A: history tab")
+    s = await seq(pg)
+    await pg.click("[data-tab=consumers]")
+    await wait_ready(pg, "term", s)
+    check(await pg.locator("table.facts tbody tr").count() >= 1, "ui 2A: consumers tab")
+    await pg.screenshot(path=os.path.join(SHOTS, "2A.png"))
+    await pg.click("#edit")
+    await pg.wait_for_selector(".sheet")
+    await pg.select_option("#pa", "addValue")
+    await pg.fill("[data-p=property]", "http://www.w3.org/2004/02/skos/core#example")
+    await pg.fill("[data-p=value]", "ui example")
+    await pg.click("#pcheck")
+    await pg.wait_for_selector("#pv .diff .d.add")
+    check("ui example" in await pg.inner_text("#pv"), "ui 2A: edit as proposal checks edits")
+    s = await seq(pg)
+    await pg.click("#psubmit")
+    await wait_ready(pg, "approvals", s)
+    ref = await pg.inner_text(".det-h .mono")
+    check(ref.startswith("CS-") and "ui example" in await pg.inner_text(".diff"), "ui 3A: submitted set opens in review")
+    check(await pg.locator(".det-f [data-a=withdraw]").count() == 1 and await pg.locator(".det-f [data-a=approve]").count() == 0, "ui 3A: author sees amend/withdraw, not approve")
+    await nav(pg, base, "/approvals/CS-5", "approvals")
+    check(await pg.locator(".csrow .chip.agent").count() >= 1, "ui 3A: Agent badge")
+    check(await pg.locator(".csrow .chip:text-is('Human')").count() == 0, "ui 3A: no Human badge")
+    check(await pg.locator(".det-b .qchip:has-text('Approval rule')").count() >= 1, "ui 3A: approval rule indicator")
+    await pg.screenshot(path=os.path.join(SHOTS, "3A.png"))
+    await pg.fill("#cnote", "looks right")
+    s = await seq(pg)
+    await pg.click("[data-a=approve]")
+    await wait_ready(pg, "approvals", s)
+    await nav(pg, base, "/approvals/CS-5?state=approved", "approvals")
+    check((await pg.inner_text(".det-h .chip.approved")).strip() == "Approved" and await pg.locator(".det-f [data-a=approve]").count() == 0, "ui 3A: header badge Approved, Approve gone")
+    await A.as_("dev-coverage-ci").post("/api/changesets/CS-5/checks", json={"name": "fw-coverage", "state": "success"})
+    await nav(pg, base, "/changesets/CS-5/page", "changeset")
+    check("Applied" in await pg.inner_text(".page"), "ui 3B: applied after external check")
+    await A.as_("dev-moda-fw-agent").post("/api/changesets/CS-7/approve", json={})
+    await nav(pg, base, "/approvals/CS-7?state=applied", "approvals")
+    check(await pg.locator(".csrow [data-agent-decision]").count() >= 1 and await pg.locator(".det-b [data-agent-approver='moda-fw-agent']").count() == 1,
+          "ui 3A: agent approval shown with Agent badge")
+    await nav(pg, base, "/audit?kind=agent", "audit")
+    check("changeset.approve" in await pg.inner_text("#view") and await pg.locator("tbody .chip.agent").count() >= 1, "ui: audit filtered to agents")
+    await nav(pg, base, "/approvals?state=auto", "approvals")
+    check(await pg.locator(".csrow").count() >= 1 and "Auto-applied" in await pg.inner_text(".csrow"), "ui 3A: Auto-applied filter")
+    await nav(pg, base, "/changesets/CS-4/page", "changeset")
+    body = await pg.inner_text(".page")
+    check("Auto-applied" in body and "No review" in body and "Code links" in body, "ui 6B: auto-applied set shows its rule and steps")
+    await pg.screenshot(path=os.path.join(SHOTS, "6B.png"))
+    qreqs = []
+    on_req = lambda rq: qreqs.append(rq.url) if rq.url.endswith("/api/query") else None
+    pg.on("request", on_req)
+    await pg.goto(base + "/query")
+    await wait_ready(pg, "query", 0)
+    check(not qreqs and await pg.locator("#qres *").count() == 0 and "SELECT" in await pg.input_value("#qtext"), "ui 4A: open loads saved query without running")
+    sqs = pg.locator(".sq")
+    if await sqs.count() > 1:
+        s = await seq(pg)
+        await sqs.nth(1).click()
+        await wait_ready(pg, "query", s)
+        name = await pg.inner_text(".sq.on .n")
+        check(not qreqs and await pg.locator("#qres *").count() == 0 and await pg.input_value("#qname") == name, "ui 4A: selecting a saved query loads only")
+        s = await seq(pg)
+        await pg.locator(".sq").nth(0).click()
+        await wait_ready(pg, "query", s)
+    check(not qreqs, "ui 4A: no run request before Run")
+    s = await seq(pg)
+    await pg.click("#qrun")
+    await wait_ready(pg, "query-result", s)
+    pg.remove_listener("request", on_req)
+    rows = await pg.inner_text(".rbar b")
+    check(len(qreqs) == 1 and "rows" in rows and await pg.locator("table.res tbody tr").count() > 10, "ui 4A: Run executes saved query")
+    await pg.fill("#qtext", "SELECT ?s WHERE { ?s ?p }")
+    s = await seq(pg)
+    await pg.click("#qrun")
+    await wait_ready(pg, "query-error", s)
+    check("1:" in await pg.inner_text(".qerr"), "ui 4A: error with position")
+    await pg.fill("#qtext", "PREFIX fw: <https://example.org/fw/>\nSELECT ?r ?w WHERE { ?r a fw:Register ; <https://example.org/fw/reg/width> ?w } ORDER BY ?r")
+    s = await seq(pg)
+    await pg.click("#qrun")
+    await wait_ready(pg, "query-result", s)
+    check(await pg.locator("table.res tbody tr").count() > 20 and "low" in await pg.inner_text("#cost"), "ui 4A: run, cost shown")
+    await pg.screenshot(path=os.path.join(SHOTS, "4A.png"))
+    await nav(pg, base, "/versions", "versions")
+    check(await pg.locator(".vrow").count() >= 5 and await pg.locator(".dsub").count() >= 1, "ui 5A: versions and diff")
+    check(await pg.locator(".vrow .chip.rel").count() >= 1, "ui 5A: release tag")
+    s = await seq(pg)
+    await pg.click(".vrow >> nth=2")
+    await wait_ready(pg, "versions", s)
+    check(await pg.locator(".vrow.sel").count() == 1, "ui 5A: pick version")
+    await pg.screenshot(path=os.path.join(SHOTS, "5A.png"))
+    await nav(pg, base, "/rules", "rules")
+    check(await pg.locator(".rrow").count() >= 10 and await pg.locator(".rrow:has-text('Code links')").count() == 1, "ui 6A: rules table")
+    s = await seq(pg)
+    await pg.click(".rrow:has-text('Code links')")
+    await wait_ready(pg, "rules", s)
+    check("No review" in await pg.inner_text("#rdet") and await pg.locator("#rdet .irow").count() >= 1, "ui 6A: drawer shows rule and applied sets")
+    await pg.screenshot(path=os.path.join(SHOTS, "6A.png"))
+    await pg.click("#me")
+    await pg.wait_for_selector(".me .menu")
+    s = await seq(pg)
+    await pg.click(".me .menu button:has-text('Second steward')")
+    await wait_ready(pg, "rules", s)
+    check("Second steward" in await pg.inner_text("#me"), "ui: switch fixture person")
+    s = await seq(pg)
+    await pg.click(".rrow:has-text('Register DB, breaking')")
+    await wait_ready(pg, "rules", s)
+    s = await seq(pg)
+    await pg.click("#redit")
+    await wait_ready(pg, "rules", s)
+    await pg.fill("#rquo", "3")
+    await pg.select_option("#radda", "fw-coverage")
+    check(await pg.locator("#ragents .tag:has-text('fw-coverage')").count() == 1, "ui 6A: add agent approver")
+    s = await seq(pg)
+    await pg.click("#rsubmit")
+    await wait_ready(pg, "approvals", s)
+    db = await pg.inner_text(".det-b")
+    check("rule" in (await pg.inner_text(".det-h h2")).lower() and "3" in db, "ui 6A: rule change submitted as change set")
+    check("Agent approvers" in db and "fw-coverage" in db, "ui 6A: agent approvers in rule change")
+    check(not errs, "ui: no page errors " + "; ".join(errs[:3]))
+    await ctx.close()
+
+
+SLOW_Q = ('SELECT (COUNT(*) AS ?n) WHERE { ?a <http://www.w3.org/2000/01/rdf-schema#label> ?c . '
+          '?d <http://www.w3.org/2000/01/rdf-schema#label> ?f FILTER(STR(?c) < STR(?f)) }')
+
+
+class Hold:
+    def __init__(self):
+        self.routes = []
+        self.hit = asyncio.Event()
+
+    async def __call__(self, route):
+        self.routes.append(route)
+        self.hit.set()
+
+    async def release(self):
+        for r in self.routes:
+            try:
+                await r.continue_()
+            except Exception:
+                pass
+        self.routes = []
+
+
+async def elapsed(pg, sel):
+    t = (await pg.inner_text(sel)).strip()
+    return float(t.split()[0])
+
+
+async def g_detail(browser, base, A):
+    tb = A.as_("dev-admin")
+    c8 = await j(await tb.get("/api/changesets/CS-8"))
+    sh = [c for c in c8["checks"] if c["name"] == "SHACL"][0]
+    v = sh["details"][0] if sh["details"] else {}
+    check(sh["state"] == "failure" and v.get("focus") == "spec:RailSettleLimit" and v.get("path") == "lc:contributesToSpec"
+          and v.get("constraint") == "sh:minCount 1" and v.get("shape_label") and v.get("message") and v.get("lines"), f"detail: API violation fields ({v})")
+    lined = [c8["edits"][i] for i in v.get("lines", [])]
+    check(lined and all(e["s"] == v["focus"] for e in lined), "detail: violation lines point at the focus node's facts")
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+
+    async def panes(label):
+        lv = await pg.is_visible(".csl") and await pg.locator(".csrow").count() > 0
+        dv = await pg.is_visible("#det .det-h")
+        check(lv and dv, f"detail: {label}: list and detail both visible")
+
+    await nav(pg, base, "/approvals", "approvals")
+    s = await seq(pg)
+    await pg.click('#nav a[data-k="changesets"]')
+    await wait_ready(pg, "changesets", s)
+    on = await pg.eval_on_selector_all(".qchip.on", "els => els.map(e => e.dataset.st)")
+    check(pg.url.endswith("/changesets") and on == ["open"], f"detail: nav Change sets defaults to Open chip ({pg.url}, {on})")
+    lo = await j(await tb.get("/api/changesets?state=open"))
+    refs = await pg.eval_on_selector_all(".csrow", "els => els.map(e => e.dataset.cs)")
+    check(lo["total"] > 0 and refs == [x["ref"] for x in lo["items"]], f"detail: default list is the open list ({refs})")
+    for k in ("all", "applied", "open"):
+        s = await seq(pg)
+        await pg.click(f'.qchip[data-st="{k}"]')
+        await wait_ready(pg, "changesets", s)
+        on = await pg.eval_on_selector_all(".qchip.on", "els => els.map(e => e.dataset.st)")
+        check(f"state={k}" in pg.url and on == [k], f"detail: {k} chip selectable, URL state={k} ({pg.url}, {on})")
+    for base_path, kind, q in (("/approvals", "approvals", "?state=all"), ("/changesets", "changesets", "?state=all")):
+        await nav(pg, base, base_path + q, kind)
+        await panes(f"{base_path} load")
+        rows = pg.locator(".csrow")
+        cnt = await rows.count()
+        refs = []
+        for i in (1, 2):
+            if i >= cnt:
+                break
+            ref = await rows.nth(i).get_attribute("data-cs")
+            refs.append(ref)
+            s = await seq(pg)
+            await rows.nth(i).click()
+            await wait_ready(pg, kind, s)
+            await panes(f"{base_path} click {ref}")
+            check(f"{base_path}/{ref}" in pg.url and await pg.locator(f'.csrow.sel[data-cs="{ref}"]').count() == 1
+                  and ref in await pg.inner_text("#det .det-h"), f"detail: {base_path} click {ref}: URL, highlight, detail match")
+        if len(refs) == 2:
+            s = await seq(pg)
+            await pg.go_back()
+            await wait_ready(pg, kind, s)
+            await panes(f"{base_path} back")
+            check(pg.url.split("?")[0].endswith(refs[0]) and await pg.locator(f'.csrow.sel[data-cs="{refs[0]}"]').count() == 1, f"detail: {base_path} back selects {refs[0]}")
+            s = await seq(pg)
+            await pg.go_forward()
+            await wait_ready(pg, kind, s)
+            check(await pg.locator(f'.csrow.sel[data-cs="{refs[1]}"]').count() == 1 and refs[1] in await pg.inner_text("#det .det-h"), f"detail: {base_path} forward selects {refs[1]}")
+            await pg.reload()
+            await wait_ready(pg, kind, 0)
+            await panes(f"{base_path} reload")
+            check(refs[1] in await pg.inner_text("#det .det-h"), f"detail: {base_path} reload keeps {refs[1]}")
+    await nav(pg, base, "/changesets/CS-8", "changesets")
+    await panes("deep link /changesets/CS-8")
+    check(await pg.locator('.csrow.sel[data-cs="CS-8"]').count() == 1 and "CS-8" in await pg.inner_text("#det .det-h"), "detail: deep link selects CS-8")
+    check(await pg.locator("#det details.viol[open] .vrow").count() == len(sh["details"]), "detail: 3A pane lists violations, open")
+    vt = await pg.inner_text("#det details.viol")
+    check(all(x in vt for x in ("spec:RailSettleLimit", "lc:contributesToSpec", "sh:minCount 1", v.get("message", "?"))), "detail: 3A violation shows focus, path, constraint, message")
+    check(await pg.locator("#det .diff .d.bad").count() == len(set(v["lines"])), "detail: offending fact lines highlighted")
+    await pg.click("#det [data-line]")
+    check(await pg.locator("#det .diff .d.flash").count() == 1, "detail: violation links to its line")
+    await pg.screenshot(path=os.path.join(SHOTS, "detail-cs8.png"))
+    check(v.get("focus_new") is True and await pg.locator('#det details.viol a[data-nav]').count() == 0, "detail: new-term focus marked new, no dead term link")
+    await pg.click('#det details.viol .vv a[data-line]')
+    check(await pg.locator("#det .diff .d.flash").count() == 1, "detail: new-term focus links to its fact line")
+    await nav(pg, base, "/changesets/CS-8/page", "changeset")
+    check(await pg.locator("details.viol[open] .vrow").count() >= 1 and await pg.locator(".diff .d.bad").count() >= 1, "detail: change set page lists violations")
+    await nav(pg, base, "/rules", "rules")
+    rr = pg.locator(".rrow")
+    if await rr.count() > 1:
+        s = await seq(pg)
+        await rr.nth(1).click()
+        await wait_ready(pg, "rules", s)
+        check(await pg.is_visible(".rrow") and await pg.is_visible("#rdet .det-h"), "detail: rules row keeps list and drawer")
+    await nav(pg, base, "/versions", "versions")
+    s = await seq(pg)
+    await pg.click(".vrow >> nth=1")
+    await wait_ready(pg, "versions", s)
+    check(await pg.is_visible(".vrow") and await pg.is_visible(".dhead"), "detail: versions row keeps list and diff")
+    await ctx.close()
+    m = await browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    await m.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    mp = await m.new_page()
+    await nav(mp, base, "/changesets?state=all", "changesets")
+    check(await mp.is_visible(".csrow") and not await mp.is_visible("#det"), "detail: narrow shows list only")
+    s = await seq(mp)
+    await mp.locator(".csrow").nth(1).click()
+    await wait_ready(mp, "changesets", s)
+    check(not await mp.is_visible(".csl") and await mp.is_visible("#det [data-back]"), "detail: narrow row opens detail with back")
+    s = await seq(mp)
+    await mp.click("#det [data-back]")
+    await wait_ready(mp, "changesets", s)
+    check(await mp.is_visible(".csrow") and not await mp.is_visible("#det"), "detail: narrow back returns to list")
+    await m.close()
+    check(not errs, f"detail: no page errors {errs[:2]}")
+
+
+async def g_fmt(browser, base, A):
+    tb = A.as_("dev-admin")
+    c8 = (await tb.get("/api/changesets/CS-8")).json()
+    raw = c8["update"]
+    check("\n" not in raw.strip() and "<http://www.w3.org/2000/01/rdf-schema#label>" in raw, "fmt: stored update text unchanged")
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=base)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await nav(pg, base, "/changesets/CS-8", "changesets")
+    await pg.click("#det details.upd summary")
+    pre = pg.locator("#det details.upd pre.hl")
+    txt = await pre.inner_text()
+    lines = txt.split("\n")
+    check(all(f"PREFIX {x}: <" in txt for x in ("rdfs", "lc", "spec", "skos", "vs")), "fmt: PREFIX lines for used prefixes")
+    check("INSERT DATA {" in lines and any(l.startswith("  GRAPH <https://example.org/fw/graph/team/plat> {") for l in lines), "fmt: one GRAPH block per level, indented")
+    sl = [l for l in lines if l.startswith("    spec:RailSettleLimit a lc:Requirement ;")]
+    col = len("    spec:RailSettleLimit ")
+    cont = [l for l in lines if l.startswith(" " * col) and l.strip()[:1].isalpha()]
+    check(len(sl) == 1 and len(cont) == 3 and all(l[col] != " " for l in cont), "fmt: one predicate-object per line, predicates aligned")
+    check(any(l.rstrip().endswith(" ;") for l in cont) and lines[[i for i, l in enumerate(lines) if l.strip()][-3]].rstrip().endswith("."), "fmt: ; and . terminate lines")
+    check(any('"Maximum time firmware waits for a rail to reach regulation before reporting a fault."' in l for l in lines), "fmt: long literal kept whole")
+    check("<http://www.w3.org/2000/01/rdf-schema#label>" not in txt and "rdfs:label" in txt, "fmt: IRIs compacted")
+    cnt = {k: await pre.locator(f".{k}").count() for k in ("hl-k", "hl-pn", "hl-i", "hl-s", "hl-u", "hl-px")}
+    check(all(v > 0 for v in cnt.values()), f"fmt: highlight spans {cnt}")
+    await pg.click("#det details.upd [data-copy]")
+    clip = await pg.evaluate("navigator.clipboard.readText()")
+    check(clip == txt.rstrip("\n") or clip == txt, "fmt: Copy copies formatted text")
+    check(await pg.locator("#det .diff .d .hl-pn").count() > 0, "fmt: facts diff highlighted")
+    await pg.screenshot(path=os.path.join(SHOTS, "fmt-cs8.png"))
+    await nav(pg, base, "/changesets/CS-8/page", "changeset")
+    await pg.click("details.upd summary")
+    check(await pg.locator("details.upd pre.hl .hl-k").count() > 0, "fmt: change set page shows formatted update")
+    await nav(pg, base, "/query", "query")
+    hl = await pg.evaluate("[document.querySelector('#hl').textContent, document.querySelector('#qtext').value]")
+    check(hl[0] == hl[1] + "\n" and await pg.locator("#hl .hl-k").count() > 0 and await pg.locator("#hl .hl-v").count() > 0, "fmt: query editor highlighted, text identical")
+    check(not errs, f"fmt: no page errors {errs[:2]}")
+    m = await browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    await m.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    mp = await m.new_page()
+    await nav(mp, base, "/changesets/CS-8", "changesets")
+    await mp.click("#det details.upd summary")
+    ov = await mp.evaluate("(() => { const p = document.querySelector('#det details.upd pre.hl'); return [p.scrollWidth, p.clientWidth, document.documentElement.scrollWidth, innerWidth]; })()")
+    check(ov[0] <= ov[1] + 1 and ov[2] <= ov[3] + 1, f"fmt: narrow wraps without horizontal overflow {ov}")
+    await mp.locator("#det details.upd").screenshot(path=os.path.join(SHOTS, "fmt-narrow.png"))
+    await m.close()
+    await ctx.close()
+
+
+QBACK_Q = "SELECT ?s ?l WHERE { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } ORDER BY ?s LIMIT 25"
+
+
+async def g_sclear(browser, base):
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    total = lambda: pg.inner_text("#total")
+    shown = lambda: pg.is_visible("#qclear")
+    await nav(pg, base, "/search", "search")
+    t_all = await total()
+    check(not await shown(), "sclear: clear control hidden when box empty")
+    await nav(pg, base, "/search?q=rail", "search")
+    t_q = await total()
+    check(await pg.input_value("#q") == "rail" and await shown() and t_q != t_all, f"sclear: typed search shows clear control ({t_q} of {t_all})")
+    s = await seq(pg)
+    await pg.click("#qclear")
+    await wait_ready(pg, "search", s)
+    check("q=" not in pg.url and await pg.input_value("#q") == "" and await total() == t_all and not await shown(), "sclear: clear empties box and reruns search")
+    check(await pg.evaluate("document.activeElement.id") == "q", "sclear: focus stays in box after clear")
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "search", s)
+    check(await pg.input_value("#q") == "rail" and await total() == t_q and await shown(), "sclear: Back restores typed search")
+    s = await seq(pg)
+    await pg.go_forward()
+    await wait_ready(pg, "search", s)
+    check(await pg.input_value("#q") == "" and await total() == t_all, "sclear: Forward returns to cleared search")
+    await pg.fill("#q", "standby")
+    s = await seq(pg)
+    await pg.press("#q", "Enter")
+    await wait_ready(pg, "search", s)
+    t_l = await total()
+    check("q=standby" in pg.url and t_l != t_all, "sclear: Enter runs search")
+    s = await seq(pg)
+    await pg.press("#q", "Escape")
+    await wait_ready(pg, "search", s)
+    check("q=" not in pg.url and await pg.input_value("#q") == "" and await total() == t_all, "sclear: Esc empties box and reruns search")
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "search", s)
+    check(await pg.input_value("#q") == "standby" and await total() == t_l, "sclear: Back after Esc restores search")
+    await nav(pg, base, "/search?q=rail&status=active", "search")
+    s = await seq(pg)
+    await pg.click("#qclear")
+    await wait_ready(pg, "search", s)
+    check("status=active" in pg.url and "q=" not in pg.url, "sclear: clear keeps other filters")
+    await nav(pg, base, "/versions", "versions")
+    url = pg.url
+    await pg.fill("#q", "abc")
+    check(await shown(), "sclear: clear control appears while typing")
+    await pg.press("#q", "Escape")
+    check(await pg.input_value("#q") == "" and pg.url == url and not await shown(), "sclear: Esc off search page clears text only")
+    await pg.set_viewport_size({"width": 390, "height": 844})
+    await nav(pg, base, "/search?q=rail", "search")
+    bx = await pg.locator(".sbox").bounding_box()
+    cb = await pg.locator("#qclear").bounding_box()
+    check(cb and bx and cb["x"] + cb["width"] <= bx["x"] + bx["width"] and bx["x"] + bx["width"] <= 390, "sclear: narrow clear control inside box")
+    s = await seq(pg)
+    await pg.click("#qclear")
+    await wait_ready(pg, "search", s)
+    check("q=" not in pg.url, "sclear: narrow clear reruns search")
+    check(not errs, f"sclear: no page errors {errs[:2]}")
+    await ctx.close()
+
+
+async def g_inst(browser, base):
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    qreqs = []
+    pg.on("request", lambda rq: qreqs.append(rq.post_data) if rq.url.endswith("/api/query") else None)
+    rows = lambda: pg.evaluate("[...document.querySelectorAll('table.res tbody tr')].map((r) => r.innerText)")
+    await nav(pg, base, "/search", "search")
+    api = lambda path: pg.evaluate("(u) => fetch(u, {credentials: 'same-origin'}).then((r) => r.json())", path)
+    from urllib.parse import quote
+    fac = (await api("/api/search?size=1"))["facets"]["type"]
+    cls = fac[0]["value"]
+    t = await api("/api/terms?iri=" + quote(cls, safe=""))
+    cnt = await pg.evaluate("(q) => fetch('/api/query', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({query: q})}).then((r) => r.json())",
+                            "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?i a <%s> } }" % cls)
+    cn = int(cnt["rows"][0][0]["value"])
+    qreqs.clear()
+    check(t.get("has_instances") is True and "instances" not in t and cn > 100, f"inst: term API flags instances of {cls} without a count ({cn} in SPARQL)")
+    label = t["label"]
+    want = "SELECT ?instance ?g WHERE {\n  GRAPH ?g { ?instance a <%s> }\n}\nLIMIT 100" % cls
+    await nav(pg, base, f"/search?q={quote(label)}", "search")
+    row = pg.locator(f'.row[data-iri="{cls}"]')
+    check(await row.count() == 1, f"inst: class {label} found by search")
+    link = row.locator("a.inst")
+    check(await link.count() == 1 and (await link.inner_text()).strip() == "Instances", "inst: class row shows Instances link, no count")
+    check(await pg.locator(".row:not(:has(a.inst))").count() > 0, "inst: rows without instances have no Instances link")
+    s = await seq(pg)
+    await link.click()
+    await wait_ready(pg, "query-result", s)
+    check("/query" in pg.url and await pg.input_value("#qtext") == want, "inst: Instances opens Query with prefilled instance query")
+    check(len(qreqs) == 1 and await pg.input_value("#qname") == "Instances of " + label, "inst: instance query runs right away")
+    first = await rows()
+    bar = await pg.inner_text(".rbar b")
+    check(len(first) == 100 and bar.replace(",", "").startswith("100"), f"inst: instance query shows 100 rows ({bar})")
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "search", s)
+    check(await pg.input_value("#q") == label and await pg.locator(f'.row[data-iri="{cls}"] a.inst').count() == 1, "inst: Back returns to class search")
+    s = await seq(pg)
+    await pg.go_forward()
+    await wait_ready(pg, "query", s)
+    check(await rows() == first and len(qreqs) == 1, "inst: Forward restores instance results without re-running")
+    await nav(pg, base, "/term?iri=" + quote(cls, safe=""), "term")
+    tl = pg.locator("#instq")
+    check(await tl.count() == 1 and (await tl.inner_text()).strip() == "Instances", "inst: class page has Instances link, no count")
+    s = await seq(pg)
+    await tl.click()
+    await wait_ready(pg, "query-result", s)
+    check(await pg.input_value("#qtext") == want and await rows() == first and len(qreqs) == 2, "inst: class page Instances runs instance query")
+    s = await seq(pg)
+    await pg.locator("table.res tbody tr a[data-nav]").first.click()
+    await wait_ready(pg, "term", s)
+    check("/term" in pg.url and await pg.locator("#instq").count() == 0, "inst: result link opens instance term without Instances link")
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "query", s)
+    check(await rows() == first and await pg.input_value("#qtext") == want and len(qreqs) == 2, "inst: Back restores instance query and results")
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "term", s)
+    check(await pg.locator("#instq").count() == 1 and pg.url.endswith(quote(cls, safe="")), "inst: Back returns to class page")
+    s = await seq(pg)
+    await pg.go_forward()
+    await wait_ready(pg, "query", s)
+    check(await rows() == first and len(qreqs) == 2, "inst: Forward to query keeps results")
+    s = await seq(pg)
+    await pg.locator(".sq").first.click()
+    await wait_ready(pg, "query", s)
+    check("run=" not in pg.url and "name=" not in pg.url and len(qreqs) == 2 and await pg.locator("#qres *").count() == 0, "inst: saved query from instance query loads only")
+    await nav(pg, base, f"/search?q={quote(label)}&sel={quote(cls, safe='')}", "search")
+    pv = pg.locator("#pvinst")
+    check(await pv.count() == 1 and (await pv.inner_text()).strip() == "Instances", "inst: preview shows Instances link")
+    await pg.set_viewport_size({"width": 390, "height": 844})
+    await nav(pg, base, f"/search?q={quote(label)}", "search")
+    nl = pg.locator(f'.row[data-iri="{cls}"] a.inst')
+    nb = await nl.bounding_box()
+    check(nb and nb["x"] + nb["width"] <= 390, "inst: narrow Instances link fits")
+    s = await seq(pg)
+    await nl.click()
+    await wait_ready(pg, "query-result", s)
+    check(await rows() == first, "inst: narrow Instances link runs instance query")
+    check(not errs, f"inst: no page errors {errs[:2]}")
+    await ctx.close()
+
+
+SELECT_JS = """() => [...document.querySelectorAll('select')].filter((e) => e.offsetParent).map((e) => {
+  const cs = getComputedStyle(e);
+  return {id: e.id || e.dataset.flt || e.dataset.p || e.className, app: cs.appearance, img: cs.backgroundImage.includes('svg'), x: cs.backgroundPositionX,
+          y: cs.backgroundPositionY, pr: parseFloat(cs.paddingRight), boxed: parseFloat(cs.borderRightWidth) > 0, w: e.getBoundingClientRect().width};
+})"""
+
+
+NET_SQL = """with e as (select * from pilot.edit where version > %(lo)s and version <= %(hi)s),
+f as (select distinct on (g, s, p, o) g, s, p, o, op from e order by g, s, p, o, version, seq),
+l as (select distinct on (g, s, p, o) g, s, p, o, op from e order by g, s, p, o, version desc, seq desc)
+select count(*) filter (where l.op = 1) as a, count(*) filter (where l.op <> 1) as r from l join f using (g, s, p, o) where l.op = f.op"""
+
+
+async def g_vdiff(browser, base, A, db):
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+    sys.path.insert(0, ROOT)
+    from onto import config as cfgmod, store as storemod
+    tb = A.as_("dev-admin")
+    with psycopg.connect(db) as c:
+        net = {k: c.execute(NET_SQL, {"lo": lo, "hi": hi}).fetchone() for k, (lo, hi) in {"v1": (0, 1), "v3": (0, 3), "v23": (2, 4)}.items()}
+        lib = c.execute("select n.nspname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.proname = 'sp_ntid' limit 1").fetchone()[0]
+
+    async def walk(lo, hi, size):
+        items, after, pages = [], None, 0
+        while True:
+            d = await j(await tb.get("/api/diff", params={"from": lo, "to": hi, "size": size, **({"after": after} if after else {})}))
+            items += d["items"]
+            pages += 1
+            after = d["next"]
+            if not after:
+                return items, pages
+
+    def runs(items):
+        seen, prev = set(), None
+        for x in items:
+            if x["s_iri"] != prev:
+                if x["s_iri"] in seen:
+                    return False
+                seen.add(x["s_iri"])
+                prev = x["s_iri"]
+        return True
+
+    one, _ = await walk(0, 1, 200)
+    c1 = await j(await tb.get("/api/diff/count", params={"from": 0, "to": 1}))
+    check(len(one) == net["v1"][0] and net["v1"][1] == 0 and all(x["op"] == "+" for x in one) and (c1["adds"], c1["retires"], c1["capped"]) == (net["v1"][0], 0, False),
+          f"vdiff: v1 against empty v0 lists every v1 fact as added ({len(one)} of {net['v1'][0]}, count {c1})")
+    for (lo, hi), k in (((0, 3), "v3"), ((2, 4), "v23")):
+        items, pages = await walk(lo, hi, 100)
+        ca = sum(x["op"] == "+" for x in items)
+        check(pages > 3 and (ca, len(items) - ca) == tuple(net[k]) and runs(items) and len({(x["op"], x["s"], x["p"], x["o"]) for x in items}) == len(items),
+              f"vdiff: v{lo}->v{hi} keyset pages ({pages}) add up to the net diff, grouped by subject ({ca}/{len(items) - ca} vs {tuple(net[k])})")
+    cfg = cfgmod.load(os.path.join(ROOT, FIXTURE_CONFIG))
+
+    async def conf(c):
+        await c.execute(f"set search_path = pilot, {lib}, public")
+        await c.commit()
+    pool = AsyncConnectionPool(db, min_size=1, max_size=2, kwargs={"row_factory": dict_row, "autocommit": True}, configure=conf, open=False)
+    await pool.open()
+    try:
+        st = storemod.Store(cfg, pool, "pilot")
+        pz = {"groups": [cfg.board] + list(cfg.groups)}
+        async def sweep():
+            out, after, pages = [], None, 0
+            while True:
+                d = await st.diff(0, 3, pz, after, 100)
+                out += d["items"]
+                pages += 1
+                after = d["next"]
+                if not after:
+                    return out, pages
+        a, pa = await sweep()
+        st.lateral_max = 0
+        b, pb = await sweep()
+        check(a == b and pa > 3 and pb > 3, f"vdiff: ordered-scan path matches the per-version path ({len(a)} vs {len(b)} facts)")
+    finally:
+        await pool.close()
+    vs = await j(await tb.get("/api/versions", params={"size": 50}))
+    errs = []
+    for w, h in ((1440, 900), (390, 844)):
+        ctx = await browser.new_context(viewport={"width": w, "height": h})
+        await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+        pg = await ctx.new_page()
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        await nav(pg, base, "/versions?a=0&b=1", "versions")
+        await pg.wait_for_function("(document.querySelector('#dcnt') || {}).textContent")
+        cnt = (await pg.inner_text("#dcnt")).strip()
+        nadd, ndel = await pg.locator("#vdiff .dsub .d.add").count(), await pg.locator("#vdiff .dsub .d.del").count()
+        checked = await pg.evaluate("[...document.querySelectorAll('.vrow')].filter((r) => r.querySelector('input').checked).map((r) => +r.dataset.v)")
+        check(nadd == net["v1"][0] and ndel == 0 and cnt == f"+{net['v1'][0]} −0" and checked == [1] and await pg.locator("#vdiff .dsub").count() >= 1
+              and await pg.is_visible("#vdiff .dsub .sh a"), f"vdiff {w}: only v1 checked shows v1 against empty v0, all added ({nadd}+ {ndel}- '{cnt}' checked {checked})")
+        rel = (await pg.inner_text(".vhead .t")).replace("\n", " ")
+        want = f"{vs['releases']} release" + ("" if vs["releases"] == 1 else "s")
+        check(re.search(rf"\b{want}\b(?!s)", rel) is not None, f"vdiff {w}: release count wording '{rel}'")
+        await pg.screenshot(path=os.path.join(SHOTS, f"vdiff-{w}.png"))
+        await nav(pg, base, "/versions?a=0&b=3", "versions")
+        n1 = await pg.locator("#vdiff .dsub .d").count()
+        check(await pg.get_attribute("#dlist", "data-pages") == "1" and 200 <= n1 < 400 and await pg.is_visible("#dnext"), f"vdiff {w}: large diff loads its first page only ({n1} facts)")
+        s = await seq(pg)
+        await pg.evaluate("document.querySelector('#dnext').click()")
+        await wait_ready(pg, "diff-page", s)
+        n2 = await pg.locator("#vdiff .dsub .d").count()
+        subs = await pg.evaluate("[...document.querySelectorAll('#vdiff .dsub')].map((x) => x.dataset.s)")
+        check(await pg.get_attribute("#dlist", "data-pages") == "2" and n2 > n1 and len(subs) == len(set(subs)), f"vdiff {w}: More appends the next page, subjects stay grouped ({n1}->{n2})")
+        s = await seq(pg)
+        await pg.evaluate("document.querySelector('#dlist').scrollTop = document.querySelector('#dlist').scrollHeight")
+        await wait_ready(pg, "diff-page", s)
+        check(await pg.get_attribute("#dlist", "data-pages") == "3", f"vdiff {w}: scrolling to the end loads the next page")
+        wide = await pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        check(wide, f"vdiff {w}: no horizontal overflow")
+        await pg.screenshot(path=os.path.join(SHOTS, f"vdiff-paged-{w}.png"))
+        if w > 400:
+            await nav(pg, base, "/versions?a=2&b=3", "versions")
+            s = await seq(pg)
+            await pg.click(".vrow[data-v='2'] input")
+            await wait_ready(pg, "versions", s)
+            q = parse_qs(urlparse(pg.url).query)
+            checked = await pg.evaluate("[...document.querySelectorAll('.vrow')].filter((r) => r.querySelector('input').checked).map((r) => +r.dataset.v)")
+            ft = (await pg.inner_text("#vdiff .dhead .ft")).replace(" ", "")
+            check(q.get("a") == ["3"] and q.get("b") == ["3"] and checked == [3] and "v2" in ft and "v3" in ft, f"vdiff {w}: unchecking leaves one version, diffed against its previous ({pg.url} {checked} {ft})")
+        await ctx.close()
+    check(not errs, f"vdiff: no page errors {errs[:2]}")
+
+
+async def g_rowclick(browser, base):
+    errs = []
+
+    async def opens(pg, i, label):
+        row = pg.locator(f".row >> nth={i}")
+        iri = await row.get_attribute("data-iri")
+        s = await seq(pg)
+        await row.click()
+        await wait_ready(pg, "term", s)
+        got = parse_qs(urlparse(pg.url).query).get("iri", [""])[0]
+        check(urlparse(pg.url).path == "/term" and got == iri and await pg.is_visible(".th h1"), f"rowclick: {label} ({pg.url})")
+
+    for w, h in ((1440, 900), (1024, 768)):
+        ctx = await browser.new_context(viewport={"width": w, "height": h})
+        await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+        pg = await ctx.new_page()
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        await nav(pg, base, "/search?q=rail", "search")
+        check(await pg.locator(".row").count() >= 3, f"rowclick {w}: search rows")
+        await opens(pg, 0, f"{w} one click opens the term page")
+        if w == 1440:
+            await nav(pg, base, "/search?q=rail", "search")
+            lab1 = (await pg.inner_text(".row >> nth=1 >> .lbl")).strip()
+            await pg.hover(".row >> nth=1")
+            await pg.wait_for_function("(l) => (document.querySelector('#preview h2') || {}).textContent === l", arg=lab1)
+            check(await pg.locator(".row.sel").count() == 1 and urlparse(pg.url).path == "/search", "rowclick: hover previews without leaving search")
+            await opens(pg, 2, "one click on another row while a preview shows")
+            await nav(pg, base, "/search?q=rail", "search")
+            await pg.hover(".row >> nth=1")
+            await pg.wait_for_function("(l) => (document.querySelector('#preview h2') || {}).textContent === l", arg=lab1)
+            await opens(pg, 1, "one click on the previewed row")
+            await nav(pg, base, "/search?q=rail", "search")
+            await pg.focus("#results")
+            await pg.keyboard.press("ArrowDown")
+            await pg.wait_for_function("document.querySelectorAll('.row')[1].classList.contains('sel')")
+            check(urlparse(pg.url).path == "/search", "rowclick: arrow keys move selection in place")
+            s = await seq(pg)
+            await pg.keyboard.press("Enter")
+            await wait_ready(pg, "term", s)
+            check(urlparse(pg.url).path == "/term", "rowclick: Enter opens the selected row")
+        await ctx.close()
+    check(not errs, f"rowclick: no page errors {errs[:2]}")
+
+
+async def g_approve(A, base):
+    from playwright.async_api import async_playwright
+    tb, demo, ci = A.as_("dev-admin"), A.as_("dev-onto-demo"), A.as_("dev-coverage-ci")
+    F = "<https://example.org/fw/moda/rail-up-gating>"
+    errs = []
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        for w, h in ((1440, 900), (390, 844)):
+            edits = [["+", "", F, "<http://www.w3.org/2004/02/skos/core#altLabel>", f'"pilot approve {w}"']]
+            r = await demo.post("/api/changesets", json={"action": "edits", "edits": edits, "title": f"pilot approve {w}", "origin": {"app": "onto-demo", "client_ref": f"ap-{w}"}})
+            c = await j(r)
+            check(r.status_code == 201 and c["status"] == "proposed", f"approve {w}: proposed {r.status_code}")
+            h0 = (await j(await tb.get("/api/session"))).get("head")
+            ctx = await browser.new_context(viewport={"width": w, "height": h})
+            await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+            pg = await ctx.new_page()
+            pg.on("pageerror", lambda e: errs.append(str(e)))
+            await nav(pg, base, f"/approvals/{c['ref']}", "approvals")
+            btn = pg.locator(".det-f [data-a=approve]")
+            check(await btn.count() == 1 and await btn.is_visible(), f"approve {w}: Approve shown before approving")
+            s = await seq(pg)
+            await btn.click()
+            await wait_ready(pg, "approvals", s)
+            await pg.wait_for_selector(".det-h .chip.approved")
+            body = " ".join([await pg.inner_text(x) for x in (".det-h", ".det-b", ".det-f")]).lower()
+            check(await pg.locator(".det-f [data-a=approve]").count() == 0 and (await pg.inner_text(".det-h .chip.approved")).strip() == "Approved",
+                  f"approve {w}: header badge Approved, Approve gone")
+            check("waiting on checks" not in body and "you approved" not in body and body.count("approved") == 1
+                  and await pg.locator(".det-f [data-a=reject]").count() == 1, f"approve {w}: approval status stated once, Reject kept")
+            check(await pg.locator(".ctile:has-text('waiting')").count() >= 1, f"approve {w}: pending check shown in its card")
+            await pg.screenshot(path=os.path.join(SHOTS, f"approve-{w}.png"))
+            r2 = await tb.post(f"/api/changesets/{c['ref']}/approve", json={})
+            check(r2.status_code == 409 and "already approved" in (await j(r2)).get("error", ""), f"approve {w}: second approve is a real error {r2.status_code}")
+            await ci.post(f"/api/changesets/{c['ref']}/checks", json={"name": "fw-coverage", "state": "pending", "summary": "Regenerated · +121 −107", "details_url": base + "/"})
+            await nav(pg, base, f"/approvals/{c['ref']}", "approvals")
+            lay = await pg.evaluate("""() => { const t = [...document.querySelectorAll('.ctile')].find((x) => x.textContent.includes('+121')); if (!t) return null;
+              const seg = [...t.querySelectorAll('.ct-seg')].find((x) => x.textContent.includes('+121')); const a = t.querySelector('a');
+              const lines = (e) => new Set([...e.getClientRects()].map((r) => Math.round(r.top))).size;
+              const lh = parseFloat(getComputedStyle(a).lineHeight) || 16;
+              return { seg: lines(seg), link: lines(a), linkh: a.getBoundingClientRect().height, lh, over: t.scrollWidth > t.clientWidth + 1 }; }""")
+            check(lay is not None and lay["seg"] == 1 and lay["link"] == 1 and lay["linkh"] <= lay["lh"] * 1.5 and not lay["over"], f"approve {w}: check card keeps diff counts and Details on one line {lay}")
+            await pg.screenshot(path=os.path.join(SHOTS, f"ctile-{w}.png"))
+            await ci.post(f"/api/changesets/{c['ref']}/checks", json={"name": "fw-coverage", "state": "failure", "summary": "pilot gap"})
+            await nav(pg, base, f"/approvals/{c['ref']}", "approvals")
+            check(await pg.locator(".ctile.failure").count() >= 1 and await pg.locator(".det-f [data-a=approve]").count() == 0, f"approve {w}: failed check shown, no dead Approve")
+            await ci.post(f"/api/changesets/{c['ref']}/checks", json={"name": "fw-coverage", "state": "success", "summary": "0 new gaps"})
+            m = await j(await tb.get(f"/api/changesets/{c['ref']}"))
+            h1 = (await j(await tb.get("/api/session"))).get("head")
+            check(m["status"] == "applied" and m.get("applied_version") == h1 == h0 + 1, f"approve {w}: applies as a new version {m['status']} {h0}->{h1}")
+            await nav(pg, base, f"/approvals/{c['ref']}?state=applied", "approvals")
+            check("applied" in (await pg.inner_text(".det-h")).lower() and await pg.locator(".det-f [data-a=approve]").count() == 0, f"approve {w}: page shows Applied")
+            await ctx.close()
+        await browser.close()
+    check(not errs, f"approve: no page errors {errs[:2]}")
+
+
+async def g_termload(browser, base, A):
+    from urllib.parse import quote
+    tb = A.as_("dev-admin")
+    T = "https://example.org/fw/moda/rail-up-gating"
+    t = await j(await tb.get("/api/terms", params={"iri": T}))
+    gone = [k for k in ("incoming", "incoming_capped", "consumers_n", "watchers", "comments_n", "history", "sources", "mappings", "open_changesets") if k in t]
+    check(not gone and "total" not in t["facts"] and "capped" not in t["facts"], f"termload: term load has no counts or tab data ({gone})")
+    check(t["label"] and t["types"] and "release" in t and "redirects_in" in t and isinstance(t["watching"], bool) and len(t["facts"]["items"]) <= 50,
+          "termload: term load is header, release, redirects, watching and first facts")
+    allf = await j(await tb.get("/api/terms/facts", params={"iri": T, "size": 500}))
+    walk, cur, pages = [], None, 0
+    while True:
+        pr = {"iri": T, "size": 2}
+        if cur:
+            pr["after"] = cur
+        pg_ = await j(await tb.get("/api/terms/facts", params=pr))
+        walk += pg_["items"]
+        pages += 1
+        cur = pg_["next"]
+        if not cur or pages > 100:
+            break
+    key = lambda f: (f["p"]["iri"], f["value"].get("nt"), f["graph"])
+    check(len(allf["items"]) >= 5 and [key(f) for f in walk] == [key(f) for f in allf["items"]] and pages == (len(allf["items"]) + 1) // 2,
+          f"termload: facts keyset pages of 2 walk every fact once ({len(walk)} in {pages} pages)")
+    cls = (await j(await tb.get("/api/search", params={"size": 1})))["facets"]["type"][0]["value"]
+    l1 = await j(await tb.get("/api/terms/facts", params={"iri": cls, "dir": "in"}))
+    l2 = await j(await tb.get("/api/terms/facts", params={"iri": cls, "dir": "in", "after": l1["next"]}))
+    k1, k2 = {key(f) for f in l1["items"]}, {key(f) for f in l2["items"]}
+    check(len(l1["items"]) == 50 and l1["next"] and len(l2["items"]) > 0 and not (k1 & k2), "termload: links page 2 continues after page 1 without overlap")
+    h1 = await j(await tb.get("/api/terms/history", params={"iri": T, "size": 1}))
+    h2 = await j(await tb.get("/api/terms/history", params={"iri": T, "size": 1, "before": h1["next"]})) if h1["next"] else {"items": []}
+    hall = await j(await tb.get("/api/terms/history", params={"iri": T}))
+    check(len(h1["items"]) == 1 and h2["items"] and h2["items"][0]["version"] < h1["items"][0]["version"] and [h["version"] for h in hall["items"]] == sorted([h["version"] for h in hall["items"]], reverse=True),
+          "termload: history newest first, pages by version")
+    cs = await j(await tb.get("/api/terms/changesets", params={"iri": T}))
+    check(any(c["ref"] == "CS-5" for c in cs["items"]) and "next" in cs, "termload: change sets tab lists change sets touching the term")
+    co = await j(await tb.get("/api/terms/consumers", params={"iri": T}))
+    check(any(c["kind"] == "code-span" for c in co["items"]) and "next" in co, "termload: consumers tab lists consumers")
+    pv = await j(await tb.get("/api/terms/preview", params={"iri": T}))
+    check(pv["label"] == t["label"] and pv["types"] and 0 < len(pv["facts"]) <= 6 and "has_instances" in pv and "watching" in pv
+          and not any(f["p"]["qname"] in ("rdf:type", "rdfs:label") for f in pv["facts"]), "termload: preview is term row, types and a few facts")
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    reqs = []
+    pg.on("request", lambda rq: reqs.append(rq.url.split("?")[0].replace(base, "")) if "/api/" in rq.url else None)
+    await nav(pg, base, "/search", "search")
+    reqs.clear()
+    s = await seq(pg)
+    await pg.hover(".row >> nth=1")
+    await pg.wait_for_selector("#preview h2")
+    check("/api/terms/preview" in reqs and "/api/terms" not in reqs, f"termload: search preview uses the light endpoint ({sorted(set(reqs))})")
+    reqs.clear()
+    await nav(pg, base, "/term?iri=" + quote(T, safe=""), "term")
+    tail = [r for r in reqs if r.startswith("/api/terms") or r.startswith("/api/impact") or r.startswith("/api/comments")]
+    check(tail == ["/api/terms", "/api/terms/count"], f"termload: term page load makes the term request, then the open tab's count ({tail})")
+    tabs = await pg.evaluate("[...document.querySelectorAll('.tabs button')].map((b) => [b.dataset.tab, (b.querySelector('.n') || {}).textContent || ''])")
+    fc = await j(await tb.get("/api/terms/count", params={"iri": T, "tab": "facts"}))
+    check([x for x in tabs if x[1]] == [["facts", f"{fc['n']:,}"]] and fc["n"] == len(allf["items"]) and not fc["capped"],
+          f"termload: only the open Facts tab shows its count ({tabs}, {fc})")
+    ph = await pg.evaluate("(document.querySelector('#tmain .tph') || {}).innerText || ''")
+    check("Facts" in ph and f"{fc['n']:,}" in ph, f"termload: Facts panel header shows the count ({ph!r})")
+    exp = {"links": ("facts", {"dir": "in"}), "history": ("history", {}), "changesets": ("changesets", {}), "consumers": ("consumers", {}), "comments": None}
+    for tab, spec in exp.items():
+        c = await j(await tb.get("/api/terms/count", params={"iri": T, "tab": tab}))
+        if spec:
+            ep, extra = spec
+            got, cur = 0, None
+            for _ in range(50):
+                pr = {"iri": T, **extra, **({("after" if ep in ("facts", "consumers") else "before"): cur} if cur else {})}
+                pg_ = await j(await tb.get(f"/api/terms/{ep}", params=pr))
+                got += len(pg_["items"])
+                cur = pg_["next"]
+                if not cur:
+                    break
+            check(c["n"] == got and not c["capped"], f"termload: {tab} count matches its rows ({c['n']} vs {got})")
+        else:
+            cm = await j(await tb.get("/api/comments", params={"target": T, "limit": 200}))
+            check(c["n"] == len(cm), f"termload: comments count matches ({c['n']} vs {len(cm)})")
+    for tab in ("sources", "mappings"):
+        c = await j(await tb.get("/api/terms/count", params={"iri": T, "tab": tab}))
+        rows = await j(await tb.get("/api/terms/facts", params={"iri": T, "set": tab, "size": 500}))
+        check(c["n"] == len(rows["items"]), f"termload: {tab} count matches ({c['n']} vs {len(rows['items'])})")
+    bad = await tb.get("/api/terms/count", params={"iri": T, "tab": "nope"})
+    check(bad.status_code == 400, f"termload: unknown tab count is 400 ({bad.status_code})")
+    big = await j(await tb.get("/api/terms/count", params={"iri": cls, "tab": "links"}))
+    check(big["n"] > 50 and big["cap"] >= 10000, f"termload: links count of a class spans pages ({big})")
+    want = {"links": "/api/terms/facts", "sources": "/api/terms/facts", "mappings": "/api/terms/facts", "history": "/api/terms/history",
+            "changesets": "/api/terms/changesets", "consumers": "/api/terms/consumers", "comments": "/api/comments"}
+    for tab, ep in want.items():
+        reqs.clear()
+        s = await seq(pg)
+        await pg.click(f"[data-tab={tab}]")
+        await wait_ready(pg, "term", s)
+        got = [r for r in reqs if r.startswith("/api/terms") or r.startswith("/api/comments") or r.startswith("/api/impact")]
+        check(got[:1] == ["/api/terms"] and sorted(got[1:]) == sorted([ep, "/api/terms/count"]), f"termload: {tab} tab queries {ep} and its count only when opened ({got})")
+        lab = await pg.evaluate("[...document.querySelectorAll('.tabs button')].filter((b) => b.querySelector('.n')).map((b) => b.dataset.tab)")
+        hd = await pg.evaluate("(document.querySelector('#tmain .tph .n') || {}).textContent || ''")
+        lt = await pg.evaluate(f"(document.querySelector('.tabs [data-tab={tab}] .n') || {{}}).textContent || ''")
+        check(lab == [tab] and hd and hd == lt, f"termload: {tab} tab label and panel header show its count ({lab}, {hd!r}, {lt!r})")
+    s = await seq(pg)
+    await pg.click("[data-tab=changesets]")
+    await wait_ready(pg, "term", s)
+    check(await pg.locator("table[data-list=changesets] a:has-text('CS-5')").count() == 1, "termload: change sets tab shows CS-5")
+    await nav(pg, base, "/term?tab=links&iri=" + quote(cls, safe=""), "term")
+    ln = await pg.evaluate("(document.querySelector('.tabs [data-tab=links] .n') || {}).textContent || ''")
+    lh = await pg.evaluate("(document.querySelector('#tmain .tph') || {}).innerText || ''")
+    check(ln == f"{big['n']:,}" + ("+" if big["capped"] else "") and "Links" in lh and ln in lh, f"termload: ?tab=links URL shows the links count ({ln!r}, {lh!r})")
+    n1 = await pg.locator("table[data-list=links] tbody tr").count()
+    reqs.clear()
+    s = await seq(pg)
+    await pg.click("[data-more]")
+    await wait_ready(pg, "term-more", s)
+    n2 = await pg.locator("table[data-list=links] tbody tr").count()
+    check(n1 == 50 and n2 > 50 and reqs == ["/api/terms/facts"], f"termload: More appends the next links page ({n1} -> {n2})")
+    await pg.set_viewport_size({"width": 390, "height": 844})
+    await nav(pg, base, "/term?tab=history&iri=" + quote(T, safe=""), "term")
+    await pg.screenshot(path=os.path.join(SHOTS, "termload-390.png"))
+    check(await pg.locator("table[data-list=history] tbody tr").count() >= 2, "termload: narrow history tab")
+    check(not errs, f"termload: no page errors {errs[:2]}")
+    await ctx.close()
+
+
+async def g_selects(browser, base):
+    from urllib.parse import quote
+    views = [("search", "/search", "search", None), ("approvals", "/approvals", "approvals", None), ("changesets", "/changesets", "changesets", None),
+             ("query", "/query", "query", None), ("versions", "/versions", "versions", None), ("rules", "/rules", "rules", None),
+             ("rule-edit", "/rules?sel=R-001&edit=1", "rules", "#rgrp"), ("audit", "/audit", "audit", None),
+             ("propose", "/term?iri=" + quote("https://example.org/fw/moda/rail-up-gating", safe=""), "term", "#edit")]
+    seen = set()
+    for w, h in ((1440, 900), (390, 844)):
+        ctx = await browser.new_context(viewport={"width": w, "height": h})
+        await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+        pg = await ctx.new_page()
+        for name, path, ready, extra in views:
+            await nav(pg, base, path, ready)
+            if extra == "#edit":
+                await pg.click("#edit")
+                await pg.wait_for_selector("#pa")
+            elif extra:
+                await pg.wait_for_selector(extra)
+            sels = await pg.evaluate(SELECT_JS)
+            await pg.screenshot(path=os.path.join(SHOTS, f"selects-{name}-{w}.png"))
+            for x in sels:
+                seen.add(x["id"])
+                inset = "12px" if x["boxed"] else "0px"
+                want_x = ("calc(100% - 12px)", "right 12px") if x["boxed"] else ("100%", "right 0px", "right 0%")
+                ok = x["app"] == "none" and x["img"] and x["x"] in want_x and x["y"] in ("50%", "center") and x["pr"] >= (30 if x["boxed"] else 14)
+                check(ok, f"selects: {name} {w}px {x['id']} chevron inset {inset}, text clear of it ({x})")
+        await ctx.close()
+    for want in ("sort", "pa", "qat", "vns", "rgrp", "radda", "kind", "result"):
+        check(want in seen, f"selects: {want} select checked")
+
+
+async def g_qback(browser, base):
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    qreqs = []
+    pg.on("request", lambda rq: qreqs.append(rq.url) if rq.url.endswith("/api/query") else None)
+    rows = lambda: pg.evaluate("[...document.querySelectorAll('table.res tbody tr')].map((r) => r.innerText)")
+    await nav(pg, base, "/query", "query")
+    await pg.fill("#qtext", QBACK_Q)
+    await pg.fill("#qname", "Labels")
+    s = await seq(pg)
+    await pg.click("#qrun")
+    await wait_ready(pg, "query-result", s)
+    before = await rows()
+    bar = await pg.inner_text(".rbar b")
+    check(len(before) == 25 and len(qreqs) == 1, f"qback: query ran {len(before)} rows")
+    link = pg.locator("table.res tbody tr a[data-nav]").first
+    href = await link.get_attribute("href")
+    s = await seq(pg)
+    await link.click()
+    await wait_ready(pg, "term", s)
+    check("/term" in pg.url, f"qback: result link opens term {href}")
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "query", s)
+    after = await rows()
+    check(after == before and await pg.inner_text(".rbar b") == bar, "qback: Back restores results table with same rows")
+    check(await pg.input_value("#qtext") == QBACK_Q and await pg.input_value("#qname") == "Labels", "qback: Back restores query text and name")
+    check(len(qreqs) == 1, "qback: Back restores without re-running")
+    await pg.fill("#qtext", QBACK_Q.replace("LIMIT 25", "LIMIT 5"))
+    s = await seq(pg)
+    await pg.locator("table.res tbody tr a[data-nav]").nth(1).click()
+    await wait_ready(pg, "term", s)
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "query", s)
+    check("LIMIT 5" in await pg.input_value("#qtext") and await rows() == before, "qback: edited text kept across link and Back")
+    s = await seq(pg)
+    await pg.go_forward()
+    await wait_ready(pg, "term", s)
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "query", s)
+    check(await rows() == before and len(qreqs) == 1, "qback: Forward then Back keeps results")
+    s = await seq(pg)
+    await pg.locator(".sq").first.click()
+    await wait_ready(pg, "query", s)
+    name = await pg.inner_text(".sq.on .n")
+    check(len(qreqs) == 1 and await pg.locator("#qres *").count() == 0 and await pg.input_value("#qname") == name, "qback: selecting a saved query loads only")
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "query", s)
+    check(await rows() == before and len(qreqs) == 1, "qback: Back from saved query restores results")
+    s = await seq(pg)
+    await pg.go_forward()
+    await wait_ready(pg, "query", s)
+    check(await pg.locator("#qres *").count() == 0, "qback: Forward to saved query shows it unrun")
+    s = await seq(pg)
+    await pg.click("#qrun")
+    await wait_ready(pg, "query-result", s)
+    srows = await rows()
+    check(len(qreqs) == 2 and len(srows) > 0, "qback: Run executes saved query")
+    s = await seq(pg)
+    await pg.locator("table.res tbody tr a[data-nav]").first.click()
+    await wait_ready(pg, "term", s)
+    s = await seq(pg)
+    await pg.go_back()
+    await wait_ready(pg, "query", s)
+    check(await rows() == srows and len(qreqs) == 2, "qback: saved query results restored on Back")
+    await pg.reload()
+    await wait_ready(pg, "query", -1)
+    check(await rows() == srows, "qback: reload keeps results")
+    check(not errs, f"qback: no page errors {errs[:2]}")
+    await ctx.close()
+
+
+async def g_offline(browser, base):
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    await nav(pg, base, "/audit", "audit")
+    s = await seq(pg)
+    await pg.route("**/api/**", lambda r: r.abort("connectionrefused"))
+    await pg.evaluate("history.pushState(null, '', '/audit?page=1'); dispatchEvent(new PopStateEvent('popstate'))")
+    await wait_ready(pg, "unreachable", s)
+    t = await pg.inner_text("#view")
+    check("Server unreachable" in t and "Failed to fetch" not in t and await pg.locator("#view [data-retry]").count() == 1, "offline: route shows Server unreachable with Retry")
+    await pg.screenshot(path=os.path.join(SHOTS, "offline.png"))
+    await pg.unroute("**/api/**")
+    s = await seq(pg)
+    await pg.click("#view [data-retry]")
+    await wait_ready(pg, "audit", s)
+    check(await pg.locator("#view [data-unreachable]").count() == 0, "offline: Retry reloads the view")
+    pg2 = await ctx.new_page()
+    await pg2.route("**/api/**", lambda r: r.abort("connectionrefused"))
+    await pg2.goto(base + "/audit")
+    await wait_ready(pg2, "unreachable", -1)
+    check("Server unreachable" in await pg2.inner_text("#app") and await pg2.locator("#app [data-retry]").count() == 1, "offline: first load shows Server unreachable with Retry")
+    await pg2.unroute("**/api/**")
+    await pg2.click("#app [data-retry]")
+    await wait_ready(pg2, "audit", -1)
+    check(await pg2.locator("#view").count() == 1, "offline: Retry boots the app")
+    await ctx.close()
+
+
+async def g_busy(browser, base, A, db):
+    import psycopg
+    tb = A.as_("dev-admin")
+    t0 = time.monotonic()
+    task = asyncio.ensure_future(tb.post("/api/query", json={"query": SLOW_Q, "run": "slow1"}))
+    seen = False
+    while time.monotonic() - t0 < 5 and not seen:
+        with psycopg.connect(db, autocommit=True) as c:
+            seen = bool(c.execute("select 1 from pg_stat_activity where application_name like 'onto-engine-%%' and state = 'active' and query not like '%%pg_stat_activity%%'").fetchone())
+        if not seen:
+            await asyncio.sleep(0.02)
+    check(seen, "busy: slow query reaches Postgres")
+    cr = await tb.post("/api/query/cancel", json={"run": "slow1"})
+    r = await task
+    dt = time.monotonic() - t0
+    check(cr.status_code == 200 and cr.json().get("was_running") and r.status_code == 400 and r.json().get("cancelled") and dt < 5,
+          f"busy: cancel stops the running Postgres query ({dt:.1f}s)")
+    r = await tb.post("/api/query", json={"query": "SELECT ?s WHERE { ?s ?p ?o } LIMIT 1", "run": "after"})
+    check(r.status_code == 200 and r.json().get("total") == 1, "busy: engine usable after cancel")
+    await tb.post("/api/query/cancel", json={"run": "early"})
+    r = await tb.post("/api/query", json={"query": SLOW_Q, "run": "early"})
+    check(r.status_code == 400 and r.json().get("cancelled"), "busy: cancel before start refuses the run")
+
+    ctx = await browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
+    ctx.set_default_timeout(8000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await pg.clock.install()
+    cancels = []
+    pg.on("request", lambda rq: cancels.append(rq.post_data_json) if rq.url.endswith("/api/query/cancel") else None)
+
+    hold = Hold()
+    await pg.route("**/api/query", hold)
+    await pg.goto(base + "/query?text=" + urllib.parse.quote("SELECT ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } } LIMIT 5"))
+    await wait_ready(pg, "query", 0)
+    check(not hold.routes and await pg.locator("#qres *").count() == 0, "busy: query link loads without running")
+    s = await seq(pg)
+    await pg.click("#qrun")
+    await wait_ready(pg, "query-running", s)
+    check(await pg.is_disabled("#qrun") and await pg.locator("#qrun .spin").count() == 1 and "Running" in await pg.inner_text("#qrun"),
+          "busy: Run shows spinner and is disabled")
+    check(await pg.locator("#qres .rbar .spin").count() == 1 and await pg.locator("#qres [data-cancel]").count() == 1, "busy: running bar with Cancel")
+    await pg.clock.pause_at((await pg.evaluate("Date.now()") + 50) / 1000)
+    e0 = await elapsed(pg, "#qres .rbar .el")
+    await pg.clock.run_for(2000)
+    e1 = await elapsed(pg, "#qres .rbar .el")
+    check(e0 < 1 and 1.85 <= e1 - e0 <= 2.15, f"busy: elapsed time follows the clock ({e0}→{e1})")
+    await pg.screenshot(path=os.path.join(SHOTS, "busy-query.png"))
+    await pg.clock.resume()
+    body = (hold.routes[0].request.post_data_json or {}) if hold.routes else {}
+    s = await seq(pg)
+    await pg.click("#qres [data-cancel]")
+    await wait_ready(pg, "query-cancelled", s)
+    check("Cancelled" in await pg.inner_text("#qres .rbar") and not await pg.is_disabled("#qrun") and await pg.locator("#qrun .spin").count() == 0,
+          "busy: Cancel stops the run and re-enables Run")
+    check(any(c and c.get("run") == body.get("run") for c in cancels) and body.get("run"), "busy: Cancel tells the server which run to stop")
+    await hold.release()
+    await pg.unroute("**/api/query")
+    s = await seq(pg)
+    await pg.click("#qrun")
+    await wait_ready(pg, "query-result", s)
+    bar = await pg.inner_text("#qres .rbar")
+    check("5 rows" in bar and " ms" in bar, f"busy: finish shows row count and duration ({bar.strip()[:40]})")
+    await pg.fill("#qtext", "SELEC ?s WHERE { ?s ?p ?o }")
+    s = await seq(pg)
+    await pg.click("#qrun")
+    await wait_ready(pg, "query-error", s)
+    check(await pg.is_visible("#qerr .qerr") and not await pg.is_disabled("#qrun") and await pg.locator(".spin").count() == 0, "busy: error shown inline, Run ready again")
+
+    hold = Hold()
+    await pg.route("**/api/search?*", hold)
+    s = await seq(pg)
+    await pg.fill("#q", "rail")
+    await pg.press("#q", "Enter")
+    await wait_ready(pg, "nav-busy", s)
+    check("Searching" in await pg.inner_text("#navbusy") and await pg.locator(".sbox.busy").count() == 1 and await pg.locator("#navbusy [data-cancel]").count() == 1,
+          "busy: search shows Searching, spinner and Cancel")
+    await pg.screenshot(path=os.path.join(SHOTS, "busy-search.png"))
+    s = await seq(pg)
+    await pg.click("#navbusy [data-cancel]")
+    await wait_ready(pg, "nav-cancelled", s)
+    check("Cancelled" in await pg.inner_text("#navbusy") and await pg.locator(".sbox.busy").count() == 0, "busy: search cancelled")
+    await hold.release()
+    await pg.unroute("**/api/search?*")
+    s = await seq(pg)
+    await pg.press("#q", "Enter")
+    await wait_ready(pg, "search", s)
+    check(not await pg.is_visible("#navbusy") and await pg.locator(".row").count() >= 1, "busy: search finishes, strip cleared")
+
+    hold = Hold()
+    await pg.route("**/api/diff?*", hold)
+    await pg.goto(base + "/versions")
+    await wait_ready(pg, "diff-running", 0)
+    check("Comparing" in await pg.inner_text("#dbusy") and await pg.locator("#dbusy .spin").count() == 1, "busy: diff shows Comparing with spinner")
+    s = await seq(pg)
+    await pg.click("#dbusy [data-cancel]")
+    await wait_ready(pg, "diff-cancelled", s)
+    check("Cancelled" in await pg.inner_text("#dbusy"), "busy: diff cancelled")
+    await hold.release()
+    await pg.unroute("**/api/diff?*")
+    await nav(pg, base, "/versions", "versions")
+    check(await pg.locator("#vdiff .dsub").count() >= 1, "busy: diff loads after cancel")
+
+    await pg.screenshot(path=os.path.join(SHOTS, "busy.png"))
+    check(not errs, "busy: no page errors " + "; ".join(errs[:3]))
+    await ctx.close()
+
+
+async def g_narrow(browser, base, A):
+    ctx = await browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    ctx.set_default_timeout(8000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await nav(pg, base, "/search?q=rail", "search")
+    check(not await pg.is_visible(".side") and await pg.is_visible(".tabbar") and await pg.is_visible(".mfacets"), "narrow: tab bar and facet chips, no sidebar")
+    check(not await pg.is_visible("#preview") and await pg.is_visible(".row"), "narrow: results only")
+    sw = await pg.evaluate("document.documentElement.scrollWidth")
+    check(sw <= 392, f"narrow: no horizontal overflow ({sw})")
+    await pg.screenshot(path=os.path.join(SHOTS, "narrow-search.png"))
+    await pg.click(".mfacets [data-mf=prefix]")
+    await pg.wait_for_selector(".sheet")
+    await pg.click(".sheet .fopt:has-text('moda:') input")
+    s = await seq(pg)
+    await pg.click("[data-apply]")
+    await wait_ready(pg, "search", s)
+    check("Namespace 1" in await pg.inner_text(".mfacets"), "narrow: facet sheet applies filter")
+    s = await seq(pg)
+    await pg.click(".row >> nth=0")
+    await wait_ready(pg, "term", s)
+    check(await pg.is_visible(".th h1"), "narrow: row opens term")
+    await pg.screenshot(path=os.path.join(SHOTS, "narrow-term.png"))
+    await nav(pg, base, "/approvals", "approvals")
+    check(await pg.is_visible(".csrow") and not await pg.is_visible("#det"), "narrow: queue list first")
+    sw = await pg.evaluate("document.documentElement.scrollWidth")
+    check(sw <= 392, f"narrow: approvals fit ({sw})")
+    for path, view in (("/versions", "versions"), ("/query", "query"), ("/rules", "rules")):
+        await nav(pg, base, path, view)
+        sw = await pg.evaluate("document.documentElement.scrollWidth")
+        check(sw <= 392, f"narrow: {path} fits ({sw})")
+    ctx2 = await browser.new_context(viewport={"width": 1024, "height": 768})
+    await ctx2.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    p2 = await ctx2.new_page()
+    await nav(p2, base, "/search?q=rail", "search")
+    check(not await p2.is_visible("#preview") and await p2.is_visible(".facets"), "1024: preview drops, facets stay")
+    await ctx2.close()
+    check(not errs, "narrow: no page errors " + "; ".join(errs[:3]))
+    await ctx.close()
+
+
+async def g_mcp(base):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    async def tools_for(token, **env):
+        e = dict(os.environ, ONTO_URL=base, ONTO_TOKEN=token, **env)
+        params = StdioServerParameters(command=PY, args=["-m", "onto.mcp_server"], env=e, cwd=ROOT)
+        return params
+
+    params = await tools_for("dev-admin")
+    async with stdio_client(params) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            names = {t.name for t in (await s.list_tools()).tools}
+            check("onto_sparql_update" in names and "onto_rule_change" in names, "mcp: steward gets SPARQL Update and rule changes")
+            res = await s.call_tool("onto_sparql_update", {"update": 'INSERT DATA { GRAPH <https://example.org/fw/graph/feature/moda> { <https://example.org/fw/moda/rail-switch> <http://www.w3.org/2004/02/skos/core#note> "mcp" } }'})
+            data = json.loads(res.content[0].text)
+            check(data.get("status") == "proposed" and data.get("adds") == 1, "mcp: onto_sparql_update makes a change set")
+            cs_mcp = data.get("ref")
+            check(names >= {"onto_release", "onto_audit", "onto_admin_reset", "onto_approve", "onto_rule"} and len(names) >= 50, f"mcp: steward gets every op ({len(names)})")
+            res = await s.call_tool("onto_changeset_status", {"changeset": "CS-8"})
+            v8 = [v for c in json.loads(res.content[0].text).get("checks", []) if c["name"] == "SHACL" for v in c.get("details", [])]
+            check(v8 and all(v8[0].get(k) for k in ("focus", "path", "constraint", "shape", "message", "lines")), f"mcp: change set status lists shape violations ({v8[:1]})")
+            res = await s.call_tool("onto_audit", {"kind": "agent"})
+            check("items" in json.loads(res.content[0].text), "mcp: onto_audit")
+            for args, param in [({"from_version": 0, "to_version": 99999}, "to"), ({"from_version": -1, "to_version": 1}, "from"), ({"from_version": 0, "to_version": 1, "after": "zz"}, "after"),
+                                ({"from_version": 0, "to_version": 1, "size": 0}, "size")]:
+                res = await s.call_tool("onto_diff", args)
+                data = json.loads(res.content[0].text)
+                check(not res.is_error and data.get("error") and data.get("param") == param, f"mcp: onto_diff {args} -> error param={param} ({data})")
+            res = await s.call_tool("onto_diff", {"from_version": "x", "to_version": 1})
+            check(res.is_error and "from_version" in res.content[0].text, f"mcp: onto_diff non-integer version refused ({res.content[0].text[:120]})")
+            res = await s.call_tool("onto_diff", {"from_version": 0, "to_version": 1, "size": 5})
+            data = json.loads(res.content[0].text)
+            check("items" in data and len(data["items"]) <= 5, "mcp: onto_diff pages")
+
+    params = await tools_for("dev-moda-fw-agent", ONTO_MODEL="pilot-mcp", ONTO_PROMPT_HASH="feed01")
+    async with stdio_client(params) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            names = {t.name for t in (await s.list_tools()).tools}
+            check("onto_sparql" in names and "onto_propose" in names and "onto_sparql_update" not in names and "onto_rule_change" not in names,
+                  "mcp: agent tools follow config, SPARQL Update off")
+            check({"onto_approve", "onto_reject", "onto_revert", "onto_versions", "onto_rules", "onto_amend"} <= names
+                  and not names & {"onto_release", "onto_admin_reset", "onto_migrate", "onto_audit"}, "mcp: agent role list filters ops")
+            res = await s.call_tool("onto_approve", {"changeset": cs_mcp})
+            data = json.loads(res.content[0].text)
+            check(data.get("status") == "approved" and data.get("waiting_on_checks") and any(a["kind"] == "agent" and a["rule"] for a in data.get("approvals", [])), "mcp: agent approves under its rule")
+            res = await s.call_tool("onto_approve", {"changeset": "CS-6"})
+            data = json.loads(res.content[0].text)
+            check("Register DB" in data.get("error", ""), "mcp: agent approve refused, rule named")
+            res = await s.call_tool("onto_versions", {"size": 3})
+            check(len(json.loads(res.content[0].text)["items"]) == 3, "mcp: onto_versions")
+            res = await s.call_tool("onto_changesets", {"state": "needs_me"})
+            check("total" in json.loads(res.content[0].text), "mcp: onto_changesets")
+            res = await s.call_tool("onto_search", {"q": "rail", "size": 3})
+            data = json.loads(res.content[0].text)
+            check(data["total"] > 0, "mcp: onto_search")
+            res = await s.call_tool("onto_sparql", {"query": "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s a <https://example.org/lifecycle/Requirement> } }"})
+            data = json.loads(res.content[0].text)
+            check(data["form"] == "select" and int(data["rows"][0][0]["value"]) > 200, "mcp: onto_sparql")
+            res = await s.call_tool("onto_propose", {"action": "attachSource", "params": {"term": "https://example.org/fw/moda/rail-switch", "source": "https://example.org/fw/moda/source/rail-up-clear-gating-override"}})
+            data = json.loads(res.content[0].text)
+            check(data.get("author_kind") == "agent" and data.get("model") == "pilot-mcp", "mcp: onto_propose records agent model")
+            res = await s.call_tool("onto_rules", {"q": "code"})
+            data = json.loads(res.content[0].text)
+            check(any(x["name"] == "Code links" for x in data["items"]), "mcp: onto_rules")
+            prompts = {p.name for p in (await s.list_prompts()).prompts}
+            check("requirements-by-spec" in prompts, "mcp: saved queries as prompts")
+
+
+def cl_tree(work):
+    import shutil
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    fw = os.path.join(work, "fw")
+    os.makedirs(os.path.join(fw, "src"))
+    os.makedirs(os.path.join(work, "code"))
+    os.makedirs(os.path.join(work, "base"))
+    g = lambda *a: subprocess.run(["git", "-C", fw, *a], check=True, capture_output=True)
+    g("init", "-q")
+    g("config", "user.email", "pilot@example.org")
+    g("config", "user.name", "pilot")
+    foot = [f"int f{i};" for i in range(1, 7)]
+    v1 = ["int a0;", "void boot(void)", "{", "  x = 1;", "  y = 2;", "}", "void down(void)", "{", "  z = 3;", "}", "void idle(void)", "{", "  w = 4;", "}", *foot]
+    v2 = ["int pre1;", "int pre2;", "int a0;", "void boot(void)", "{", "  x = 1;", "  y = 2;", "}", "void down(void)", "{", "  z = 5;", "}", *foot, "void idle(void)", "{", "  w = 4;", "}"]
+    for v, m in ((v1, "one"), (v2, "two")):
+        open(os.path.join(fw, "src", "a.c"), "w").write("\n".join(v) + "\n")
+        g("add", "-A")
+        g("commit", "-qm", m)
+    open(os.path.join(work, "shipmap.src.yaml"), "w").write("aliases: {}\nrefs:\n  boot: [src/a.c:4-5]\n  down: [src/a.c:9-9]\n  idle: [src/a.c:11-14]\n  gone: [src/a.c:1-1]\nnone: {}\n")
+    open(os.path.join(work, "onto.ttl"), "w").write("""@prefix pf: <urn:pilot:fw:> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix dct: <http://purl.org/dc/terms/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+pf:boot rdfs:label "Boot" .
+pf:down rdfs:label "Down" .
+pf:idle rdfs:label "Idle" .
+pf:added rdfs:label "Added" .
+pf:new-name rdfs:label "New name" .
+pf:old-name owl:deprecated true ; dct:isReplacedBy pf:new-name .
+pf:retired owl:deprecated true .
+""")
+    base = ["void f(void)", "{", "  a = 1; /* @fact pf:boot */", "}"]
+    new = ["void f(void)", "{", "  a = 1; /* @fact pf:boot */", "  b = 2; /* @fact pf:old-name */", "  c = 3;", "  d = 4; /* @fact pf:retired */", "  e = 5; /* @fact pf:nope */", "}"]
+    open(os.path.join(work, "base", "gen.c"), "w").write("\n".join(base) + "\n")
+    open(os.path.join(work, "code", "gen.c"), "w").write("\n".join(new) + "\n")
+    return fw
+
+
+async def g_codelinks(base):
+    work = os.path.join(SHOTS, "codelinks")
+    fw = cl_tree(work)
+    env = dict(os.environ, ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
+
+    def cli(*a):
+        r = subprocess.run([PY, "-m", "onto.cli", "code", *a, "--repo", "pilot-fw", "--work", work], cwd=ROOT, env=env, capture_output=True, text=True)
+        try:
+            return r.returncode, json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return r.returncode, {"error": (r.stderr or r.stdout)[-300:]}
+
+    rc, l0 = cli("lint", "--base", os.path.join(work, "base"))
+    rules = lambda d: sorted(f["rule"] for f in d.get("failures", []))
+    check(rc == 3 and rules(l0) == ["code-tag-dangling", "code-tag-deprecated", "code-tag-renamed", "code-untagged"], f"codelinks: lint before link reports untagged, dangling, deprecated and renamed tags ({rc} {rules(l0)} {l0.get('error', '')})")
+    check(all(f["by"] == "code" and f.get("hint") for f in l0.get("failures", [])) and any(f["line"] == 5 and f["rule"] == "code-untagged" for f in l0.get("failures", [])), "codelinks: code failures carry by=code, the line and a hint for the generator")
+    rc, k = cli("link", "--from-tree", f"git:{fw}@HEAD~1", "--to-tree", f"git:{fw}@HEAD", "--exempt", "pf:added")
+    sh = k.get("shipping") or {}
+    gen = open(os.path.join(work, "code", "gen.c")).read()
+    check(rc == 0 and [(r["old"], r["new"]) for r in k.get("renames", [])] == [("pf:old-name", "pf:new-name")] and "@fact pf:new-name" in gen and "pf:old-name" not in gen,
+          f"codelinks: link applies the old to new IRI map to tags ({k.get('error') or k.get('renames')})")
+    mv = {m["key"]: (m["to"], m["how"]) for m in sh.get("moves", [])}
+    check(mv.get("boot") == ("src/a.c:6-7", "git diff") and mv.get("idle") == ("src/a.c:19-22", "stored text") and [g["key"] for g in sh.get("gaps", [])] == ["down"] and sh.get("pruned") == ["gone"] and sh.get("exempted") == ["added"],
+          f"codelinks: link moves shipping ranges by git diff, falls back to stored text, flags the edited range as a gap ({mv} gaps {[g['key'] for g in sh.get('gaps', [])]} pruned {sh.get('pruned')})")
+    sm = open(os.path.join(work, "shipmap.yaml")).read()
+    lt = open(os.path.join(work, "links.ttl")).read()
+    check("src/a.c:6-7" in sm and "reanchor_gaps" in sm and "added:" in sm and "<urn:pilot:fw:new-name> <https://example.org/lifecycle/fulfilledBy>" in lt and k.get("tags") == 4,
+          f"codelinks: link writes the moved map and rebuilds the gutter map from @fact tags ({k.get('summary')})")
+    rc, l1 = cli("lint", "--base", os.path.join(work, "base"))
+    check(rc == 3 and rules(l1) == ["code-tag-dangling", "code-tag-deprecated", "code-untagged", "ship-range-gap"], f"codelinks: lint after link drops the renamed tag and reports the shipping gap ({rules(l1)})")
+    rc, l2 = cli("lint", "--base", os.path.join(work, "base"), "--tree", f"git:{fw}@HEAD~1")
+    check(sum(1 for f in l2.get("failures", []) if f["rule"] == "ship-range-stale") == 2 and all(f["by"] == "map" for f in l2["failures"] if f["rule"].startswith("ship-")), f"codelinks: lint flags shipping ranges whose firmware text changed since link ({rules(l2)})")
+    open(os.path.join(work, "code", "gen.c"), "w").write("void f(void)\n{\n  a = 1; /* @fact pf:boot */\n  b = 2; /* @fact pf:new-name */\n}\n")
+    open(os.path.join(work, "shipmap.yaml"), "w").write(sm.split("reanchor_gaps")[0])
+    rc, l3 = cli("lint", "--base", os.path.join(work, "base"))
+    check(rc == 0 and l3.get("failures") == [] and l3.get("summary", "").startswith("0 failures"), f"codelinks: clean code and map lint with 0 failures ({l3.get('summary')})")
+    snap = {p: open(os.path.join(work, p)).read() for p in ("shipmap.yaml", "code/gen.c")}
+    cli("lint")
+    check(all(open(os.path.join(work, p)).read() == v for p, v in snap.items()), "codelinks: lint leaves code and map untouched")
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    for tok, who in (("dev-admin", "steward"), ("dev-moda-fw-agent", "agent")):
+        params = StdioServerParameters(command=PY, args=["-m", "onto.mcp_server"], env=dict(env, ONTO_URL=base, ONTO_TOKEN=tok), cwd=ROOT)
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                names = {t.name for t in (await s.list_tools()).tools}
+                check({"onto_code_lint", "onto_code_link"} <= names, f"codelinks: {who} MCP lists onto_code_lint and onto_code_link")
+                res = json.loads((await s.call_tool("onto_code_lint", {"repo": "pilot-fw", "work": work, "base": os.path.join(work, "base")})).content[0].text)
+                check(res.get("failures") == [] and "summary" in res, f"codelinks: {who} MCP onto_code_lint matches the CLI ({res.get('summary') or res.get('error')})")
+    params = StdioServerParameters(command=PY, args=["-m", "onto.mcp_server"], env=dict(env, ONTO_URL=base, ONTO_TOKEN="dev-admin"), cwd=ROOT)
+    async with stdio_client(params) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            res = json.loads((await s.call_tool("onto_code_link", {"repo": "pilot-fw", "work": work, "renames": {"pf:boot": "pf:idle"}})).content[0].text)
+            check([(x["old"], x["new"]) for x in res.get("renames", [])] == [("pf:boot", "pf:idle")] and "spans" not in res, f"codelinks: MCP onto_code_link applies an explicit rename map ({res.get('error') or res.get('summary')})")
+
+
+UP = "https://example.org/onto/upper#"
+CEO = "https://example.org/onto/ce#"
+FWO = "https://example.org/onto/firmware#"
+TK = "https://example.org/data/ce/ticket/"
+FWD = "https://example.org/data/firmware/"
+REL = FWD + "release/"
+RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
+
+
+def free_port(p):
+    while not port_free(p):
+        p += 1
+    return p
+
+
+async def wait_http(url, proc=None, n=600):
+    async with httpx.AsyncClient() as c:
+        for _ in range(n):
+            if proc is not None and proc.poll() is not None:
+                return False
+            try:
+                if (await c.get(url)).status_code < 500:
+                    return True
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.025)
+    return False
+
+
+class Teams:
+    def __init__(self, db, port):
+        self.db = db
+        self.procs = {}
+        self.repos = os.path.join(SHOTS, "ontologies")
+        self.cat_port = free_port(port)
+        self.fw_port = free_port(self.cat_port + 1)
+        self.ce_port = free_port(self.fw_port + 1)
+        self.cat = f"http://127.0.0.1:{self.cat_port}"
+        self.fw = f"http://127.0.0.1:{self.fw_port}"
+        self.ce = f"http://127.0.0.1:{self.ce_port}"
+        self.env = dict(os.environ, ONTO_PG_URL=db, DGS_ONTOLOGY_REPOS=self.repos, DGS_ONTOLOGY_CACHE=os.path.join(SHOTS, "ontology-cache"),
+                        DGS_CATALOG_URL=self.cat, DGS_CATALOG_TOKEN="pilot-catalog", DGS_PEER_TOKEN="dev-peer",
+                        DGS_FIRMWARE_URL=self.fw, DGS_CE_URL=self.ce)
+
+    async def cli(self, *args, env=None):
+        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", *args], cwd=ROOT, env=env or self.env, capture_output=True, text=True)
+
+    def spawn(self, name, args, env=None):
+        log = open(os.path.join(SHOTS, f"server-{name}.log"), "w")
+        self.procs[name] = subprocess.Popen([PY, "-m", "onto.cli", *args], cwd=ROOT, env=env or self.env, stdout=log, stderr=subprocess.STDOUT)
+        return self.procs[name]
+
+    def stop(self, name):
+        p = self.procs.pop(name, None)
+        if p:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    async def serve(self, name, schema, cfg, port, env=None):
+        p = self.spawn(name, ["--schema", schema, "--config", cfg, "serve", "--port", str(port)], env)
+        ok = await wait_http(f"http://127.0.0.1:{port}/api/login/fixtures", p)
+        if not ok:
+            raise RuntimeError(f"{name} server did not start: {open(os.path.join(SHOTS, f'server-{name}.log')).read()[-800:]}")
+
+    async def start(self):
+        r = await self.cli("example-repos", "--out", self.repos)
+        check(r.returncode == 0 and "v1.1.0" in r.stdout, f"teams: example-repos builds tagged ontology repos {r.stdout[-300:]} {r.stderr[-300:]}")
+        self.spawn("catalog", ["catalog", "--port", str(self.cat_port), "--catalog-schema", "pilot_catalog", "--token", "pilot-catalog"])
+        await wait_http(self.cat + "/catalog", self.procs["catalog"])
+        async with httpx.AsyncClient() as c:
+            for sid in ("firmware", "ce"):
+                await c.request("DELETE", f"{self.cat}/catalog/{sid}", headers={"Authorization": "Bearer pilot-catalog"})
+        fw_seeded = await ensure_seed(self.env, self.db, "dgs_fw")
+        await self.serve("firmware", "dgs_fw", "examples/two-teams/firmware.yaml", self.fw_port)
+        ce_seeded = await ensure_seed(self.env, self.db, "dgs_ce")
+        await self.serve("ce", "dgs_ce", "examples/two-teams/ce.yaml", self.ce_port)
+        self.A = Api(self.fw)
+        self.B = Api(self.ce)
+        for api, tok in ((self.A, "dev-fw-lead"), (self.B, "dev-ce-lead")):
+            r = await api.as_(tok).post("/api/admin/reset", json={"mark": "seed"})
+            check(r.status_code == 200, f"teams: reset {api.base} to seed ({r.status_code} {r.text[:200]})")
+        await self.registered()
+        return fw_seeded or ce_seeded
+
+    async def registered(self, want=("ce", "firmware"), n=400):
+        async with httpx.AsyncClient() as c:
+            for _ in range(n):
+                d = (await c.get(self.cat + "/catalog")).json()
+                eps = {e["server"]: e["endpoint"] for e in d["servers"]}
+                if all(eps.get(s, "").startswith(self.fw if s == "firmware" else self.ce) for s in want):
+                    return d
+                await asyncio.sleep(0.025)
+        check(False, f"teams: both servers register in the catalog {d}")
+        return d
+
+    async def close(self):
+        for api in (getattr(self, "A", None), getattr(self, "B", None)):
+            if api:
+                await api.close()
+        for n in list(self.procs):
+            self.stop(n)
+
+
+async def propose(c, action, params, **kw):
+    r = await c.post("/api/changesets", json={"action": action, "params": params, **kw})
+    return r.status_code, await j(r)
+
+
+async def g_ontology(T):
+    ce = T.B.as_("dev-ce-lead")
+    o = await j(await ce.get("/api/ontology"))
+    pins = {p["name"]: (p["ref"], p["upper"]) for p in o.get("pins", [])}
+    check(pins == {"ce": ("v1.0.0", False), "upper": ("v1.0.0", True)} and o["terms"]["classes"] == 6, f"ontology: CE pins ce@v1.0.0 and the upper ontology it imports {pins} {o.get('terms')}")
+    g = await j(await ce.get("/api/graphs"))
+    ro = {x["key"]: x["read_only"] for x in g["items"]}
+    check(ro == {"logs": False, "tickets": False, "ontology/ce": True, "ontology/upper": True}, f"ontology: ontology graphs listed read-only beside data graphs {ro}")
+    q = await j(await ce.post("/api/query", json={"query": f"ASK {{ GRAPH ?g {{ <{CEO}Ticket> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <{UP}Ticket> }} }}"}))
+    check(q.get("boolean") is True, f"ontology: pinned ontology is queryable with SPARQL {q}")
+    cases = [
+        ("createTerm", {"iri": TK + "Kind", "type": "http://www.w3.org/2002/07/owl#Class", "label": "Kind"}, "schema"),
+        ("sparqlUpdate", {"update": f"INSERT DATA {{ GRAPH <https://example.org/data/ce/graph/tickets> {{ <{CEO}Escalated> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <{CEO}Ticket> }} }}"}, "schema"),
+        ("sparqlUpdate", {"update": f"INSERT DATA {{ GRAPH <https://example.org/data/ce/graph/ontology/ce> {{ <{CEO}High> <{RDFS_LABEL}> \"Urgent\" }} }}"}, "read-only"),
+        ("addValue", {"term": TK + "T-1001", "property": CEO + "priority", "value": "P1"}, "not defined"),
+        ("setValue", {"term": TK + "T-1002", "property": CEO + "severity", "value": CEO + "Critical"}, "not defined"),
+        ("createTerm", {"iri": TK + "T-1009", "type": CEO + "Escalation", "label": "x"}, "not defined"),
+    ]
+    for action, params, why in cases:
+        st, d = await propose(ce, action, params)
+        check(st == 400 and why in (d.get("error") or ""), f"ontology: {action} {why} rejected ({st} {str(d)[:240]})")
+    st, d = await propose(ce, "sparqlUpdate", {"update": f"INSERT DATA {{ GRAPH <https://example.org/data/ce/graph/tickets> {{ <{TK}T-1004> a <{CEO}Ticket> ; <{RDFS_LABEL}> \"Fan curve ignores profile\" ; <{CEO}severity> <{CEO}Low> }} }}"})
+    shacl = [c for c in d.get("checks", []) if c["name"] == "SHACL"]
+    check(st == 201 and shacl and shacl[0]["state"] == "failure" and any("observed in" in v.get("message", "") for v in shacl[0]["details"]),
+          f"ontology: a ticket without a release fails the pinned SHACL shape ({st} {str(shacl)[:300]})")
+    art = await j(await ce.post("/api/artifacts", content=f"<{TK}T-1005> a <{CEO}Ticket> ; <{RDFS_LABEL}> \"x\" ; <{CEO}severity> <{CEO}Low> .\n".encode(),
+                                 headers={"content-type": "application/octet-stream"}))
+    st, d = await propose(ce, "importRdf", {"artifact": art.get("artifact"), "filename": "bad.nt"})
+    check(st == 400 and "observed in" in (d.get("error") or ""), f"ontology: a load that breaks a shape is refused whole ({st} {str(d)[:240]})")
+    r = await ce.post("/api/admin/migrate", json={"items": [{"message": "bad", "update": f"INSERT DATA {{ GRAPH <https://example.org/data/ce/graph/tickets> {{ <{TK}T-1006> <{CEO}flavor> \"x\" }} }}"}]})
+    check(r.status_code == 400 and "not defined" in r.text, f"ontology: admin bulk loads are validated too ({r.status_code} {r.text[:200]})")
+    t = await j(await ce.get("/api/terms", params={"iri": CEO + "Ticket"}))
+    d = await j(await ce.get("/api/terms", params={"iri": TK + "T-1001"}))
+    check(t.get("read_only") is True and d.get("read_only") is False, f"ontology: ontology terms are read-only, data terms editable {t.get('read_only')} {d.get('read_only')}")
+    s = await j(await ce.get("/api/session"))
+    check(s["instance"]["prefixes"].get("ce") == CEO and s["instance"]["prefixes"].get("up") == UP, "ontology: ontology prefixes come from the ontology repos")
+    await ce.post("/api/admin/reset", json={"mark": "seed"})
+
+
+async def g_graphs(T):
+    fw = T.A.as_("dev-fw-lead")
+    g = await j(await fw.get("/api/graphs", params={"kind": "release"}))
+    check([x["key"] for x in g["items"]] == ["release/1.2.2", "release/1.2.3", "release/1.2.4"] and all(x["triples"] > 0 for x in g["items"])
+          and [x["label"] for x in g["items"]] == ["Release 1.2.2", "Release 1.2.3", "Release 1.2.4"], f"graphs: one data graph per release, labels from config {g['items']}")
+    check(g["kinds"] == [{"kind": "release", "label": "Release", "multiple": True}], f"graphs: graph kinds from config {g['kinds']}")
+    q = await j(await fw.post("/api/query", json={"query": f"SELECT ?g (COUNT(?f) AS ?n) WHERE {{ GRAPH ?g {{ ?f a <{FWO}Function> }} }} GROUP BY ?g ORDER BY ?g"}))
+    counts = [int(r[1]["value"]) for r in q.get("rows", [])]
+    check(counts == [2, 3, 4], f"graphs: the same feature map differs per release graph {counts}")
+    st, d = await propose(fw, "setValue", {"term": FWD + "feature-rail-gating", "property": RDFS_LABEL, "value": "x"})
+    check(st == 400 and "name the graph" in (d.get("error") or ""), f"graphs: edits to per-release data name their graph ({st} {str(d)[:200]})")
+    st, d = await propose(T.A.as_("dev-fw-engineer"), "setValue", {"graph": "release/1.2.3", "term": FWD + "feature-rail-gating", "property": RDFS_LABEL, "value": "Rail gating v2"})
+    check(st == 201 and d.get("graphs") == ["release/1.2.3"] and [r["group"] for r in d.get("required", [])] == ["firmware-leads"],
+          f"graphs: engineer's edit touches only release/1.2.3 and needs the release steward ({st} {d.get('graphs')} {d.get('required')})")
+    a = await j(await fw.post(f"/api/changesets/{d.get('ref')}/approve", json={}))
+    check(a.get("status") == "applied", f"graphs: steward approval applies the edit ({a.get('status')})")
+    q = await j(await fw.post("/api/query", json={"query": f"SELECT ?g ?l WHERE {{ GRAPH ?g {{ <{FWD}feature-rail-gating> <{RDFS_LABEL}> ?l }} }} ORDER BY ?g"}))
+    labels = [r[1]["value"] for r in q["rows"]]
+    check(labels == ["Rail gating", "Rail gating v2", "Rail gating"], f"graphs: other release graphs keep their label {labels}")
+    nt = (f"<{REL}1.2.5> a <{FWO}FirmwareRelease> ; <{RDFS_LABEL}> \"Release 1.2.5\" ; <{FWO}version> \"1.2.5\" .\n"
+          f"<{FWD}feature-rail-gating> a <{FWO}Feature> ; <{RDFS_LABEL}> \"Rail gating\" .\n").encode()
+    bot = T.A.as_("dev-fw-release-bot")
+    art = await j(await bot.post("/api/artifacts", content=nt, headers={"content-type": "application/octet-stream"}))
+    sha = art.get("artifact")
+    st, d = await propose(bot, "importRdf", {"artifact": sha, "graph": "release/1.2.5", "filename": "release-1.2.5.nt"})
+    check(st == 201 and d.get("status") == "applied" and d.get("graphs") == ["release/1.2.5"], f"graphs: release bot loads a new release graph without review ({st} {d.get('status')} {d.get('graphs')} {str(d.get('error'))[:200]})")
+    g = await j(await fw.get("/api/graphs", params={"kind": "release"}))
+    check("release/1.2.5" in [x["key"] for x in g["items"]], "graphs: the new release graph is listed")
+    cat = await T.registered()
+    fwe = next((e for e in cat["servers"] if e["server"] == "firmware"), {})
+    for _ in range(200):
+        if "release/1.2.5" in [x["key"] for x in fwe.get("graphs", [])]:
+            break
+        await asyncio.sleep(0.025)
+        cat = (await httpx.AsyncClient().get(T.cat + "/catalog")).json()
+        fwe = next((e for e in cat["servers"] if e["server"] == "firmware"), {})
+    check("release/1.2.5" in [x["key"] for x in fwe.get("graphs", [])], f"graphs: catalog lists the new release graph {[x['key'] for x in fwe.get('graphs', [])]}")
+    bad = f"<{REL}1.2.6> a <{FWO}FirmwareRelease> ; <{RDFS_LABEL}> \"Release 1.2.6\" ; <{FWO}version> \"v1.2\" .\n".encode()
+    art = await j(await bot.post("/api/artifacts", content=bad, headers={"content-type": "application/octet-stream"}))
+    st, d = await propose(bot, "importRdf", {"artifact": art.get("artifact"), "graph": "release/1.2.6"})
+    check(st == 400 and "pattern" in (d.get("error") or "").lower() + str(d.get("checks")), f"graphs: a release whose version breaks the shape is refused ({st} {str(d)[:240]})")
+    st, d = await propose(bot, "importRdf", {"artifact": sha, "graph": "release/bad name"})
+    check(st == 400, f"graphs: graph names are checked ({st})")
+    await fw.post("/api/admin/reset", json={"mark": "seed"})
+    g = await j(await fw.get("/api/graphs", params={"kind": "release"}))
+    check([x["key"] for x in g["items"]] == ["release/1.2.2", "release/1.2.3", "release/1.2.4"], f"graphs: reset to seed drops graphs created after it {[x['key'] for x in g['items']]}")
+
+
+async def g_catalog(T):
+    async with httpx.AsyncClient() as c:
+        d = (await c.get(T.cat + "/catalog")).json()
+        r = await c.put(T.cat + "/catalog/x", json={"server": "x"})
+        check(r.status_code == 401, f"catalog: registration needs the catalog token ({r.status_code})")
+        rz = (await c.get(T.cat + "/catalog/resolve", params={"iri": REL + "1.2.3"})).json()
+    by = {e["server"]: e for e in d["servers"]}
+    check(set(by) == {"firmware", "ce"} and by["firmware"]["endpoint"] == T.fw + "/sparql" and by["ce"]["endpoint"] == T.ce + "/sparql",
+          f"catalog: both servers list their SPARQL endpoints {[(k, v.get('endpoint')) for k, v in by.items()]}")
+    check([g["key"] for g in by["ce"]["graphs"]] == ["logs", "tickets"] and by["firmware"]["namespaces"] == [FWD], f"catalog: graphs and namespaces per server {[g['key'] for g in by['ce']['graphs']]} {by['firmware']['namespaces']}")
+    check({(p["name"], p["ref"], p["upper"]) for p in by["ce"]["ontology"]} == {("ce", "v1.0.0", False), ("upper", "v1.0.0", True)}
+          and {p["commit"] for p in by["ce"]["ontology"] if p["name"] == "upper"} == {p["commit"] for p in by["firmware"]["ontology"] if p["name"] == "upper"},
+          "catalog: both teams pin the same upper ontology commit")
+    check(rz.get("server") == "firmware", f"catalog: resolves an IRI to the server that owns it {rz}")
+    ce = T.B.as_("dev-ce-lead")
+    api = await j(await ce.get("/api/catalog"))
+    check(api.get("registered") is True and len(api.get("servers", [])) == 2, f"catalog: /api/catalog shows registration and peers {str(api)[:200]}")
+    cases = [(REL + "1.9.9", "does not exist in Firmware"), ("https://elsewhere.example.net/release/1", "no namespace listed in the catalog")]
+    for iri, why in cases:
+        st, d = await propose(ce, "addValue", {"term": TK + "T-1003", "property": UP + "fixedIn", "value": iri})
+        check(st == 400 and why in (d.get("error") or ""), f"catalog: link to {iri} refused ({st} {str(d)[:200]})")
+    st, d = await propose(ce, "addValue", {"term": TK + "T-1003", "property": UP + "fixedIn", "value": REL + "1.2.4"})
+    links = [x for x in d.get("checks", []) if x["name"] == "Links"]
+    check(st == 201 and links and links[0]["state"] == "success", f"catalog: link to a release the firmware server holds passes ({st} {links})")
+    st, d = await propose(ce, "addValue", {"term": TK + "T-1003", "property": CEO + "similarTo", "value": TK + "T-1001"})
+    check(st == 201, f"catalog: links inside the team need no catalog ({st} {str(d)[:200]})")
+    T.stop("firmware")
+    st, d = await propose(ce, "addValue", {"term": TK + "T-1002", "property": UP + "about", "value": FWD + "feature-clock-ramp"})
+    check(st == 400 and "did not answer" in (d.get("error") or ""), f"catalog: link checks fail closed when the owner is down ({st} {str(d)[:200]})")
+    await T.serve("firmware", "dgs_fw", "examples/two-teams/firmware.yaml", T.fw_port)
+    await ce.post("/api/admin/reset", json={"mark": "seed"})
+
+
+FED_Q = f"""PREFIX up: <{UP}>
+PREFIX fw: <{FWO}>
+SELECT ?t ?rel ?fn ?file WHERE {{
+  ?t up:observedIn ?rel ; up:about ?feat .
+  SERVICE <%s> {{ GRAPH ?g {{ ?rel a fw:FirmwareRelease . ?fn fw:implements ?feat ; fw:sourceFile ?file }} }}
+}} ORDER BY ?t ?fn"""
+
+
+async def g_federate(T):
+    ce = T.B.as_("dev-ce-lead")
+    r = await j(await ce.post("/api/query", json={"query": FED_Q % (T.fw + "/sparql")}))
+    rows = [(x[0]["iri"].rsplit("/", 1)[1], x[1]["iri"].rsplit("/", 1)[1], x[2]["iri"].rsplit("-", 1)[-1]) for x in r.get("rows", [])]
+    check(rows == [("T-1001", "1.2.3", "rail_enable"), ("T-1001", "1.2.3", "rail_gate_wake"), ("T-1002", "1.2.2", "rail_enable"),
+                   ("T-1003", "1.2.4", "clk_ramp_limit"), ("T-1003", "1.2.4", "clk_ramp_step")],
+          f"federate: SERVICE joins each ticket to the functions of the release it was seen on {rows} {r.get('error')}")
+    r = await j(await ce.post("/api/query", json={"query": FED_Q % "http://127.0.0.1:9/sparql"}))
+    check("not a catalog endpoint" in (r.get("error") or ""), f"federate: SERVICE only reaches catalog endpoints {r.get('error')}")
+    q = FED_Q.replace("SERVICE <%s>", "SERVICE SILENT <%s>") % "http://127.0.0.1:9/sparql"
+    r = await j(await ce.post("/api/query", json={"query": q}))
+    check(len(r.get("rows") or []) == 3 and all(x[2] is None for x in r["rows"]) and not r.get("error"), f"federate: SERVICE SILENT on a failing endpoint joins as one empty solution {str(r)[:200]}")
+    q = f"PREFIX up: <{UP}> SELECT ?t ?n WHERE {{ ?t up:observedIn ?rel . OPTIONAL {{ SERVICE <{T.fw}/sparql> {{ ?rel <{FWO}version> ?n . FILTER(?n = \"1.2.3\") }} }} }} ORDER BY ?t"
+    r = await j(await ce.post("/api/query", json={"query": q}))
+    got = [(x[0]["iri"].rsplit("/", 1)[1], (x[1] or {}).get("value")) for x in r.get("rows", [])]
+    check(got == [("T-1001", "1.2.3"), ("T-1002", None), ("T-1003", None)], f"federate: SERVICE inside OPTIONAL keeps unmatched tickets {got} {r.get('error')}")
+    async with httpx.AsyncClient() as c:
+        r = await c.post(T.ce + "/sparql", data={"query": FED_Q % (T.fw + "/sparql")}, headers={"Authorization": "Bearer dev-peer", "Accept": "application/sparql-results+json"})
+        b = r.json() if r.status_code == 200 else {}
+        check(len(b.get("results", {}).get("bindings", [])) == 5, f"federate: the SPARQL endpoint answers federated queries for peers ({r.status_code} {r.text[:200]})")
+        r = await c.post(T.ce + "/sparql", data={"update": f"INSERT DATA {{ GRAPH <https://example.org/data/ce/graph/tickets> {{ <{TK}T-1001> <{RDFS_LABEL}> \"x\" }} }}"},
+                         headers={"Authorization": "Bearer dev-peer"})
+        check(r.status_code == 403, f"federate: peer token reads only ({r.status_code} {r.text[:120]})")
+    q = f"SELECT ?n WHERE {{ SERVICE <{T.ce}/sparql> {{ SERVICE <{T.fw}/sparql> {{ <{REL}1.2.4> <{FWO}version> ?n }} }} }}"
+    r = await j(await ce.post("/api/query", json={"query": q}))
+    check([x[0]["value"] for x in r.get("rows", [])] == ["1.2.4"], f"federate: nested SERVICE runs at the remote {str(r)[:200]}")
+
+
+async def g_teamui(T):
+    from playwright.async_api import async_playwright
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        ctx = await browser.new_context(viewport={"width": 1440, "height": 900})
+        await ctx.add_cookies([{"name": "onto_token", "value": "dev-ce-lead", "url": T.ce}])
+        pg = await ctx.new_page()
+        errs = []
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        await nav(pg, T.ce, "/term?iri=" + urllib.parse.quote(CEO + "Ticket"), "term")
+        check(await pg.locator("#edit").count() == 0 and await pg.is_visible(".th h1"), "teamui: ontology class page offers no edit")
+        await nav(pg, T.ce, "/term?iri=" + urllib.parse.quote(TK + "T-1001"), "term")
+        check(await pg.locator("#edit").count() == 1, "teamui: ticket page keeps Edit as proposal")
+        await pg.screenshot(path=os.path.join(SHOTS, "teamui-ticket.png"))
+        await nav(pg, T.ce, "/search?q=rail", "search")
+        check(await pg.locator(".row").count() >= 2, "teamui: search finds tickets")
+        await ctx.close()
+        await browser.close()
+        check(not errs, f"teamui: no page errors {errs[:3]}")
+
+
+async def g_teammcp(T):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    for tok, want, deny in (("dev-ce-lead", {"onto_ontology", "onto_ontology_check", "onto_graphs", "onto_catalog", "onto_sparql"}, set()),
+                            ("dev-peer", {"onto_sparql", "onto_ontology", "onto_graphs"}, {"onto_propose", "onto_catalog"})):
+        e = dict(os.environ, ONTO_URL=T.ce, ONTO_TOKEN=tok, ONTO_CONFIG=os.path.join(ROOT, "examples/two-teams/ce.yaml"))
+        async with stdio_client(StdioServerParameters(command=PY, args=["-m", "onto.mcp_server"], env=e, cwd=ROOT)) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                names = {t.name for t in (await s.list_tools()).tools}
+                check(names >= want and not names & deny, f"teammcp: {tok} tools {sorted(names & (want | deny))}")
+                if tok == "dev-ce-lead":
+                    o = json.loads((await s.call_tool("onto_ontology", {})).content[0].text)
+                    check({p["name"] for p in o.get("pins", [])} == {"ce", "upper"}, "teammcp: onto_ontology lists the pins")
+                    c = json.loads((await s.call_tool("onto_catalog", {})).content[0].text)
+                    check({x["server"] for x in c.get("servers", [])} == {"ce", "firmware"}, "teammcp: onto_catalog lists both servers")
+                    k = json.loads((await s.call_tool("onto_ontology_check", {"tag": "v1.1.0"})).content[0].text)
+                    check(k.get("ok") is False and k.get("undefined_total") == 1, f"teammcp: onto_ontology_check dry-runs a tag {str(k)[:200]}")
+                    q = json.loads((await s.call_tool("onto_sparql", {"query": FED_Q % (T.fw + "/sparql")})).content[0].text)
+                    check(len(q.get("rows", q.get("results", {}).get("bindings", []))) == 5, f"teammcp: agents run federated SPARQL {str(q)[:200]}")
+
+
+async def g_pin(T):
+    T.stop("ce")
+    r = await T.cli("--schema", "dgs_ce", "--config", "examples/two-teams/ce.yaml", "ontology", "check", "--tag", "v1.1.0")
+    rep = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
+    und = [(u["term"].rsplit("#", 1)[1], u["uses"]) for u in rep.get("undefined", [])]
+    sh = [(v["focus"], v["path"], v["kind"]) for v in rep.get("shacl", [])]
+    check(r.returncode == 3 and und == [("status", 3)] and sh == [("t:T-1002", "ce:hasLog", "minCount")],
+          f"pin: check v1.1.0 reports the dropped property and the ticket without a log ({r.returncode} {und} {sh} {r.stderr[-300:]})")
+    e2 = dict(T.env, DGS_CE_TAG="v1.1.0")
+    await T.serve("ce", "dgs_ce", "examples/two-teams/ce.yaml", T.ce_port, env=e2)
+    ce = T.B.as_("dev-ce-lead")
+    o = await j(await ce.get("/api/ontology"))
+    check({p["name"]: p["ref"] for p in o["pins"]}.get("ce") == "v1.0.0" and o.get("blocked") and o["blocked"].get("undefined_total") == 1
+          and o["config"]["tag"] == "v1.1.0", f"pin: a server configured for v1.1.0 keeps v1.0.0 and reports the breakage {[(p['name'], p['ref']) for p in o['pins']]} {str(o.get('blocked'))[:300]}")
+    k = await j(await ce.post("/api/ontology/check", json={"tag": "v1.1.0"}))
+    check(k.get("ok") is False and k.get("shacl_total") == 1, f"pin: /api/ontology/check dry-runs a tag {str(k)[:200]}")
+    k = await j(await T.B.as_("dev-ce-triager").post("/api/ontology/check", json={"tag": "v1.1.0"}))
+    check(k.get("error"), "pin: contributors cannot run pin checks")
+    T.stop("ce")
+    r = await T.cli("--schema", "dgs_ce", "--config", "examples/two-teams/ce.yaml", "ontology", "apply", env=e2)
+    check(r.returncode == 3, f"pin: apply refuses a breaking pin ({r.returncode} {r.stdout[-200:]} {r.stderr[-200:]})")
+    r = await T.cli("--schema", "dgs_ce", "--config", "examples/two-teams/ce.yaml", "ontology", "apply", "--accept-breaking", env=e2)
+    out = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
+    check(r.returncode == 0 and out.get("applied") is True, f"pin: --accept-breaking moves the pin ({r.returncode} {r.stdout[-200:]} {r.stderr[-300:]})")
+    r = await T.cli("--schema", "dgs_ce", "--config", "examples/two-teams/ce.yaml", "ontology", "show", env=e2)
+    sh = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
+    check({p["name"]: p["ref"] for p in sh.get("pins", [])}.get("ce") == "v1.1.0" and sh.get("last_check", {}).get("applied"), f"pin: show reports v1.1.0 pinned {str(sh)[:200]}")
+    r = await T.cli("--schema", "dgs_ce", "--config", "examples/two-teams/ce.yaml", "ontology", "apply")
+    out = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
+    check(r.returncode == 0 and out.get("applied") is True and out.get("report", {}).get("ok") is True, f"pin: moving back to v1.0.0 rechecks clean ({r.returncode} {r.stdout[-300:]} {r.stderr[-300:]})")
+
+
+async def g_deploy(T):
+    r = subprocess.run([PY, "-m", "onto.cli", "--help"], cwd=ROOT, capture_output=True, text=True)
+    check(all(x in r.stdout for x in ("serve", "init", "ontology", "catalog", "example-repos")), "deploy: --help lists the commands")
+    if not shutil.which("docker"):
+        check(False, "deploy: docker CLI available for compose config")
+        return
+    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=ROOT, capture_output=True, text=True)
+    d = json.loads(r.stdout) if r.returncode == 0 else {}
+    sv = d.get("services", {})
+    check(set(sv) == {"postgres", "catalog", "firmware", "ce"} and sv["ce"]["depends_on"].get("firmware", {}).get("condition") == "service_healthy"
+          and sv["catalog"].get("build") and not sv["catalog"]["build"].get("additional_contexts") and all("build" not in sv[k] and sv[k]["image"] == sv["catalog"]["image"] for k in ("firmware", "ce")), f"deploy: compose runs Postgres, the catalog and both team servers {sorted(sv)} {r.stderr[-200:]}")
+
+
+OLLAMA = "http://127.0.0.1:11434"
+SIM_PFX = f"PREFIX quadra: <urn:quadra:> PREFIX ce: <{CEO}> PREFIX t: <{TK}> "
+
+
+async def ensure_ollama():
+    async with httpx.AsyncClient(timeout=2) as c:
+        try:
+            if (await c.get(OLLAMA + "/api/version")).status_code == 200:
+                return None
+        except httpx.HTTPError:
+            pass
+        if not shutil.which("ollama"):
+            return None
+        p = subprocess.Popen(["ollama", "serve"], stdout=open(os.path.join(SHOTS, "ollama.log"), "w"), stderr=subprocess.STDOUT)
+        for _ in range(400):
+            try:
+                if (await c.get(OLLAMA + "/api/version")).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.025)
+        return p
+
+
+async def g_vector(T):
+    ce = T.B.as_("dev-ce-lead")
+    started = await ensure_ollama()
+    try:
+        r = await j(await ce.get("/api/embeddings"))
+        check(r.get("on") is True and r.get("model") == "nomic-embed-text" and r.get("dim") == 768 and r.get("function") == "urn:quadra:similar",
+              f"vector: embeddings on with nomic-embed-text at 768 dimensions {r}")
+        r = await j(await ce.post("/api/admin/embed"))
+        check(not r.get("error") and r.get("terms", 0) >= 3, f"vector: every indexed term gets an embedding {r}")
+
+        async def rows(q):
+            r = await j(await ce.post("/api/query", json={"query": SIM_PFX + q}))
+            return [[(c or {}).get("iri", (c or {}).get("value")) for c in x] for x in r.get("rows", [])], r
+
+        got, r = await rows('SELECT ?t ?s WHERE { ?t a ce:Ticket . BIND(quadra:similar(?t, "the power rail does not switch off when the device sleeps") AS ?s) } ORDER BY DESC(?s)')
+        ids = [x[0].rsplit("/", 1)[1] for x in got]
+        sc = [float(x[1]) for x in got if x[1] is not None]
+        check(len(ids) == 3 and ids[-1] == "T-1003" and len(sc) == 3 and sc == sorted(sc, reverse=True) and all(0 < x <= 1 for x in sc),
+              f"vector: similar() to a text ranks the rail tickets above the clock ticket {got} {r.get('error')}")
+        got, r = await rows('SELECT ?t WHERE { ?t a ce:Ticket ; ce:status "open" . FILTER(quadra:similar(?t, "clock frequency overshoots when busy") > 0.5) } ORDER BY DESC(quadra:similar(?t, "clock frequency overshoots when busy"))')
+        check([x[0].rsplit("/", 1)[1] for x in got][:1] == ["T-1003"] and all(x[0].rsplit("/", 1)[1] != "T-1002" for x in got),
+              f"vector: triple patterns and similar() filter and order in one query {got} {r.get('error')}")
+        got, r = await rows("SELECT ?t ?s WHERE { ?t a ce:Ticket . FILTER(?t != t:T-1001) BIND(quadra:similar(?t, t:T-1001) AS ?s) } ORDER BY DESC(?s)")
+        check([x[0].rsplit("/", 1)[1] for x in got] == ["T-1002", "T-1003"], f"vector: similar() between two terms ranks the related ticket first {got} {r.get('error')}")
+        got, r = await rows('SELECT ?s WHERE { BIND("x" AS ?q) BIND(quadra:similar(t:T-1001, ?q) AS ?s) }')
+        check(not r.get("error") and got == [[None]], f"vector: a text without an embedding leaves the score unbound {got} {r.get('error')}")
+        q = SIM_PFX + 'SELECT ?t WHERE { ?t a ce:Ticket ; ce:severity ?v . FILTER(quadra:similar(?t, "rail") > 0.1) }'
+        line = "\t".join(["query", "schema=dgs_ce", "sql=1", "union_default=1", "fns=urn:quadra:similar=quadra_similar", f"parts={len(q.encode())}"]) + "\n"
+        pr = subprocess.run([os.path.join(ROOT, "build", "bin", "onto-engine"), "--db", T.db], input=line.encode() + q.encode(), capture_output=True)
+        head, _, rest = pr.stdout.partition(b"\n")
+        sql = json.loads(rest or b"{}").get("sql", "")
+        check(head.startswith(b"0 ") and "quadra_similar(" in sql and "quad" in sql and ";" not in sql.strip().rstrip(";"),
+              f"vector: the translation emits one SQL statement joining quads with quadra_similar() {head} {sql[:200]}")
+        r = await j(await T.A.as_("dev-fw-lead").post("/api/query", json={"query": "PREFIX quadra: <urn:quadra:> SELECT ?s WHERE { BIND(quadra:similar(<urn:x>, \"rail\") AS ?s) }"}))
+        check(not r.get("error") and r.get("rows") == [[None]], f"vector: a term without an embedding leaves the score unbound {r}")
+        d = json.loads(subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=ROOT, capture_output=True, text=True).stdout or "{}") if shutil.which("docker") else {}
+        sv = d.get("services", {})
+        check(sv.get("postgres", {}).get("image", "").startswith("pgvector/pgvector:") and "DGS_EMBED_URL" in sv.get("ce", {}).get("environment", {}),
+              f"vector: compose runs Postgres with pgvector and passes the embedding URL {sv.get('postgres', {}).get('image')}")
+    finally:
+        if started:
+            started.terminate()
+
+
+async def run_teams(groups, db, port):
+    T = Teams(db, port)
+    seeded = False
+    try:
+        t = time.monotonic()
+        seeded = await T.start()
+        print(f"teams setup {time.monotonic() - t:.1f}s{' (seeded)' if seeded else ''}, firmware {T.fw}, ce {T.ce}", flush=True)
+        first = [g for g in ("ontology", "catalog", "federate", "teamui", "teammcp", "deploy", "vector") if g in groups]
+        fns = {"vector": g_vector, "ontology": g_ontology, "catalog": g_catalog, "federate": g_federate, "teamui": g_teamui, "teammcp": g_teammcp, "deploy": g_deploy,
+               "graphs": g_graphs, "pin": g_pin}
+        for g in first:
+            t = time.monotonic()
+            try:
+                await fns[g](T)
+            except Exception as e:
+                import traceback
+                check(False, f"group {g} raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+        last = [g for g in ("graphs", "pin") if g in groups]
+        if last:
+            t = time.monotonic()
+            res = await asyncio.gather(*[fns[g](T) for g in last], return_exceptions=True)
+            for g, r in zip(last, res):
+                if isinstance(r, Exception):
+                    import traceback
+                    check(False, f"group {g} raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"groups {','.join(last)} {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await T.close()
+    return seeded
+
+
+async def main():
+    ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
+    ap.add_argument("--groups", default=",".join(GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
+    ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
+    ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
+    ap.add_argument("--scale-rows", type=int, default=1000000, help="subjects in the scratch onto_scale DB for the scale group")
+    a = ap.parse_args()
+    groups = [g for g in a.groups.split(",") if g]
+    if "scale" in groups:
+        t = time.monotonic()
+        await g_scale(a.db, a.scale_rows)
+        print(f"group scale {time.monotonic() - t:.1f}s", flush=True)
+        groups.remove("scale")
+        if not groups:
+            print(f"{PASSES[0]} passed, {len(FAILS)} failed, {time.monotonic() - t:.1f}s")
+            return 1 if FAILS else 0
+    t0 = time.monotonic()
+    os.makedirs(SHOTS, exist_ok=True)
+    subprocess.run(["make", "-s"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    env = dict(os.environ, ONTO_PG_URL=a.db, ONTO_SCHEMA="pilot", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
+    if subprocess.run(["pg_isready", "-d", a.db], capture_output=True).returncode != 0:
+        subprocess.run([PY, "-m", "onto.cli", "db", "start"], cwd=ROOT, env=env, check=True)
+    tgroups = [g for g in groups if g in TEAM_GROUPS]
+    seeded = await ensure_seed(env, a.db)
+    port = a.port
+    while not port_free(port):
+        port += 1
+    base = f"http://127.0.0.1:{port}"
+    srv = subprocess.Popen([PY, "-m", "onto.cli", "--schema", "pilot", "serve", "--port", str(port)], cwd=ROOT, env=env,
+                           stdout=open(os.path.join(SHOTS, "server.log"), "w"), stderr=subprocess.STDOUT)
+    A = Api(base)
+    try:
+        async with httpx.AsyncClient() as c:
+            for _ in range(400):
+                try:
+                    if (await c.get(base + "/api/login/fixtures")).status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                await asyncio.sleep(0.025)
+        tb = A.as_("dev-admin")
+        await tb.post("/api/admin/clock", json={"set": T0})
+        mk = await tb.post("/api/admin/reset", json={"mark": "seed"})
+        if mk.status_code == 404:
+            await tb.post("/api/admin/mark", json={"name": "seed"})
+        t_setup = time.monotonic() - t0
+        print(f"setup {t_setup:.1f}s{' (seeded)' if seeded else ''}, server {base}", flush=True)
+        for g in ("api", "rules", "reindex", "notfound"):
+            if g in groups:
+                t = time.monotonic()
+                await (g_api(A, base) if g == "api" else g_rules(A, base) if g == "rules" else g_notfound(A, base) if g == "notfound" else g_reindex(A, a.db))
+                print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+                await tb.post("/api/admin/reset", json={"mark": "seed"})
+                await tb.post("/api/admin/clock", json={"set": T0})
+        if "codelinks" in groups:
+            t = time.monotonic()
+            await g_codelinks(base)
+            print(f"group codelinks {time.monotonic() - t:.1f}s", flush=True)
+        if "approve" in groups:
+            t = time.monotonic()
+            await g_approve(A, base)
+            print(f"group approve {time.monotonic() - t:.1f}s", flush=True)
+            await tb.post("/api/admin/reset", json={"mark": "seed"})
+            await tb.post("/api/admin/clock", json={"set": T0})
+        par = [g for g in groups if g in ("ui", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff")]
+        if par:
+            from playwright.async_api import async_playwright
+            t = time.monotonic()
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                jobs = []
+                if "ui" in par:
+                    jobs.append(g_ui(browser, base, A))
+                if "narrow" in par:
+                    jobs.append(g_narrow(browser, base, A))
+                if "mcp" in par:
+                    jobs.append(g_mcp(base))
+                if "busy" in par:
+                    jobs.append(g_busy(browser, base, A, a.db))
+                if "detail" in par:
+                    jobs.append(g_detail(browser, base, A))
+                if "offline" in par:
+                    jobs.append(g_offline(browser, base))
+                if "fmt" in par:
+                    jobs.append(g_fmt(browser, base, A))
+                if "qback" in par:
+                    jobs.append(g_qback(browser, base))
+                if "sclear" in par:
+                    jobs.append(g_sclear(browser, base))
+                if "inst" in par:
+                    jobs.append(g_inst(browser, base))
+                if "selects" in par:
+                    jobs.append(g_selects(browser, base))
+                if "termload" in par:
+                    jobs.append(g_termload(browser, base, A))
+                if "rowclick" in par:
+                    jobs.append(g_rowclick(browser, base))
+                if "vdiff" in par:
+                    jobs.append(g_vdiff(browser, base, A, a.db))
+                res = await asyncio.gather(*jobs, return_exceptions=True)
+                for g, r in zip(par, res):
+                    if isinstance(r, Exception):
+                        check(False, f"group {g} raised {type(r).__name__}: {str(r)[:300]} {[repr(x)[:300] for x in getattr(r, 'exceptions', [])]} at line {r.__traceback__ and __import__('traceback').extract_tb(r.__traceback__)[-1].lineno if False else [f.lineno for f in __import__('traceback').extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+                await browser.close()
+            print(f"groups {','.join(par)} {time.monotonic() - t:.1f}s", flush=True)
+            await tb.post("/api/admin/reset", json={"mark": "seed"})
+    finally:
+        await A.close()
+        srv.terminate()
+        try:
+            srv.wait(5)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+    if tgroups:
+        try:
+            seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded
+        except Exception as e:
+            check(False, f"teams raised {type(e).__name__}: {str(e)[:400]}")
+    dt = time.monotonic() - t0
+    budget = a.budget + (60 if seeded else 0)
+    print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {budget:.0f}s)")
+    if dt > budget:
+        print("FAIL over budget")
+        return 1
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

@@ -1,0 +1,6 @@
+@prefix ce: <https://example.org/onto/ce#> .
+@prefix log: <https://example.org/data/ce/log/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+log:L-1001 a ce:DiagnosticLog ; rdfs:label "Log L-1001" ; ce:tool "log-collector" ; ce:reportedVersion "1.2.3" .
+log:L-1003 a ce:DiagnosticLog ; rdfs:label "Log L-1003" ; ce:tool "log-collector" ; ce:reportedVersion "1.2.4" .

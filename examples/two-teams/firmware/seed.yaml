@@ -1,0 +1,24 @@
+start: "2026-11-02T15:00:00+00:00"
+steps:
+  - do: migrate
+    as: lead
+    items:
+      - {message: "Load release 1.2.2", files: [release-1.2.2.ttl], graph: release/1.2.2}
+      - {message: "Load release 1.2.3", files: [release-1.2.3.ttl], graph: release/1.2.3}
+      - {message: "Load release 1.2.4", files: [release-1.2.4.ttl], graph: release/1.2.4}
+  - do: query
+    as: lead
+    name: functions-per-release
+    body: |
+      PREFIX fw: <https://example.org/onto/firmware#>
+      SELECT ?g (COUNT(DISTINCT ?fn) AS ?functions) WHERE { GRAPH ?g { ?fn a fw:Function } } GROUP BY ?g ORDER BY ?g
+  - advance_ms: 3600000
+  - do: propose
+    as: engineer
+    action: setValue
+    params:
+      graph: release/1.2.4
+      term: "https://example.org/data/firmware/feature-clock-ramp"
+      property: "http://www.w3.org/2000/01/rdf-schema#label"
+      value: "Clock ramp limit"
+    note: "1.2.4 adds the ramp limit; the feature name now says so."
