@@ -5178,11 +5178,14 @@ async def main():
         except Exception as e:
             check(False, f"query raised {type(e).__name__}: {str(e)[:400]}")
     ggroups = [g for g in groups if g in GV_GROUPS]
+    gv_task = None
     if ggroups:
-        try:
-            await run_gview(ggroups, a.db, a.port + 600)
-        except Exception as e:
-            check(False, f"gview raised {type(e).__name__}: {str(e)[:400]}")
+        async def gv_run():
+            try:
+                await run_gview(ggroups, a.db, a.port + 700)
+            except Exception as e:
+                check(False, f"gview raised {type(e).__name__}: {str(e)[:400]}")
+        gv_task = asyncio.create_task(gv_run())
     sgroups = [g for g in groups if g in SRV_GROUPS]
     if sgroups:
         try:
@@ -5199,6 +5202,8 @@ async def main():
             seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded
         except Exception as e:
             check(False, f"teams raised {type(e).__name__}: {str(e)[:400]}")
+    if gv_task:
+        await gv_task
     if embed_task:
         await embed_task
     if tls_task:
