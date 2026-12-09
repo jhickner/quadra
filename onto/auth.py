@@ -1,6 +1,7 @@
 import datetime as dt
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -19,10 +20,16 @@ SESSION_COOKIE = "quadra_session"
 FIXTURE_COOKIE = "onto_token"
 TOKEN_PREFIX = "qt_"
 MAX_PASSWORD = 1024
+MAX_AGENT = 300
 PH = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1, hash_len=32, salt_len=16, type=Type.ID)
 DUMMY = PH.hash("quadra-dummy-password-for-timing")
 SAFE = ("GET", "HEAD", "OPTIONS")
-TABLES = ("auth_user", "auth_session", "auth_token", "auth_attempt", "auth_setup")
+TABLES = ("auth_user", "auth_session", "auth_token", "auth_attempt", "auth_setting")
+POLICY = {"min_password": (8, 128, 12), "lock_failures": (3, 50, 5), "lock_minutes": (1, 1440, 15), "session_idle_minutes": (5, 10080, 480),
+          "session_max_hours": (1, 2160, 168)}
+MODE_LOCK = 7275617761
+MODES = ("none", "users")
+SESSION_ID = 16
 
 
 def sha(s):
@@ -82,20 +89,157 @@ def roles_of(p):
     return [p["role"]] if p.get("role") else []
 
 
+class Db:
+    def __init__(self, c):
+        self.c = c
+
+    async def q(self, sql, args=None):
+        cur = await self.c.execute(sql, args)
+        return await cur.fetchall() if cur.description else []
+
+    async def q1(self, sql, args=None):
+        r = await self.q(sql, args)
+        return r[0] if r else None
+
+    async def x(self, sql, args=None):
+        await self.c.execute(sql, args)
+
+
 class Auth:
     def __init__(self, app):
         self.app = app
         self.cfg = app.cfg
         c = self.cfg.raw.get("auth") or {}
         self.conf = c
-        self.idle = dt.timedelta(minutes=int(c.get("session_idle_minutes", 480)))
-        self.max = dt.timedelta(hours=int(c.get("session_max_hours", 168)))
-        self.min_pw = int(c.get("min_password", 12))
-        self.lock_n = int(c.get("lock_failures", 5))
-        self.lock_win = dt.timedelta(minutes=int(c.get("lock_minutes", 15)))
+        self.base = {k: int(c.get(k, d)) for k, (_, _, d) in POLICY.items()}
+        self.apply_policy(self.base)
         self.ip_n = int(c.get("ip_failures", 50))
+        self.pin = None
         self.mode = None
         self.mode_source = None
+
+    def apply_policy(self, pol):
+        self.pol = dict(pol)
+        self.idle = dt.timedelta(minutes=pol["session_idle_minutes"])
+        self.max = dt.timedelta(hours=pol["session_max_hours"])
+        self.min_pw = pol["min_password"]
+        self.lock_n = pol["lock_failures"]
+        self.lock_win = dt.timedelta(minutes=pol["lock_minutes"])
+
+    def policy(self):
+        return dict(self.pol)
+
+    @property
+    def switchable(self):
+        return self.pin is None
+
+    async def refresh(self, db=None):
+        st = await (db or self.store).q1("select mode, policy from auth_setting where id = 1")
+        pol = dict(self.base)
+        for k, v in ((st or {}).get("policy") or {}).items():
+            if k in POLICY and isinstance(v, int) and not isinstance(v, bool):
+                pol[k] = v
+        self.apply_policy(pol)
+        if self.pin:
+            self.mode, self.mode_source = self.pin
+        elif st and st["mode"] in MODES:
+            self.mode, self.mode_source = st["mode"], "db"
+        else:
+            self.mode, self.mode_source = "none", "default"
+
+    async def set_policy(self, b):
+        if not isinstance(b, dict) or not b:
+            raise Rejected("policy fields required: " + ", ".join(POLICY), 400)
+        for k, v in b.items():
+            if k not in POLICY:
+                raise Rejected(f"unknown policy field {k}", 400)
+            lo, hi, _ = POLICY[k]
+            if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+                raise Rejected(f"{k} must be a whole number from {lo} to {hi}", 400, {"field": k})
+        await self.refresh()
+        was = self.policy()
+        await self.store.x("""insert into auth_setting (id, policy, updated) values (1, %s::jsonb, %s)
+                              on conflict (id) do update set policy = auth_setting.policy || excluded.policy, updated = excluded.updated""",
+                           (json.dumps(b), self.now()))
+        await self.refresh()
+        return self.policy(), "; ".join(f"{k}: {was[k]} -> {v}" for k, v in b.items() if was[k] != v)
+
+    async def set_mode(self, mode, admin, by):
+        if mode not in MODES:
+            raise Rejected("mode must be none or users", 400)
+        async with self.store.pool.connection() as c:
+            async with c.transaction():
+                db = Db(c)
+                await db.x("select pg_advisory_xact_lock(%s)", (MODE_LOCK,))
+                await self.refresh(db)
+                if self.pin:
+                    raise Rejected(f"auth mode is set by {'QUADRA_AUTH' if self.pin[1] == 'env' else 'the config file'}", 409, {"source": self.pin[1]})
+                was = self.mode
+                u, ended = None, 0
+                if mode == "users":
+                    n = await self.admin_count(db=db)
+                    if admin is not None and n > 0:
+                        raise Rejected("setup is done: an admin exists", 409)
+                    if n == 0:
+                        if admin is None:
+                            raise Rejected("switching to users needs an admin: give admin {username, password}", 400)
+                        u = await self.first_admin(admin, by, db)
+                if mode == "none":
+                    ended = (await db.q1("with d as (delete from auth_session returning 1) select count(*) as n from d"))["n"]
+                await db.x("""insert into auth_setting (id, mode, updated) values (1, %s, %s)
+                              on conflict (id) do update set mode = excluded.mode, updated = excluded.updated""", (mode, self.now()))
+        await self.refresh()
+        return was, u, ended
+
+    async def failures(self, username, ip):
+        now = self.now()
+        rows = await self.store.q("""select at from auth_attempt where username = %s and not ok and at > greatest(%s,
+                                     coalesce((select max(at) from auth_attempt b where b.username = %s and b.ok), '-infinity'),
+                                     coalesce((select unlocked from auth_user u where u.id = %s), '-infinity')) order by at desc limit %s""",
+                                  (username, now - self.lock_win, username, username, self.lock_n))
+        left = max(0, self.lock_n - len(rows))
+        until = [rows[self.lock_n - 1]["at"] + self.lock_win] if len(rows) >= self.lock_n else []
+        if ip:
+            rows = await self.store.q("select at from auth_attempt where ip = %s and not ok and at > %s order by at desc limit %s",
+                                      (ip, now - self.lock_win, self.ip_n))
+            left = min(left, max(0, self.ip_n - len(rows)))
+            if len(rows) >= self.ip_n:
+                until.append(rows[self.ip_n - 1]["at"] + self.lock_win)
+        return left, max(until) if until else None
+
+    async def unlock(self, uid):
+        await self.get(uid)
+        now = self.now()
+        await self.store.x("update auth_user set unlocked = %s, updated = %s where id = %s", (now, now, uid))
+
+    def live_sql(self, t=""):
+        now = self.now()
+        return f"{t}expires > %s and {t}seen > %s", [now, now - self.idle]
+
+    async def sessions(self, uid, current, page, size):
+        w, a = self.live_sql()
+        total = (await self.store.q1(f"select count(*) as n from auth_session where user_id = %s and {w}", [uid] + a))["n"]
+        rows = await self.store.q(f"select * from auth_session where user_id = %s and {w} order by seen desc, id limit %s offset %s",
+                                  [uid] + a + [size, (page - 1) * size])
+        return total, [self.session_view(r, current) for r in rows]
+
+    def session_view(self, s, current=None):
+        return {"id": s["id"], "user": s["user_id"], "created": iso(s["created"]), "seen": iso(s["seen"]), "expires": iso(min(s["expires"], s["seen"] + self.idle)),
+                "ip": s["ip"], "user_agent": s["user_agent"], "current": bool(current) and s["hash"] == current}
+
+    async def end_sessions(self, uid, keep=None):
+        r = await self.store.q1("with d as (delete from auth_session where user_id = %s and hash <> %s returning 1) select count(*) as n from d",
+                                (uid, keep or ""))
+        return r["n"]
+
+    async def end_session(self, sid, owner=None):
+        if not isinstance(sid, str) or not re.fullmatch(r"[0-9a-f]{%d}" % (2 * SESSION_ID), sid):
+            raise Rejected(f"unknown session {sid}", 404)
+        r = await self.store.q1("select user_id, hash from auth_session where id = %s", (sid,))
+        if not r or (owner is not None and r["user_id"] != owner):
+            raise Rejected(f"unknown session {sid}", 404)
+        await self.store.x("delete from auth_session where id = %s", (sid,))
+        return r["user_id"], r["hash"]
 
     @property
     def store(self):
@@ -109,24 +253,22 @@ class Auth:
         return bool(self.cfg.dev.get("fixture_logins"))
 
     async def start(self):
-        await self.bootstrap_env()
         want = (os.environ.get("QUADRA_AUTH") or "").strip()
-        src = "QUADRA_AUTH"
+        src, label = "env", "QUADRA_AUTH"
         if not want:
             want = str((self.conf or {}).get("mode") or "").strip()
-            src = "config"
-        if want and want not in ("none", "users"):
-            raise ValueError(f"auth mode {want!r} from {src}: use none or users")
-        if not want:
-            src = "default"
-            want = "none"
-        self.mode, self.mode_source = want, src
-        if want == "none" and self.app.register:
+            src, label = "config", "config"
+        if want and want not in MODES:
+            raise ValueError(f"auth mode {want!r} from {label}: use none or users")
+        self.pin = (want, src) if want else None
+        await self.refresh()
+        await self.bootstrap_env()
+        if self.mode == "none" and self.app.register:
             print("WARNING auth mode none: no sign-in, every request acts as admin", file=sys.stderr, flush=True)
 
-    async def admin_count(self, exclude=None):
-        r = await self.store.q1("select count(*) as n from auth_user where not disabled and kind = 'human' and %s = any(roles) and id <> %s",
-                                (ADMIN, exclude or ""))
+    async def admin_count(self, exclude=None, db=None):
+        r = await (db or self.store).q1("select count(*) as n from auth_user where not disabled and kind = 'human' and %s = any(roles) and id <> %s",
+                                        (ADMIN, exclude or ""))
         return r["n"]
 
     async def bootstrap_env(self):
@@ -172,6 +314,7 @@ class Auth:
         return req.cookies.get(name)
 
     async def identify(self, req):
+        await self.refresh()
         if self.mode == "none":
             return self.none_person(), None
         h = req.headers.get("authorization", "")
@@ -257,7 +400,7 @@ class Auth:
         if len(pw) > MAX_PASSWORD:
             raise Rejected(f"password must be at most {MAX_PASSWORD} characters", 400)
 
-    async def login(self, username, pw, ip):
+    async def login(self, username, pw, ip, agent=""):
         now = self.now()
         await self.store.x("delete from auth_attempt where at < %s", (now - dt.timedelta(days=1),))
         if await self.locked(username, ip, now):
@@ -269,13 +412,14 @@ class Auth:
         await self.store.x("insert into auth_attempt (at, username, ip, ok) values (%s, %s, %s, %s)", (now, username, ip, ok))
         if not ok:
             return None, "wrong"
-        return await self.open_session(u, ip), None
+        return await self.open_session(u, ip, agent), None
 
-    async def open_session(self, u, ip):
+    async def open_session(self, u, ip, agent=""):
         now = self.now()
         tok = new_secret()
-        await self.store.x("insert into auth_session (hash, user_id, created, seen, expires, ip) values (%s, %s, %s, %s, %s, %s)",
-                           (sha(tok), u["id"], now, now, now + self.max, ip))
+        await self.store.x("""insert into auth_session (hash, id, user_id, created, seen, expires, ip, user_agent)
+                              values (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                           (sha(tok), secrets.token_hex(SESSION_ID), u["id"], now, now, now + self.max, ip, (agent or "")[:MAX_AGENT]))
         await self.store.x("update auth_user set last_login = %s where id = %s", (now, u["id"]))
         p = self.user_person(u, via="session")
         p["_session"] = sha(tok)
@@ -285,29 +429,27 @@ class Auth:
     async def setup_open(self):
         return self.mode == "users" and not self.fixtures and await self.admin_count() == 0
 
-    async def setup(self, b, ip):
+    async def setup(self, b, ip, agent=""):
         if self.mode == "none":
             raise Rejected("sign-in is off: auth mode is none", 400)
-        if await self.admin_count() > 0:
-            raise Rejected("setup is done: an admin exists", 409)
-        uid = b.get("username")
-        if not isinstance(uid, str):
+        async with self.store.pool.connection() as c:
+            async with c.transaction():
+                db = Db(c)
+                await db.x("select pg_advisory_xact_lock(%s)", (MODE_LOCK,))
+                if await self.admin_count(db=db) > 0:
+                    raise Rejected("setup is done: an admin exists", 409)
+                u = await self.first_admin(b, "setup", db)
+        return await self.open_session(u, ip, agent)
+
+    async def first_admin(self, b, by, db=None):
+        if not isinstance(b, dict):
             raise Rejected("username and password required", 400)
-        uid = uid.strip().lower()
+        uid = b.get("username", b.get("id"))
+        if not isinstance(uid, str) or b.get("password") is None:
+            raise Rejected("username and password required", 400)
         roles = [k for k, v in self.cfg.roles.items() if (v or {}).get("kind", "human") == "human"] + [ADMIN]
-        want = {"id": uid, "name": b.get("name") or "", "title": b.get("title") or "", "roles": roles, "groups": list(self.cfg.groups.keys()),
-                "password": b.get("password")}
-        if want["password"] is None:
-            raise Rejected("username and password required", 400)
-        claim = await self.store.q1("insert into auth_setup (id, at, user_id) values (1, %s, %s) on conflict (id) do nothing returning id", (self.now(), uid))
-        if not claim:
-            raise Rejected("setup is done: an admin exists", 409)
-        try:
-            u = await self.create(want, by="setup")
-        except Exception:
-            await self.store.x("delete from auth_setup where id = 1")
-            raise
-        return await self.open_session(u, ip)
+        return await self.create({"id": uid.strip().lower(), "name": b.get("name") or "", "title": b.get("title") or "", "roles": roles,
+                                  "groups": list(self.cfg.groups.keys()), "password": b.get("password")}, by=by, db=db)
 
     async def logout(self, p):
         if p and p.get("_session"):
@@ -344,7 +486,8 @@ class Auth:
                 out.append(g)
         return out
 
-    async def create(self, b, by):
+    async def create(self, b, by, db=None):
+        db = db or self.store
         uid = b.get("id")
         if not isinstance(uid, str) or not ID_RE.fullmatch(uid):
             raise Rejected("id must be 1-64 lowercase letters, digits, '.', '_' or '-', starting with a letter or digit", 400)
@@ -365,16 +508,16 @@ class Auth:
         name, title = b.get("name") or "", b.get("title") or ""
         if not isinstance(name, str) or not isinstance(title, str) or len(name) > 200 or len(title) > 200:
             raise Rejected("name and title must be text of at most 200 characters", 400)
-        if await self.store.q1("select 1 as x from auth_user where id = %s", (uid,)):
+        if await db.q1("select 1 as x from auth_user where id = %s", (uid,)):
             raise Rejected(f"user {uid} exists", 409)
         now = self.now()
-        await self.store.x("""insert into auth_user (id, name, title, kind, roles, groups, password, created, updated, created_by)
+        await db.x("""insert into auth_user (id, name, title, kind, roles, groups, password, created, updated, created_by)
                               values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                            (uid, name, title, kind, roles, groups, hash_password(pw) if pw else None, now, now, by))
-        return await self.get(uid)
+        return await self.get(uid, db)
 
-    async def get(self, uid):
-        u = await self.store.q1("select * from auth_user where id = %s", (uid,))
+    async def get(self, uid, db=None):
+        u = await (db or self.store).q1("select * from auth_user where id = %s", (uid,))
         if not u:
             raise Rejected(f"unknown user {uid}", 404)
         return u

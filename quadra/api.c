@@ -226,7 +226,8 @@ static qj *h_session(call *c) {
   qj_set(o, "now", qj_str(A_, quadra_now(x)));
   qj_set(o, "mcp", quadra_cfg_mcp_for(CFG, A_, c->p));
   qj_set(o, "counts", counts(x, c->p));
-  qj_set(o, "auth", qj_str(A_, x->app->auth.mode));
+  qj_set(o, "auth", qj_str(A_, x->au.mode));
+  qj_set(o, "source", qj_str(A_, x->au.source));
   qj_set(o, "csrf", qj_sorn(A_, c->csrf));
   return o;
 }
@@ -2127,14 +2128,42 @@ static const char *clear_hdr(const char *name) {
                         : "Set-Cookie: onto_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax\r\n";
 }
 
+static const char *ua(call *c) { return quadra_auth_agent(c->x, quadra_req_header(c->r, "user-agent")); }
+
 static qj *h_auth(call *c) {
   quadra_ctx *x = c->x;
-  int users = !x->app->auth.none;
+  quadra_auth_load(x);
+  int users = !x->au.none;
   qj *o = obj(x);
-  qj_set(o, "mode", qj_str(A_, x->app->auth.mode));
+  qj_set(o, "mode", qj_str(A_, x->au.mode));
+  qj_set(o, "source", qj_str(A_, x->au.source));
+  qj_set(o, "switchable", qj_bool(A_, quadra_auth_switchable(x)));
   qj_set(o, "password", qj_bool(A_, users));
   qj_set(o, "fixture_logins", qj_bool(A_, users && qj_gb(CFG->dev, "fixture_logins")));
   qj_set(o, "setup", qj_bool(A_, quadra_auth_setup_open(x)));
+  qj_set(o, "policy", quadra_auth_policy(x));
+  const char *ck;
+  qj *p = quadra_auth_identify(x, c->r, &ck);
+  if (p && quadra_cfg_can(CFG, p, "users")) {
+    quadra_params pr = {.a = A_};
+    const char *adm = quadra_param(&pr, QUADRA_ADMIN_ROLE);
+    const char *live = quadra_auth_live_sql(x, &pr);
+    qj *r = qj_at(quadra_qp(x,
+                            quadra_printf(A_,
+                                          "select (select count(*) from auth_user) as users, (select count(*) from auth_user where not disabled and kind = 'human' and "
+                                          "%s = any(roles)) as admins, (select count(*) from auth_session where %s) as sessions",
+                                          adm, live),
+                            &pr),
+                  0);
+    qj *l = obj(x);
+    qj_set(l, "host", qj_str(A_, x->app->auth.listen_host ? x->app->auth.listen_host : "127.0.0.1"));
+    qj_set(l, "port", x->app->auth.listen_port ? qj_int(A_, x->app->auth.listen_port) : qj_null(A_));
+    qj_set(l, "https", qj_bool(A_, quadra_auth_secure(x, c->r)));
+    qj_set(o, "listen", l);
+    qj_set(o, "users", qj_get(r, "users"));
+    qj_set(o, "admins", qj_get(r, "admins"));
+    qj_set(o, "sessions", qj_get(r, "sessions"));
+  }
   return o;
 }
 
@@ -2142,6 +2171,7 @@ static qj *h_setup(call *c) {
   quadra_ctx *x = c->x;
   qj *b = body(c);
   const char *tok;
+  quadra_auth_load(x);
   jmp_buf jb, *old = x->jb;
   x->jb = &jb;
   if (setjmp(jb)) {
@@ -2153,14 +2183,14 @@ static qj *h_setup(call *c) {
     x->err = keep;
     quadra_reraise(x);
   }
-  qj *p = quadra_auth_setup(x, b, quadra_req_peer(c->r), &tok);
+  qj *p = quadra_auth_setup(x, b, quadra_req_peer(c->r), ua(c), &tok);
   x->jb = old;
   audit(x, p, "auth.setup", S(p, "id"), "ok", "", 0);
   qj *o = obj(x);
   qj_set(o, "ok", qj_bool(A_, 1));
   qj_set(o, "person", person_view(x, p));
   qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, tok)));
-  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->app->auth.max_s), clear_hdr("onto_token"));
+  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr("onto_token"));
   c->status = 201;
   return o;
 }
@@ -2168,7 +2198,8 @@ static qj *h_setup(call *c) {
 static qj *h_login(call *c) {
   quadra_ctx *x = c->x;
   qj *b = body(c);
-  if (x->app->auth.none) quadra_raise(x, 400, "sign-in is off: auth mode is none");
+  quadra_auth_load(x);
+  if (x->au.none) quadra_raise(x, 400, "sign-in is off: auth mode is none");
   qj *idv = qj_get(b, "id");
   if (!qj_get(b, "username") && idv && idv->t != QJ_NULL) {
     if (!qj_gb(CFG->dev, "fixture_logins")) quadra_raise(x, 404, "not found");
@@ -2189,19 +2220,26 @@ static qj *h_login(call *c) {
   const char *user = quadra_lower(A_, quadra_trim(A_, qj_s(uv)));
   if (strlen(user) > 200) user = quadra_strndup(A_, user, 200);
   const char *tok, *why;
-  qj *p = quadra_auth_login(x, user, qj_s(pv), quadra_req_peer(c->r), &tok, &why);
+  qj *p = quadra_auth_login(x, user, qj_s(pv), quadra_req_peer(c->r), ua(c), &tok, &why);
   if (!p) {
     int locked = !strcmp(why, "locked");
+    const char *until;
+    int left = quadra_auth_failures(x, user, quadra_req_peer(c->r), &until);
     audit(x, 0, "auth.login", user, "rejected", locked ? "too many failed sign-ins" : "wrong username or password", 0);
-    if (locked) quadra_raise(x, 429, "too many failed sign-ins; try again later");
-    quadra_raise(x, 401, "wrong username or password");
+    qj *ex = obj(x);
+    if (locked) {
+      qj_set(ex, "unlocks_at", qj_sorn(A_, until));
+      quadra_raise_extra(x, 429, ex, "too many failed sign-ins; try again later");
+    }
+    qj_set(ex, "attempts_left", qj_int(A_, left));
+    quadra_raise_extra(x, 401, ex, "wrong username or password");
   }
   audit(x, p, "auth.login", user, "ok", "", 0);
   qj *o = obj(x);
   qj_set(o, "ok", qj_bool(A_, 1));
   qj_set(o, "person", person_view(x, p));
   qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, tok)));
-  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->app->auth.max_s), clear_hdr("onto_token"));
+  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr("onto_token"));
   return o;
 }
 
@@ -2223,7 +2261,7 @@ static qj *h_me(call *c) {
   quadra_ctx *x = c->x;
   qj *o = obj(x);
   qj_set(o, "person", person_view(x, c->p));
-  qj_set(o, "auth", qj_str(A_, x->app->auth.mode));
+  qj_set(o, "auth", qj_str(A_, x->au.mode));
   qj_set(o, "via", qj_get(c->p, "_via") ? qj_get(c->p, "_via") : qj_null(A_));
   qj_set(o, "csrf", qj_sorn(A_, c->csrf));
   if (qj_get(c->p, "_session_expires")) qj_set(o, "session_expires", qj_get(c->p, "_session_expires"));
@@ -2236,7 +2274,13 @@ static qj *h_me_password(call *c) {
   qj *b = body(c), *cur = qj_get(b, "current"), *pw = qj_get(b, "password");
   if (!qj_is(cur, QJ_STR) || !qj_is(pw, QJ_STR)) quadra_raise(x, 400, "current and password required");
   qj *u = quadra_auth_get(x, S(c->p, "id"));
-  if (quadra_auth_locked(x, S(c->p, "id"), "")) quadra_raise(x, 429, "too many failed sign-ins; try again later");
+  if (quadra_auth_locked(x, S(c->p, "id"), "")) {
+    const char *until;
+    quadra_auth_failures(x, S(c->p, "id"), "", &until);
+    qj *ex = obj(x);
+    qj_set(ex, "unlocks_at", qj_sorn(A_, until));
+    quadra_raise_extra(x, 429, ex, "too many failed sign-ins; try again later");
+  }
   if (!quadra_auth_verify(x, S(u, "password"), strlen(qj_s(cur)) <= QUADRA_MAX_PASSWORD ? qj_s(cur) : "")) {
     X(x, "insert into auth_attempt (at, username, ip, ok) values ($1::timestamptz, $2, $3, false)", quadra_now(x), S(c->p, "id"), quadra_req_peer(c->r));
     quadra_raise(x, 403, "current password is wrong");
@@ -2280,6 +2324,60 @@ static long long page_of(call *c) {
   return page < 1 ? 1 : page;
 }
 
+typedef struct {
+  long long page, size, off;
+} paging;
+
+static paging paging_of(call *c) {
+  paging g;
+  g.size = qint(c, "size", 50);
+  if (g.size < 1) g.size = 1;
+  if (g.size > 200) g.size = 200;
+  const char *o = qp(c, "offset");
+  if (o && *o) {
+    g.off = qint(c, "offset", 0);
+    if (g.off < 0) g.off = 0;
+    g.page = g.off / g.size + 1;
+  } else {
+    g.page = page_of(c);
+    g.off = (g.page - 1) * g.size;
+  }
+  return g;
+}
+
+static void paged(quadra_ctx *x, qj *o, paging g, long long total, qj *items) {
+  qj_set(o, "total", qj_int(A_, total));
+  qj_set(o, "page", qj_int(A_, g.page));
+  qj_set(o, "size", qj_int(A_, g.size));
+  qj_set(o, "offset", qj_int(A_, g.off));
+  qj_set(o, "items", items);
+}
+
+static const char *users_base(call *c, quadra_params *pr) {
+  quadra_ctx *x = c->x;
+  const char *now = quadra_param(pr, quadra_now(x));
+  const char *win = quadra_param(pr, quadra_printf(A_, "%lld seconds", x->au.lock_win_s)), *n = quadra_param(pr, quadra_i(x, x->au.lock_n));
+  quadra_buf w = {0};
+  quadra_buf_put(&w, "true");
+  const char *q = qp(c, "q");
+  if (q && *quadra_trim(A_, q)) {
+    const char *like = quadra_printf(A_, "%%%s%%", quadra_lower(A_, quadra_trim(A_, q)));
+    const char *a1 = quadra_param(pr, like), *a2 = quadra_param(pr, like);
+    quadra_buf_printf(&w, " and (u.id like %s or lower(u.name) like %s)", a1, a2);
+  }
+  if (qp(c, "kind") && *qp(c, "kind")) quadra_buf_printf(&w, " and u.kind = %s", quadra_param(pr, qp(c, "kind")));
+  return quadra_printf(A_,
+                       "with b as (select u.*, (select count(*) from auth_attempt t where t.username = u.id and not t.ok and t.at > greatest(%s::timestamptz - %s::interval, "
+                       "coalesce((select max(o.at) from auth_attempt o where o.username = u.id and o.ok), '-infinity'), coalesce(u.unlocked, '-infinity'))) >= %s::int as locked "
+                       "from auth_user u where %s) ",
+                       now, win, n, quadra_buf_take(&w, A_));
+}
+
+static const char *role_where(call *c, quadra_params *pr) {
+  const char *rl = qp(c, "role");
+  return rl && *rl ? quadra_printf(&c->x->a, "%s = any(roles)", quadra_param(pr, rl)) : "true";
+}
+
 static qj *h_users(call *c) {
   quadra_ctx *x = c->x;
   admin_only(c);
@@ -2290,30 +2388,158 @@ static qj *h_users(call *c) {
     c->status = 201;
     return quadra_auth_user_view(x, u, -1);
   }
-  quadra_params pr = {.a = A_};
-  quadra_buf w = {0};
-  quadra_buf_put(&w, "true");
-  const char *q = qp(c, "q");
-  if (q && *quadra_trim(A_, q)) {
-    const char *like = quadra_printf(A_, "%%%s%%", quadra_lower(A_, quadra_trim(A_, q)));
-    const char *a1 = quadra_param(&pr, like), *a2 = quadra_param(&pr, like);
-    quadra_buf_printf(&w, " and (id like %s or lower(name) like %s)", a1, a2);
+  const char *st = qp(c, "state") ? qp(c, "state") : "", *sw;
+  if (!*st) sw = "true";
+  else if (!strcmp(st, "active")) sw = "not disabled and not locked";
+  else if (!strcmp(st, "locked")) sw = "not disabled and locked";
+  else if (!strcmp(st, "disabled")) sw = "disabled";
+  else quadra_raise(x, 400, "state must be active, locked or disabled");
+  paging g = paging_of(c);
+  quadra_params p1 = {.a = A_}, p2 = {.a = A_}, p3 = {.a = A_};
+  const char *b1 = users_base(c, &p1);
+  qj *cs = qj_at(quadra_qp(x,
+                           quadra_printf(A_,
+                                         "%sselect count(*) as n_all, count(*) filter (where not disabled and not locked) as active, count(*) filter (where not disabled and "
+                                         "locked) as locked, count(*) filter (where disabled) as disabled from b where %s",
+                                         b1, role_where(c, &p1)),
+                           &p1),
+                 0);
+  const char *b2 = users_base(c, &p2);
+  qj *rc = quadra_qp(x, quadra_printf(A_, "%sselect r, count(*) as n from b, unnest(b.roles) r where %s group by r order by r", b2, sw), &p2);
+  const char *b3 = users_base(c, &p3);
+  const char *rw = role_where(c, &p3);
+  const char *lim = quadra_param(&p3, quadra_i(x, g.size)), *off = quadra_param(&p3, quadra_i(x, g.off));
+  qj *rows = quadra_qp(x, quadra_printf(A_, "%sselect * from b where %s and %s order by id limit %s::bigint offset %s::bigint", b3, sw, rw, lim, off), &p3), *u;
+  qj *ids = qj_arr(A_), *sess = obj(x), *r;
+  QJ_EACH(i, u, rows) qj_push(ids, qj_get(u, "id"));
+  if (ids->n) {
+    quadra_params p4 = {.a = A_};
+    const char *ia = quadra_param(&p4, quadra_pg_array(A_, ids));
+    const char *live = quadra_auth_live_sql(x, &p4);
+    qj *sr = quadra_qp(x, quadra_printf(A_, "select user_id, count(*) as n from auth_session where user_id = any(%s::text[]) and %s group by user_id", ia, live), &p4);
+    QJ_EACH(i, r, sr) qj_set(sess, S(r, "user_id"), qj_get(r, "n"));
   }
-  if (qp(c, "kind") && *qp(c, "kind")) quadra_buf_printf(&w, " and kind = %s", quadra_param(&pr, qp(c, "kind")));
-  const char *st = qp(c, "state");
-  if (st && !strcmp(st, "active")) quadra_buf_put(&w, " and not disabled");
-  else if (st && !strcmp(st, "disabled")) quadra_buf_put(&w, " and disabled");
-  if (qp(c, "role") && *qp(c, "role")) quadra_buf_printf(&w, " and %s = any(roles)", quadra_param(&pr, qp(c, "role")));
-  long long page = page_of(c);
-  const char *wh = quadra_buf_take(&w, A_);
-  long long total = qj_gi(qj_at(quadra_qp(x, quadra_printf(A_, "select count(*) as n from auth_user where %s", wh), &pr), 0), "n", 0);
-  const char *off = quadra_param(&pr, quadra_i(x, (page - 1) * 50));
-  qj *rows = quadra_qp(x, quadra_printf(A_, "select * from auth_user where %s order by id limit 50 offset %s", wh, off), &pr), *u, *items = qj_arr(A_);
-  QJ_EACH(i, u, rows) qj_push(items, quadra_auth_user_view(x, u, -1));
+  qj *items = qj_arr(A_);
+  QJ_EACH(i, u, rows) {
+    qj *v = quadra_auth_user_view(x, u, qj_gb(u, "locked"));
+    qj_set(v, "sessions", qj_get(sess, S(u, "id")) ? qj_get(sess, S(u, "id")) : qj_int(A_, 0));
+    qj_push(items, v);
+  }
+  qj *counts = obj(x), *roles = obj(x);
+  qj_set(counts, "all", qj_get(cs, "n_all"));
+  qj_set(counts, "active", qj_get(cs, "active"));
+  qj_set(counts, "locked", qj_get(cs, "locked"));
+  qj_set(counts, "disabled", qj_get(cs, "disabled"));
+  QJ_EACH(i, r, rc) qj_set(roles, S(r, "r"), qj_get(r, "n"));
   qj *o = obj(x);
-  qj_set(o, "total", qj_int(A_, total));
-  qj_set(o, "page", qj_int(A_, page));
-  qj_set(o, "items", items);
+  paged(x, o, g, qj_gi(cs, *st ? st : "n_all", 0), items);
+  qj_set(o, "counts", counts);
+  qj_set(o, "roles", roles);
+  return o;
+}
+
+static qj *list_sessions(call *c, const char *uid) {
+  quadra_ctx *x = c->x;
+  paging g = paging_of(c);
+  long long total;
+  qj *items = quadra_auth_sessions(x, uid, qj_gs(c->p, "_session"), g.size, g.off, &total), *o = obj(x);
+  paged(x, o, g, total, items);
+  return o;
+}
+
+static qj *ended(call *c, long long n) {
+  quadra_ctx *x = c->x;
+  qj *o = obj(x);
+  qj_set(o, "ok", qj_bool(A_, 1));
+  qj_set(o, "ended", qj_int(A_, n));
+  c->audit_detail = quadra_printf(A_, "sessions ended: %lld", n);
+  return o;
+}
+
+static qj *h_me_sessions(call *c) {
+  quadra_ctx *x = c->x;
+  int user = qj_gb(c->p, "_user");
+  if (!strcmp(c->r->method, "DELETE")) {
+    if (!user) quadra_raise(x, 400, "this identity has no user account");
+    c->audit_target = S(c->p, "id");
+    return ended(c, quadra_auth_end_sessions(x, S(c->p, "id"), qj_gs(c->p, "_session")));
+  }
+  if (!user) {
+    qj *o = obj(x);
+    paged(x, o, (paging){1, 50, 0}, 0, qj_arr(A_));
+    return o;
+  }
+  return list_sessions(c, S(c->p, "id"));
+}
+
+static qj *h_user_sessions(call *c) {
+  quadra_ctx *x = c->x;
+  int self = !strcmp(c->id, S(c->p, "id"));
+  if (!strcmp(c->r->method, "DELETE")) {
+    admin_only(c);
+    quadra_auth_get(x, c->id);
+    return ended(c, quadra_auth_end_sessions(x, c->id, self ? qj_gs(c->p, "_session") : 0));
+  }
+  if (!self) admin_only(c);
+  quadra_auth_get(x, c->id);
+  return list_sessions(c, c->id);
+}
+
+static qj *h_session_end(call *c) {
+  quadra_ctx *x = c->x;
+  c->audit_target = quadra_printf(A_, "session:%s", c->id);
+  const char *h;
+  const char *owner = quadra_auth_end_session(x, c->id, quadra_cfg_can(CFG, c->p, "users") ? 0 : S(c->p, "id"), &h);
+  c->audit_detail = quadra_printf(A_, "user: %s", owner);
+  int cur = qj_gs(c->p, "_session") && !strcmp(h, qj_gs(c->p, "_session"));
+  if (cur) c->headers = clear_hdr("quadra_session");
+  qj *o = obj(x);
+  qj_set(o, "ok", qj_bool(A_, 1));
+  qj_set(o, "current", qj_bool(A_, cur));
+  return o;
+}
+
+static qj *h_user_unlock(call *c) {
+  quadra_ctx *x = c->x;
+  admin_only(c);
+  quadra_auth_unlock(x, c->id);
+  return quadra_auth_user_view(x, quadra_auth_get(x, c->id), quadra_auth_locked(x, c->id, ""));
+}
+
+static qj *h_auth_mode(call *c) {
+  quadra_ctx *x = c->x;
+  admin_only(c);
+  qj *b = body(c), *mv = qj_get(b, "mode");
+  c->audit_target = qj_is(mv, QJ_STR) ? qj_s(mv) : "";
+  const char *was;
+  long long n;
+  qj *u = quadra_auth_set_mode(x, mv, qj_get(b, "admin"), S(c->p, "id"), &was, &n);
+  const char *m = qj_s(mv);
+  c->audit_detail = quadra_printf(A_, "mode: %s -> %s%s%s%s", was, m, u ? "; first admin: " : "", u ? S(u, "id") : "",
+                                  n ? quadra_printf(A_, "; sessions ended: %lld", n) : "");
+  qj *o = obj(x);
+  qj_set(o, "ok", qj_bool(A_, 1));
+  qj_set(o, "mode", qj_str(A_, m));
+  qj_set(o, "source", qj_str(A_, x->au.source));
+  qj_set(o, "sessions_ended", qj_int(A_, n));
+  if (u) {
+    const char *tok;
+    qj *p = quadra_auth_open_session(x, u, quadra_req_peer(c->r), ua(c), &tok);
+    qj_set(o, "person", person_view(x, p));
+    qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, tok)));
+    c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr("onto_token"));
+  } else if (!strcmp(m, "none"))
+    c->headers = clear_hdr("quadra_session");
+  return o;
+}
+
+static qj *h_auth_policy(call *c) {
+  quadra_ctx *x = c->x;
+  admin_only(c);
+  const char *detail;
+  qj *pol = quadra_auth_set_policy(x, body(c), &detail), *o = obj(x);
+  c->audit_detail = detail;
+  qj_set(o, "policy", pol);
   return o;
 }
 
@@ -2419,6 +2645,11 @@ static const route ROUTES[] = {
     {"GET", "/api/session", h_session, 1, 0},
     {"GET", "/api/login/fixtures", h_fixtures, 0, 0},
     {"GET", "/api/auth", h_auth, 0, 0},
+    {"POST", "/api/auth/mode", h_auth_mode, 1, "auth.mode"},
+    {"PATCH", "/api/auth/policy", h_auth_policy, 1, "auth.policy"},
+    {"GET", "/api/me/sessions", h_me_sessions, 1, 0},
+    {"DELETE", "/api/me/sessions", h_me_sessions, 1, "auth.sessions"},
+    {"DELETE", "/api/sessions/{id}", h_session_end, 1, "session.revoke"},
     {"POST", "/api/login", h_login, 0, 0},
     {"POST", "/api/setup", h_setup, 0, 0},
     {"POST", "/api/logout", h_logout, 0, 0},
@@ -2430,6 +2661,9 @@ static const route ROUTES[] = {
     {"GET", "/api/users/{id}", h_user, 1, 0},
     {"PATCH", "/api/users/{id}", h_user, 1, "user.update"},
     {"POST", "/api/users/{id}/password", h_user_password, 1, "user.password"},
+    {"POST", "/api/users/{id}/unlock", h_user_unlock, 1, "user.unlock"},
+    {"GET", "/api/users/{id}/sessions", h_user_sessions, 1, 0},
+    {"DELETE", "/api/users/{id}/sessions", h_user_sessions, 1, "user.sessions"},
     {"GET", "/api/tokens", h_tokens, 1, 0},
     {"POST", "/api/tokens", h_tokens, 1, "token.issue"},
     {"DELETE", "/api/tokens/{id}", h_token_revoke, 1, "token.revoke"},
@@ -2550,12 +2784,7 @@ static void sparql_ep(call *c) {
   quadra_ctx *x = c->x;
   int ust;
   const char *csrf;
-  qj *p = who(x, c->r, &ust, &csrf);
-  if (!p) {
-    send_err(c, ust, unauth_msg(ust), 0);
-    return;
-  }
-  c->p = p;
+  qj *volatile p = 0;
   jmp_buf jb, *old = x->jb;
   if (setjmp(jb)) {
     x->jb = old;
@@ -2572,6 +2801,13 @@ static void sparql_ep(call *c) {
     return;
   }
   x->jb = &jb;
+  p = who(x, c->r, &ust, &csrf);
+  if (!p) {
+    x->jb = old;
+    send_err(c, ust, unauth_msg(ust), 0);
+    return;
+  }
+  c->p = p;
   const char *ct = quadra_req_header(c->r, "content-type");
   if (!ct) ct = "";
   const char *q = 0, *u = 0;
@@ -2693,16 +2929,7 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
     } else send_err(&c, 404, "not found", ex);
     return;
   }
-  qj *p = 0;
-  if (hit->auth) {
-    int ust;
-    p = who(x, r, &ust, &c.csrf);
-    if (!p) {
-      send_err(&c, ust, unauth_msg(ust), 0);
-      return;
-    }
-  }
-  c.p = p;
+  qj *volatile p = 0;
   jmp_buf jb;
   x->jb = &jb;
   if (setjmp(jb)) {
@@ -2733,6 +2960,16 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
     if (!r->started) send_err(&c, st, msg, extra);
     return;
   }
+  if (hit->auth) {
+    int ust;
+    p = who(x, r, &ust, &c.csrf);
+    if (!p) {
+      x->jb = 0;
+      send_err(&c, ust, unauth_msg(ust), 0);
+      return;
+    }
+  }
+  c.p = p;
   qj *out = hit->fn(&c);
   if (hit->action) {
     const char *act, *t = audit_target(&c, hit->action, &act);

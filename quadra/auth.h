@@ -9,6 +9,8 @@
 #define QUADRA_FIXTURE_COOKIE "onto_token"
 #define QUADRA_TOKEN_PREFIX "qt_"
 #define QUADRA_MAX_PASSWORD 1024
+#define QUADRA_MAX_AGENT 300
+#define QUADRA_SESSION_ID 16
 
 extern const char *const QUADRA_ADMIN_CAN[];
 
@@ -28,10 +30,22 @@ int quadra_auth_csrf_ok(quadra_ctx *x, quadra_req *r, const char *tok);
 int quadra_auth_secure(quadra_ctx *x, quadra_req *r);
 qj *quadra_auth_roles_of(quadra_ctx *x, const qj *p);
 
-qj *quadra_auth_login(quadra_ctx *x, const char *user, const char *pw, const char *ip, const char **tok, const char **why);
-qj *quadra_auth_open_session(quadra_ctx *x, const qj *u, const char *ip, const char **tok);
+qj *quadra_auth_login(quadra_ctx *x, const char *user, const char *pw, const char *ip, const char *agent, const char **tok, const char **why);
+qj *quadra_auth_open_session(quadra_ctx *x, const qj *u, const char *ip, const char *agent, const char **tok);
 int quadra_auth_setup_open(quadra_ctx *x);
-qj *quadra_auth_setup(quadra_ctx *x, const qj *b, const char *ip, const char **tok);
+qj *quadra_auth_setup(quadra_ctx *x, const qj *b, const char *ip, const char *agent, const char **tok);
+qj *quadra_auth_policy(quadra_ctx *x);
+qj *quadra_auth_set_policy(quadra_ctx *x, const qj *b, const char **detail);
+qj *quadra_auth_set_mode(quadra_ctx *x, const qj *mode, const qj *admin, const char *by, const char **was, long long *ended);
+int quadra_auth_switchable(quadra_ctx *x);
+int quadra_auth_failures(quadra_ctx *x, const char *user, const char *ip, const char **until);
+void quadra_auth_unlock(quadra_ctx *x, const char *uid);
+const char *quadra_auth_live_sql(quadra_ctx *x, quadra_params *pr);
+qj *quadra_auth_sessions(quadra_ctx *x, const char *uid, const char *current, long long size, long long off, long long *total);
+long long quadra_auth_end_sessions(quadra_ctx *x, const char *uid, const char *keep);
+const char *quadra_auth_end_session(quadra_ctx *x, const char *sid, const char *owner, const char **hash);
+const char *quadra_auth_agent(quadra_ctx *x, const char *ua);
+void quadra_auth_load(quadra_ctx *x);
 void quadra_auth_logout(quadra_ctx *x, const qj *p);
 int quadra_auth_locked(quadra_ctx *x, const char *user, const char *ip);
 void quadra_auth_check_password(quadra_ctx *x, const qj *pw);

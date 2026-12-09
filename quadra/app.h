@@ -15,6 +15,12 @@ typedef struct quadra_vectors quadra_vectors;
 typedef struct quadra_qcache quadra_qcache;
 typedef struct quadra_runs quadra_runs;
 
+typedef struct {
+  int none, min_pw, lock_n, ip_n;
+  long long idle_s, max_s, lock_win_s;
+  const char *mode, *source;
+} quadra_auth_set;
+
 struct quadra_app {
   quadra_config *cfg;
   const char *db_url, *read_url, *schema, *lib, *reader_role, *read_opts, *root, *adir;
@@ -34,9 +40,9 @@ struct quadra_app {
   quadra_embedder *embedder;
   int do_register, pin_sync, force_pin, stopping, workers;
   struct {
-    int none, min_pw, lock_n, ip_n, secure;
-    long long idle_s, max_s, lock_win_s;
-    const char *mode, *source, *dummy;
+    quadra_auth_set d;
+    int secure, pinned, listen_port;
+    const char *dummy, *listen_host;
   } auth;
   quadra_arena perm;
 };
@@ -52,6 +58,7 @@ typedef struct quadra_ctx {
   qj *vis_hide;
   quadra_err vis_err;
   int vis_bad;
+  quadra_auth_set au;
 } quadra_ctx;
 
 typedef struct {

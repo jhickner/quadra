@@ -307,8 +307,17 @@ create table if not exists auth_attempt (
 create index if not exists auth_attempt_user on auth_attempt (username, at desc);
 create index if not exists auth_attempt_ip on auth_attempt (ip, at desc);
 
-create table if not exists auth_setup (
+alter table auth_session add column if not exists id text;
+alter table auth_session add column if not exists user_agent text not null default '';
+update auth_session set id = md5(hash || random()::text) where id is null;
+alter table auth_session alter column id set not null;
+create unique index if not exists auth_session_id on auth_session (id);
+
+create table if not exists auth_setting (
   id integer primary key check (id = 1),
-  at timestamptz not null,
-  user_id text not null
+  mode text check (mode in ('none', 'users')),
+  policy jsonb not null default '{}',
+  updated timestamptz
 );
+alter table auth_setting add column if not exists updated timestamptz;
+drop table if exists auth_setup;

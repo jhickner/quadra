@@ -446,7 +446,7 @@ static int start_reader(quadra_ctx *x) {
                                     "do $$ begin if not exists (select 1 from pg_roles where rolname = '%s') then create role %s nologin; end if; end $$;"
                                     "grant usage on schema %s, %s, public to %s; grant select on all tables in schema %s to %s;"
                                     "alter default privileges in schema %s grant select on tables to %s;"
-                                    "revoke all on auth_user, auth_session, auth_token, auth_attempt from %s",
+                                    "revoke all on auth_user, auth_session, auth_token, auth_attempt, auth_setting from %s",
                                     role, role, app->schema, app->lib, role, app->schema, role, app->schema, role, role);
     if (quadra_exec_cmd(c->pg, sql, 0, 0, 0, &e)) {
       quadra_log(QUADRA_WARN, "read-only role %s: %s; queries run in read-only transactions as the main user", role, e.msg);

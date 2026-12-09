@@ -326,6 +326,8 @@ int main(int argc, char **argv) {
     app->workers = w < 16 ? 16 : w;
     quadra_server_opts so = {opt(&a, "--host") ? opt(&a, "--host") : "127.0.0.1", opt(&a, "--port") ? atoi(opt(&a, "--port")) : 7480, w < 16 ? 16 : w,
                              quadra_api_handle, 0, app};
+    app->auth.listen_host = so.host;
+    app->auth.listen_port = so.port;
     quadra_err e = {0};
     int rc = quadra_serve(&so, &e);
     if (rc) fprintf(stderr, "%s\n", e.msg);

@@ -73,6 +73,7 @@ class App:
         self.read_db = None
         self.graphs_v = 0
         self.clock = clock or Clock()
+        self.listen = {"host": "127.0.0.1", "port": None}
         self.pool = None
         self.cond = asyncio.Condition()
         self.head_cond = asyncio.Condition()
@@ -466,7 +467,7 @@ def make(app: App):
     async def session(req, p):
         head = await app.store.head()
         return j({"person": person_view(p), "instance": cfg.public(), "head": head, "now": app.clock.now().isoformat(), "mcp": cfg.mcp_for(p),
-                  "counts": await counts(p), "auth": app.auth.mode, "csrf": req.state.csrf})
+                  "counts": await counts(p), "auth": app.auth.mode, "source": app.auth.mode_source, "csrf": req.state.csrf})
 
     def needs_me_sql(p):
         if cfg.kind_of(p) == "agent":
@@ -504,14 +505,118 @@ def make(app: App):
                      secure=app.auth.secure(req))
         r.delete_cookie(authmod.FIXTURE_COOKIE, path="/")
 
+    def agent(req):
+        return "".join(c if " " <= c <= "~" else "?" for c in req.headers.get("user-agent", ""))[:authmod.MAX_AGENT]
+
+    def paging(req):
+        try:
+            size = int(req.query_params.get("size") or 50)
+            page = int(req.query_params.get("page") or 1)
+            off = req.query_params.get("offset")
+            off = int(off) if off not in (None, "") else None
+        except ValueError:
+            raise Rejected("page, size and offset must be numbers", 400)
+        size = min(max(size, 1), 200)
+        if off is not None:
+            off = max(off, 0)
+            page = off // size + 1
+        else:
+            page = max(page, 1)
+            off = (page - 1) * size
+        return page, size, off
+
+    def clear_session(r):
+        r.delete_cookie(authmod.SESSION_COOKIE, path="/")
+        return r
+
     async def auth_info(req):
-        return j({"mode": app.auth.mode, "password": app.auth.mode == "users", "fixture_logins": app.auth.fixtures and app.auth.mode == "users",
-                  "setup": await app.auth.setup_open()})
+        await app.auth.refresh()
+        out = {"mode": app.auth.mode, "source": app.auth.mode_source, "switchable": app.auth.switchable, "password": app.auth.mode == "users",
+               "fixture_logins": app.auth.fixtures and app.auth.mode == "users", "setup": await app.auth.setup_open(), "policy": app.auth.policy()}
+        p, ck = await app.auth.identify(req)
+        if p and cfg.can(p, "users"):
+            w, a = app.auth.live_sql()
+            r = await app.store.q1(f"""select (select count(*) from auth_user) as users,
+                                      (select count(*) from auth_user where not disabled and kind = 'human' and %s = any(roles)) as admins,
+                                      (select count(*) from auth_session where {w}) as sessions""", [authmod.ADMIN] + a)
+            out.update(listen=dict(app.listen, https=app.auth.secure(req)), users=r["users"], admins=r["admins"], sessions=r["sessions"])
+        return j(out)
+
+    async def auth_mode(req, p):
+        admin_only(p)
+        b = await body(req)
+        m = b.get("mode")
+        req.state.audit_target = m if isinstance(m, str) else ""
+        was, u, ended = await app.auth.set_mode(m, b.get("admin"), p["id"])
+        req.state.audit_detail = f"mode: {was} -> {m}" + (f"; first admin: {u['id']}" if u else "") + (f"; sessions ended: {ended}" if ended else "")
+        out = {"ok": True, "mode": m, "source": app.auth.mode_source, "sessions_ended": ended}
+        if u:
+            p2, tok = await app.auth.open_session(u, app.auth.ip(req), agent(req))
+            out.update(person=person_view(p2), csrf=authmod.csrf_for(tok))
+            r = j(out)
+            session_cookie(req, r, tok)
+            return r
+        r = j(out)
+        return clear_session(r) if m == "none" else r
+
+    async def auth_policy(req, p):
+        admin_only(p)
+        pol, detail = await app.auth.set_policy(await body(req))
+        req.state.audit_detail = detail
+        return j({"policy": pol})
+
+    async def list_sessions(req, uid, current):
+        page, size, off = paging(req)
+        total, items = await app.auth.sessions(uid, current, page, size)
+        return j({"total": total, "page": page, "size": size, "offset": off, "items": items})
+
+    async def me_sessions(req, p):
+        if not p.get("_user"):
+            return j({"total": 0, "page": 1, "size": 50, "offset": 0, "items": []})
+        return await list_sessions(req, p["id"], p.get("_session"))
+
+    async def me_sessions_end(req, p):
+        if not p.get("_user"):
+            raise Rejected("this identity has no user account", 400)
+        n = await app.auth.end_sessions(p["id"], p.get("_session"))
+        req.state.audit_target = p["id"]
+        req.state.audit_detail = f"sessions ended: {n}"
+        return j({"ok": True, "ended": n})
+
+    async def user_sessions(req, p):
+        uid = req.path_params["id"]
+        if uid != p["id"]:
+            admin_only(p)
+        await app.auth.get(uid)
+        return await list_sessions(req, uid, p.get("_session"))
+
+    async def user_sessions_end(req, p):
+        admin_only(p)
+        uid = req.path_params["id"]
+        await app.auth.get(uid)
+        n = await app.auth.end_sessions(uid, p.get("_session") if uid == p["id"] else None)
+        req.state.audit_detail = f"sessions ended: {n}"
+        return j({"ok": True, "ended": n})
+
+    async def session_end(req, p):
+        sid = req.path_params["id"]
+        req.state.audit_target = f"session:{sid}"
+        owner, h = await app.auth.end_session(sid, None if cfg.can(p, "users") else p["id"])
+        req.state.audit_detail = f"user: {owner}"
+        r = j({"ok": True, "current": h == p.get("_session")})
+        return clear_session(r) if h == p.get("_session") else r
+
+    async def user_unlock(req, p):
+        admin_only(p)
+        uid = req.path_params["id"]
+        await app.auth.unlock(uid)
+        return j(authmod.user_view(await app.auth.get(uid), await app.auth.locked_user(uid)))
 
     async def setup(req):
         b = await body(req)
+        await app.auth.refresh()
         try:
-            p, tok = await app.auth.setup(b, app.auth.ip(req))
+            p, tok = await app.auth.setup(b, app.auth.ip(req), agent(req))
         except Rejected as e:
             await audit(None, "auth.setup", str(b.get("username") or "")[:200], "rejected", str(e))
             return err(str(e), e.status)
@@ -522,6 +627,7 @@ def make(app: App):
 
     async def login(req):
         b = await body(req)
+        await app.auth.refresh()
         if app.auth.mode == "none":
             return err("sign-in is off: auth mode is none", 400)
         if "username" not in b and b.get("id") is not None:
@@ -541,13 +647,14 @@ def make(app: App):
         if not isinstance(username, str) or not username.strip() or not isinstance(pw, str) or not pw:
             return err("username and password required", 400)
         username = username.strip().lower()[:200]
-        res, why = await app.auth.login(username, pw, app.auth.ip(req))
+        res, why = await app.auth.login(username, pw, app.auth.ip(req), agent(req))
         if not res:
+            left, until = await app.auth.failures(username, app.auth.ip(req))
             if why == "locked":
                 await audit(None, "auth.login", username, "rejected", "too many failed sign-ins")
-                return err("too many failed sign-ins; try again later", 429)
+                return err("too many failed sign-ins; try again later", 429, unlocks_at=authmod.iso(until))
             await audit(None, "auth.login", username, "rejected", "wrong username or password")
-            return err("wrong username or password", 401)
+            return err("wrong username or password", 401, attempts_left=left)
         p, tok = res
         await audit(p, "auth.login", username)
         r = j({"ok": True, "person": person_view(p), "csrf": authmod.csrf_for(tok)})
@@ -579,7 +686,7 @@ def make(app: App):
             raise Rejected("current and password required", 400)
         u = await app.auth.get(p["id"])
         if await app.auth.locked_user(p["id"]):
-            raise Rejected("too many failed sign-ins; try again later", 429)
+            raise Rejected("too many failed sign-ins; try again later", 429, {"unlocks_at": authmod.iso((await app.auth.failures(p["id"], ""))[1])})
         if not authmod.verify_password(u["password"], cur if len(cur) <= authmod.MAX_PASSWORD else ""):
             await app.store.x("insert into auth_attempt (at, username, ip, ok) values (%s, %s, %s, false)", (app.clock.now(), p["id"], app.auth.ip(req)))
             raise Rejected("current password is wrong", 403)
@@ -596,29 +703,37 @@ def make(app: App):
         w, a = ["true"], []
         q = (req.query_params.get("q") or "").strip().lower()
         if q:
-            w.append("(id like %s or lower(name) like %s)")
+            w.append("(u.id like %s or lower(u.name) like %s)")
             a += [f"%{q}%", f"%{q}%"]
         k = req.query_params.get("kind")
         if k:
-            w.append("kind = %s")
+            w.append("u.kind = %s")
             a.append(k)
-        st = req.query_params.get("state")
-        if st == "active":
-            w.append("not disabled")
-        elif st == "disabled":
-            w.append("disabled")
         rl = req.query_params.get("role")
-        if rl:
-            w.append("%s = any(roles)")
-            a.append(rl)
-        try:
-            page = max(1, int(req.query_params.get("page") or 1))
-        except ValueError:
-            raise Rejected("page must be a number", 400)
-        wh = " and ".join(w)
-        total = (await app.store.q1(f"select count(*) as n from auth_user where {wh}", a))["n"]
-        rows = await app.store.q(f"select * from auth_user where {wh} order by id limit 50 offset %s", a + [(page - 1) * 50])
-        return j({"total": total, "page": page, "items": [authmod.user_view(u) for u in rows]})
+        rw, ra = (["%s = any(roles)"], [rl]) if rl else ([], [])
+        st = req.query_params.get("state") or ""
+        states = {"": "true", "active": "not disabled and not locked", "locked": "not disabled and locked", "disabled": "disabled"}
+        if st not in states:
+            raise Rejected("state must be active, locked or disabled", 400)
+        page, size, off = paging(req)
+        now = app.clock.now()
+        base = f"""with b as (select u.*, (select count(*) from auth_attempt t where t.username = u.id and not t.ok and t.at > greatest(%s,
+                     coalesce((select max(o.at) from auth_attempt o where o.username = u.id and o.ok), '-infinity'), coalesce(u.unlocked, '-infinity'))) >= %s as locked
+                     from auth_user u where {' and '.join(w)})"""
+        ba = [now - app.auth.lock_win, app.auth.lock_n] + a
+        rws = " and ".join(rw) or "true"
+        cs = await app.store.q1(f"""{base} select count(*) as n_all, count(*) filter (where not disabled and not locked) as active,
+                                   count(*) filter (where not disabled and locked) as locked, count(*) filter (where disabled) as disabled from b where {rws}""", ba + ra)
+        rc = await app.store.q(f"{base} select r, count(*) as n from b, unnest(b.roles) r where {states[st]} group by r", ba)
+        wh = f"{states[st]} and {rws}"
+        total = cs["n_all" if not st else st]
+        rows = await app.store.q(f"{base} select * from b where {wh} order by id limit %s offset %s", ba + ra + [size, off])
+        sw, sa = app.auth.live_sql()
+        sess = {r["user_id"]: r["n"] for r in await app.store.q(f"select user_id, count(*) as n from auth_session where user_id = any(%s) and {sw} group by user_id",
+                                                               [[u["id"] for u in rows]] + sa)} if rows else {}
+        items = [dict(authmod.user_view(u, u["locked"]), sessions=sess.get(u["id"], 0)) for u in rows]
+        return j({"total": total, "page": page, "size": size, "offset": off, "counts": {"all": cs["n_all"], "active": cs["active"], "locked": cs["locked"], "disabled": cs["disabled"]},
+                  "roles": {r["r"]: r["n"] for r in rc}, "items": items})
 
     async def users_create(req, p):
         admin_only(p)
@@ -1985,6 +2100,11 @@ def make(app: App):
         Route("/api/session", A(session)),
         Route("/api/login/fixtures", fixtures),
         Route("/api/auth", auth_info),
+        Route("/api/auth/mode", A(auth_mode, "auth.mode"), methods=["POST"]),
+        Route("/api/auth/policy", A(auth_policy, "auth.policy"), methods=["PATCH"]),
+        Route("/api/me/sessions", A(me_sessions)),
+        Route("/api/me/sessions", A(me_sessions_end, "auth.sessions"), methods=["DELETE"]),
+        Route("/api/sessions/{id}", A(session_end, "session.revoke"), methods=["DELETE"]),
         Route("/api/login", login, methods=["POST"]),
         Route("/api/setup", setup, methods=["POST"]),
         Route("/api/logout", logout, methods=["POST"]),
@@ -1996,6 +2116,9 @@ def make(app: App):
         Route("/api/users/{id}", A(users_get)),
         Route("/api/users/{id}", A(users_update, "user.update"), methods=["PATCH"]),
         Route("/api/users/{id}/password", A(users_password, "user.password"), methods=["POST"]),
+        Route("/api/users/{id}/unlock", A(user_unlock, "user.unlock"), methods=["POST"]),
+        Route("/api/users/{id}/sessions", A(user_sessions)),
+        Route("/api/users/{id}/sessions", A(user_sessions_end, "user.sessions"), methods=["DELETE"]),
         Route("/api/tokens", A(tokens_list)),
         Route("/api/tokens", A(tokens_issue, "token.issue"), methods=["POST"]),
         Route("/api/tokens/{id}", A(tokens_revoke, "token.revoke"), methods=["DELETE"]),
