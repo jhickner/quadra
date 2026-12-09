@@ -59,6 +59,38 @@ static long long qint(call *c, const char *k, long long def) {
 
 static long long clamp(long long v, long long lo, long long hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+static int vis_key_ok(const char *k) {
+  if (!k || !*k) return 0;
+  for (; *k; k++)
+    if (*k == ',' || *k == ' ' || *k == '\t' || *k == '\n' || *k == '\r' || *k == '\f' || *k == '\v') return 0;
+  return 1;
+}
+
+static void add_keys(quadra_ctx *x, qj *out, const char *v) {
+  if (!v) return;
+  char *d = quadra_strdup(A_, v), *save = 0;
+  for (char *t = strtok_r(d, " ,\t\n\r", &save); t; t = strtok_r(0, " ,\t\n\r", &save))
+    if (!qj_has_str(out, t)) qj_push(out, qj_str(A_, t));
+}
+
+static void set_vis(quadra_ctx *x, quadra_req *r) {
+  int sp = !strcmp(r->path, "/sparql");
+  quadra_err e = {0};
+  const char *a = quadra_vis_time(x, quadra_req_header(r, "x-quadra-asof"), &e);
+  if (!a && !e.msg[0] && sp) a = quadra_vis_time(x, quadra_req_param(r, "asof"), &e);
+  if (e.msg[0]) {
+    x->vis_bad = 1;
+    x->vis_err = e;
+    return;
+  }
+  x->vis_asof = a;
+  qj *h = qj_arr(A_);
+  add_keys(x, h, quadra_req_header(r, "x-quadra-hide"));
+  if (sp) add_keys(x, h, quadra_req_param(r, "hide"));
+  qj_sort(h, qj_cmp_str);
+  x->vis_hide = h;
+}
+
 static qj *who(quadra_ctx *x, quadra_req *r) {
   const char *tok = 0, *h = quadra_req_header(r, "authorization");
   if (h && !strncasecmp(h, "bearer ", 7)) tok = quadra_trim(A_, h + 7);
@@ -74,6 +106,7 @@ static qj *who(quadra_ctx *x, quadra_req *r) {
   }
   qj *pp = tok && *tok ? qj_get(CFG->tokens, tok) : 0;
   if (!pp) return 0;
+  set_vis(x, r);
   qj *p = qj_copy(A_, pp);
   if (!strcmp(quadra_cfg_kind_of(CFG, p), "agent")) {
     qj_set(p, "_model", qj_sorn(A_, quadra_req_header(r, "x-onto-model")));
@@ -1569,6 +1602,7 @@ static int cmp_key(const void *a, const void *b) { return strcmp(qj_gs(*(qj *con
 
 static qj *h_graphs(call *c) {
   quadra_ctx *x = c->x;
+  quadra_sync_graphs(x);
   qj *ms = quadra_cfg_readable_markings(CFG, A_, c->p);
   qj *lg = quadra_cfg_listed_graphs(CFG, A_), *gs = qj_arr(A_);
   for (int i = 0; i < lg->n; i++)
@@ -1622,6 +1656,96 @@ static qj *h_graphs(call *c) {
   qj *o = obj(x);
   qj_set(o, "items", out);
   qj_set(o, "kinds", kinds);
+  return o;
+}
+
+static qj *validity_graph(call *c, const char *k) {
+  quadra_ctx *x = c->x;
+  qj *g = quadra_cfg_graph(CFG, k);
+  if (!g) g = quadra_cfg_graph_by_iri(CFG, k);
+  const char *key = 0;
+  if (!g) key = quadra_cfg_prefix_graph(CFG, k) && quadra_cfg_dynamic_key(CFG, k) ? k : quadra_cfg_dynamic_key_for_iri(CFG, A_, k);
+  if (!g && key && quadra_cfg_prefix_graph(CFG, key)) {
+    g = obj(x);
+    qj_set(g, "key", qj_str(A_, key));
+    qj_set(g, "iri", qj_str(A_, quadra_cfg_graph_iri(CFG, A_, key)));
+    char *kind = quadra_strdup(A_, key);
+    *strchr(kind, '/') = 0;
+    const char *mk = qj_gs(qj_get(CFG->modules, kind), "marking");
+    qj_set(g, "marking", qj_str(A_, mk ? mk : ""));
+  }
+  if (!g) quadra_raise(x, 404, "unknown graph %.200s", k);
+  return g;
+}
+
+static int cmp_graphkey(const void *a, const void *b) { return strcmp(qj_gs(*(qj *const *)a, "key"), qj_gs(*(qj *const *)b, "key")); }
+
+static qj *h_validity(call *c) {
+  quadra_ctx *x = c->x;
+  if (!strcmp(c->r->method, "GET")) {
+    qj *gs = lst(c, "graph");
+    if (!gs->n) quadra_raise(x, 400, "graph required");
+    qj *list = qj_arr(A_), *g, *iris = qj_arr(A_);
+    QJ_EACH(i, g, gs) {
+      if (i >= 1000) break;
+      qj_push(list, validity_graph(c, qj_s(g)));
+    }
+    quadra_sync_graph_meta(x);
+    QJ_EACH(i, g, list) qj_push(iris, qj_get(g, "iri"));
+    qj *rows = Q(x, "select iri, key, valid_from, valid_to, keys from graph_meta where iri = any($1::text[])", quadra_pg_array(A_, iris)), *byi = obj(x), *r;
+    QJ_EACH(i, r, rows) qj_set(byi, S(r, "iri"), r);
+    qj_sort(list, cmp_graphkey);
+    qj *items = qj_arr(A_);
+    QJ_EACH(i, g, list) {
+      qj *row = qj_get(byi, S(g, "iri")), *o = obj(x);
+      qj_set(o, "graph", qj_get(g, "key"));
+      qj_set(o, "iri", qj_get(g, "iri"));
+      qj_set(o, "valid_from", row && qj_gs(row, "valid_from") ? qj_get(row, "valid_from") : qj_null(A_));
+      qj_set(o, "valid_to", row && qj_gs(row, "valid_to") ? qj_get(row, "valid_to") : qj_null(A_));
+      qj_set(o, "keys", row && qj_is(qj_get(row, "keys"), QJ_ARR) ? qj_get(row, "keys") : qj_arr(A_));
+      qj_push(items, o);
+    }
+    qj *o = obj(x);
+    qj_set(o, "items", items);
+    return o;
+  }
+  if (!(quadra_cfg_board(CFG, c->p) || !strcmp(quadra_cfg_kind_of(CFG, c->p), "service"))) quadra_raise(x, 403, "graph validity needs the ontology board");
+  qj *b = body(c), *items = qj_arr(A_), *it;
+  QJ_EACH(i, it, qj_get(b, "graphs")) {
+    if (!qj_is(it, QJ_OBJ) || !qj_truthy(qj_get(it, "graph"))) quadra_raise(x, 400, "each entry needs graph");
+    qj *keys = qj_get(it, "keys") ? qj_get(it, "keys") : qj_arr(A_), *k;
+    if (keys->t == QJ_NULL) keys = qj_arr(A_);
+    if (!qj_is(keys, QJ_ARR)) quadra_raise(x, 400, "keys must be a list of strings without spaces or commas");
+    QJ_EACH(j, k, keys) if (!vis_key_ok(qj_s(k))) quadra_raise(x, 400, "keys must be a list of strings without spaces or commas");
+    quadra_err e = {0};
+    const char *f = quadra_vis_time(x, qj_gs(it, "valid_from"), &e);
+    if (e.msg[0]) quadra_raise(x, 400, "%s", e.msg);
+    const char *t = quadra_vis_time(x, qj_gs(it, "valid_to"), &e);
+    if (e.msg[0]) quadra_raise(x, 400, "%s", e.msg);
+    long long fu, tu;
+    if (f && t && !quadra_parse_iso(f, &fu) && !quadra_parse_iso(t, &tu) && fu >= tu) quadra_raise(x, 400, "valid_from must be before valid_to for %s", qj_gs(it, "graph"));
+    qj *g = validity_graph(c, qj_gs(it, "graph"));
+    qj *ks = qj_arr(A_);
+    QJ_EACH(j, k, keys) if (!qj_has_str(ks, qj_s(k))) qj_push(ks, k);
+    qj_sort(ks, qj_cmp_str);
+    qj *o = obj(x);
+    qj_set(o, "iri", qj_get(g, "iri"));
+    qj_set(o, "key", qj_get(g, "key"));
+    qj_set(o, "marking", qj_str(A_, S(g, "marking")));
+    qj_set(o, "valid_from", qj_sorn(A_, f));
+    qj_set(o, "valid_to", qj_sorn(A_, t));
+    qj_set(o, "keys", ks);
+    qj_push(items, o);
+  }
+  if (!items->n) quadra_raise(x, 400, "graphs required");
+  quadra_sync_graph_meta(x);
+  long long n = X(x, "insert into graph_meta (gid, iri, key, marking, valid_from, valid_to, keys) select sp_intern(row(1, u->>'iri', '', '')::rt), u->>'iri', u->>'key', u->>'marking', "
+                     "(u->>'valid_from')::timestamptz, (u->>'valid_to')::timestamptz, coalesce((select array_agg(e) from jsonb_array_elements_text(u->'keys') e), '{}') "
+                     "from jsonb_array_elements($1::jsonb) u on conflict (gid) do update set valid_from = excluded.valid_from, valid_to = excluded.valid_to, keys = excluded.keys",
+                  qj_text(A_, items));
+  quadra_qcache_clear(x->app);
+  qj *o = obj(x);
+  qj_set(o, "updated", qj_int(A_, n));
   return o;
 }
 
@@ -2053,6 +2177,8 @@ static const route ROUTES[] = {
     {"GET", "/api/ontology", h_ontology, 1, 0},
     {"POST", "/api/ontology/check", h_ontology_check, 1, "ontology.check"},
     {"GET", "/api/graphs", h_graphs, 1, 0},
+    {"GET", "/api/graphs/validity", h_validity, 1, 0},
+    {"POST", "/api/graphs/validity", h_validity, 1, "graph.validity"},
     {"GET", "/api/catalog", h_catalog, 1, 0},
     {"GET", "/api/comments", h_comments, 1, 0},
     {"POST", "/api/comments", h_comments, 1, 0},

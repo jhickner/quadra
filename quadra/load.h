@@ -13,6 +13,8 @@ typedef struct {
   const char *graph, *base, *syntax, *action, *params;
   const char *const *graphs;
   int ngraphs;
+  const char *const *graph_prefixes;
+  int nprefixes;
   int replace;
   const quadra_validator *validator;
   quadra_validate_req vreq;

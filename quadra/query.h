@@ -7,6 +7,7 @@ typedef struct {
   long long as_of;
   const char *const *acl;
   int nacl, acl_on;
+  const char *allow_sql;
   int union_default;
   const char *base;
   long long limit;

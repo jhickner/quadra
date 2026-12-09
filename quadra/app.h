@@ -87,6 +87,9 @@ void quadra_notify(quadra_app *app);
 void quadra_head_changed(quadra_app *app);
 int quadra_wait_seq(quadra_app *app, long long *seq, int head, double timeout_ms);
 qj *quadra_mark(quadra_ctx *x, const char *name);
+void quadra_sync_graphs(quadra_ctx *x);
+void quadra_sync_graph_meta(quadra_ctx *x);
+const char *quadra_vis_time(quadra_ctx *x, const char *v, quadra_err *e);
 
 const char *quadra_i(quadra_ctx *x, long long v);
 

@@ -3077,7 +3077,7 @@ class Query:
         self.proc = None
 
     async def cli(self, *args):
-        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", "pilot_query", *args], cwd=ROOT, env=self.env,
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_query", *args), cwd=ROOT, env=self.env,
                                        capture_output=True, text=True)
 
     async def start(self):
@@ -3090,14 +3090,15 @@ class Query:
                 fh.write(ttl)
             r = await self.cli("load", f, "--graph", k)
             check(r.returncode == 0 and '"applied": true' in r.stdout, f"query: load {k} {r.stdout[-200:]} {r.stderr[-200:]}")
-        self.proc = subprocess.Popen([PY, "-m", "onto.cli", "--schema", "pilot_query", "serve", "--port", str(self.port)], cwd=ROOT, env=self.env,
+        self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_query", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
                                      stdout=open(os.path.join(SHOTS, "server-query.log"), "w"), stderr=subprocess.STDOUT)
         if not await wait_http(self.base + "/api/login/fixtures", self.proc):
             raise RuntimeError("query server did not start " + open(os.path.join(SHOTS, "server-query.log")).read()[-500:])
         self.A = Api(self.base)
-        from onto.engine import Engine, default_path
-        self.E = Engine(default_path(), self.db, size=1)
-        await self.E.start()
+        if MODE["server"] != "c":
+            from onto.engine import Engine, default_path
+            self.E = Engine(default_path(), self.db, size=1)
+            await self.E.start()
 
     async def close(self):
         if getattr(self, "E", None):
@@ -3129,6 +3130,9 @@ class Query:
         return sorted(r[0].rsplit("/", 1)[-1] for r in rows) if st == 200 else (st, rows)
 
     async def sql(self, q, markings="restricted spec-docs", **kw):
+        if MODE["server"] == "c":
+            r = await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_query", "sql", "--person", "admin", q), cwd=ROOT, env=self.env, capture_output=True, text=True)
+            return r.stdout if r.returncode == 0 else f"error {r.stderr[-300:]}"
         try:
             r = await self.E.call("query", [q], schema="pilot_query", union_default="1", vis="1", markings=markings, sql="1", **kw)
             return r.get("sql", "")
@@ -3334,13 +3338,13 @@ class Srv:
         self.apis = []
 
     async def cli(self, schema, cfg, *args):
-        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", schema, "--config", cfg, *args], cwd=ROOT, env=self.env,
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", schema, "--config", cfg, *args), cwd=ROOT, env=self.env,
                                        capture_output=True, text=True)
 
     async def serve(self, name, schema, cfg, port):
         self.stop(name)
         log = os.path.join(SHOTS, f"server-{name}.log")
-        p = subprocess.Popen([PY, "-m", "onto.cli", "--schema", schema, "--config", cfg, "serve", "--port", str(port)], cwd=ROOT, env=self.env,
+        p = subprocess.Popen(cli_cmd("--schema", schema, "--config", cfg, "serve", "--port", str(port)), cwd=ROOT, env=self.env,
                              stdout=open(log, "w"), stderr=subprocess.STDOUT)
         self.procs[name] = p
         if not await wait_http(f"http://127.0.0.1:{port}/api/login/fixtures", p):

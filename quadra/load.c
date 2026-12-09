@@ -287,8 +287,14 @@ qj *quadra_load(quadra_conn *c, const quadra_load_req *r, quadra_arena *a, quadr
                              "left join term tg on tg.h = q.h1 where q.t = 2", G), e) ||
       lx(c, "analyze ld_q", e))
     goto bad;
-  if (r->graphs) {
-    quadra_buf b = {0};
+  if (r->graphs || r->nprefixes) {
+    quadra_buf b = {0}, pf = {0};
+    quadra_buf_put(&pf, "false");
+    for (int i = 0; i < r->nprefixes; i++) {
+      quadra_buf_put(&pf, " or starts_with(t.lex, ");
+      quadra_buf_sqlstr(&pf, r->graph_prefixes[i]);
+      quadra_buf_put(&pf, ")");
+    }
     for (int i = 0; i < r->ngraphs; i++) {
       if (b.n) quadra_buf_putc(&b, ',');
       quadra_buf_put(&b, "sp_hash(1, ");
@@ -296,8 +302,10 @@ qj *quadra_load(quadra_conn *c, const quadra_load_req *r, quadra_arena *a, quadr
       quadra_buf_put(&b, ", '', '')");
     }
     qj *bad_g = quadra_exec(a, c->pg, quadra_printf(a, "select coalesce(string_agg(case when x.g = 0 then 'the default graph' else sp_ntid(x.g) end, ', '), '') as s "
-                                                       "from (select distinct g from ld_q) x where x.g not in (select id from term where h in (%s))", b.n ? b.p : "null"), 0, 0, e);
+                                                       "from (select distinct g from ld_q) x where x.g not in (select id from term where h in (%s)) "
+                                                       "and not exists (select 1 from term t where t.id = x.g and t.kind = 1 and (%s))", b.n ? b.p : "null", pf.p), 0, 0, e);
     quadra_buf_free(&b);
+    quadra_buf_free(&pf);
     if (!bad_g) goto bad;
     const char *s = qj_gs(qj_at(bad_g, 0), "s");
     if (s && *s) {

@@ -288,6 +288,70 @@ int quadra_wait_seq(quadra_app *app, long long *seq, int head, double timeout_ms
   return got;
 }
 
+void quadra_sync_graphs(quadra_ctx *x) {
+  quadra_config *c = x->app->cfg;
+  if (!qj_len(c->graph_prefixes)) return;
+  long long h = quadra_head(x);
+  pthread_mutex_lock(&x->app->mu);
+  long long since = x->app->graphs_v;
+  pthread_mutex_unlock(&x->app->mu);
+  if (h == since) return;
+  qj *r;
+  QJ_EACH(i, r, Q(x, "select distinct unnest(graphs) as k from vmeta where version > $1", quadra_i(x, since))) {
+    const char *k = qj_gs(r, "k");
+    if (k && !quadra_cfg_graph(c, k) && quadra_cfg_dynamic_key(c, k)) quadra_cfg_add_graph(c, k, 0);
+  }
+  pthread_mutex_lock(&x->app->mu);
+  x->app->graphs_v = h;
+  pthread_mutex_unlock(&x->app->mu);
+}
+
+void quadra_sync_graph_meta(quadra_ctx *x) {
+  quadra_config *c = x->app->cfg;
+  quadra_reg *rg = quadra_cfg_reg(c);
+  qj *iris = qj_arr(A_), *keys = qj_arr(A_), *marks = qj_arr(A_), *pres = qj_arr(A_), *pmarks = qj_arr(A_), *gp;
+  for (int i = 0; i < rg->graphs->n; i++) {
+    qj *g = rg->graphs->v[i];
+    if (!qj_gs(g, "iri") || quadra_cfg_prefix_graph(c, rg->graphs->k[i])) continue;
+    qj_push(iris, qj_get(g, "iri"));
+    qj_push(keys, qj_str(A_, rg->graphs->k[i]));
+    qj_push(marks, qj_str(A_, qj_gs(g, "marking") ? qj_gs(g, "marking") : ""));
+  }
+  pthread_mutex_lock(&x->app->mu);
+  int same = x->app->meta_n == iris->n;
+  pthread_mutex_unlock(&x->app->mu);
+  if (same) return;
+  QJ_EACH(i, gp, c->graph_prefixes) {
+    qj_push(pres, qj_at(gp, 0));
+    const char *mk = qj_gs(qj_get(c->modules, qj_s(qj_at(gp, 1))), "marking");
+    qj_push(pmarks, qj_str(A_, mk ? mk : ""));
+  }
+  quadra_begin(x);
+  X(x, "insert into graph_meta (gid, iri, key, marking) select sp_intern(row(1, x.i, '', '')::rt), x.i, x.k, x.m from unnest($1::text[], $2::text[], $3::text[]) as x(i, k, m) "
+       "on conflict (gid) do update set iri = excluded.iri, key = excluded.key, marking = excluded.marking "
+       "where (graph_meta.iri, graph_meta.key, graph_meta.marking) is distinct from (excluded.iri, excluded.key, excluded.marking)",
+    quadra_pg_array(A_, iris), quadra_pg_array(A_, keys), quadra_pg_array(A_, marks));
+  X(x, "update graph_meta m set marking = x.m from unnest($1::text[], $2::text[]) as x(p, m) where starts_with(m.iri, x.p) and m.marking <> x.m", quadra_pg_array(A_, pres),
+    quadra_pg_array(A_, pmarks));
+  X(x, "delete from graph_meta where not (iri = any($1::text[])) and not exists (select 1 from unnest($2::text[]) p where starts_with(iri, p))", quadra_pg_array(A_, iris),
+    quadra_pg_array(A_, pres));
+  quadra_commit(x);
+  pthread_mutex_lock(&x->app->mu);
+  x->app->meta_n = iris->n;
+  pthread_mutex_unlock(&x->app->mu);
+}
+
+const char *quadra_vis_time(quadra_ctx *x, const char *v, quadra_err *e) {
+  const char *t = quadra_trim(A_, v ? v : "");
+  if (!*t) return 0;
+  long long us;
+  if (quadra_parse_iso(t, &us)) {
+    quadra_fail(e, 400, "asof must be an ISO 8601 date or time, not %.60s", t);
+    return 0;
+  }
+  return quadra_iso_us(A_, us);
+}
+
 static const char *SNAP[] = {"cs", "cs_approval", "comment", "cs_check", "watch", "workspace", "release", "saved_query", "event", "audit", "data_graph", 0};
 
 qj *quadra_mark(quadra_ctx *x, const char *name) {

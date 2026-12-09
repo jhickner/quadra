@@ -13,5 +13,6 @@ const char *quadra_sparql_format(quadra_ctx *x, const qj *res, const char *accep
 qj *quadra_sparql_rows(quadra_ctx *x, const char *text, long long version);
 int quadra_cancel_run(quadra_app *app, const char *run);
 int quadra_stream_accept(const char *accept);
+const char *quadra_vis_sql(quadra_ctx *x, const qj *person);
 
 #endif

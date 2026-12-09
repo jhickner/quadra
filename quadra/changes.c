@@ -61,10 +61,9 @@ const char *quadra_artifact_path(quadra_ctx *x, const char *h) {
 
 static qj *derived_rules(quadra_ctx *x) {
   qj *out = qj_arr(A_);
-  quadra_reg *r = quadra_cfg_reg(CFG);
-  for (int i = 0; i < r->graphs->n; i++) {
-    qj *d = qj_get(CFG->derived, r->graphs->k[i]);
-    if (!d) continue;
+  for (int di = 0; di < qj_len(CFG->derived); di++) {
+    qj *d = CFG->derived->v[di], *gg = quadra_cfg_graph(CFG, CFG->derived->k[di]);
+    if (!gg || !qj_truthy(d)) continue;
     quadra_buf c = {0};
     qj *ns;
     int nc = 0;
@@ -85,8 +84,8 @@ static qj *derived_rules(quadra_ctx *x) {
       quadra_buf_put(&c, ")");
     }
     qj *o = qj_obj(A_);
-    qj_set(o, "graph", qj_get(r->graphs->v[i], "iri"));
-    qj_set(o, "key", qj_str(A_, r->graphs->k[i]));
+    qj_set(o, "graph", qj_get(gg, "iri"));
+    qj_set(o, "key", qj_str(A_, CFG->derived->k[di]));
     qj_set(o, "cond", qj_strf(A_, "(%s)", nc ? quadra_buf_take(&c, A_) : (quadra_buf_free(&c), "false")));
     qj_push(out, o);
   }
@@ -174,16 +173,15 @@ static const char *route_triple(quadra_ctx *x, const char *s, const char *p, con
   const char *si = s[0] == '<' ? quadra_iri_of(A_, s) : "";
   const char *oi = o[0] == '<' ? quadra_iri_of(A_, o) : "";
   const char *pi = quadra_iri_of(A_, p);
-  quadra_reg *r = quadra_cfg_reg(CFG);
-  for (int i = 0; i < r->graphs->n; i++) {
-    qj *d = qj_get(CFG->derived, r->graphs->k[i]), *ns;
-    if (!d) continue;
-    if (*si) QJ_EACH(k, ns, qj_get(d, "subject_namespaces")) if (quadra_starts(si, qj_s(ns))) return S(r->graphs->v[i], "iri");
+  for (int di = 0; di < qj_len(CFG->derived); di++) {
+    qj *d = CFG->derived->v[di], *gg = quadra_cfg_graph(CFG, CFG->derived->k[di]), *ns;
+    if (!gg || !qj_truthy(d)) continue;
+    if (*si) QJ_EACH(k, ns, qj_get(d, "subject_namespaces")) if (quadra_starts(si, qj_s(ns))) return S(gg, "iri");
     qj *ons = qj_get(d, "object_namespaces");
     if (pi && qj_has_str(qj_get(d, "predicates"), pi)) {
       int ok = !qj_len(ons);
       if (*oi) QJ_EACH(k, ns, ons) if (quadra_starts(oi, qj_s(ns))) ok = 1;
-      if (ok) return S(r->graphs->v[i], "iri");
+      if (ok) return S(gg, "iri");
     }
   }
   qj *n;
@@ -1705,8 +1703,12 @@ qj *quadra_cs_migrate(quadra_ctx *x, const qj *items, const qj *person, int reco
 }
 
 static const char *POST_SQL =
-    "with g as (select coalesce(array_agg(distinct coalesce(m.value, t.lex)), '{}') as keys from (select distinct g from ld_q where g <> 0) x "
-    "join term t on t.id = x.g left join jsonb_each_text($6::jsonb) m on m.key = t.lex), "
+    "with k as (select coalesce(m.value, pm.key, t.lex) as key, m.value is null and pm.key is not null as fresh "
+    "from (select distinct g from ld_q where g <> 0) x join term t on t.id = x.g left join jsonb_each_text($6::jsonb) m on m.key = t.lex "
+    "left join lateral (select p.value || '/' || substr(t.lex, length(p.key) + 1) as key from jsonb_each_text($13::jsonb) p "
+    "where starts_with(t.lex, p.key) order by length(p.key) desc limit 1) pm on m.value is null), "
+    "g as (select coalesce(array_agg(distinct key), '{}') as keys from k), "
+    "d as (insert into data_graph (key, kind, created_by, at) select key, split_part(key, '/', 1), $9::text, $12::timestamptz from k where fresh on conflict do nothing), "
     "c as (insert into cs (title, action, params, author, author_kind, base_version, status, adds, retires, edit_hash, graphs, checks, applied_version, gating, created, updated) "
     "select $7::text, 'bulkLoad', $8::jsonb || jsonb_build_object('statements', $5::bigint, 'hash', $4::text), $9::text, $10::text, $1::bigint - 1, 'applied', $2::int, "
     "$3::int, $4::text, g.keys, $11::jsonb, $1::bigint, '{shacl}', $12::timestamptz, $12::timestamptz from g returning id, graphs) "
@@ -1714,7 +1716,7 @@ static const char *POST_SQL =
     "select $1::bigint, c.id, $7::text, $9::text, 'bulkLoad', 'load', c.graphs, $2::int, $3::int, (select max(id) from app_config), $12::timestamptz from c";
 
 typedef struct {
-  const char *vals[12];
+  const char *vals[13];
 } postctx;
 
 static int load_post(void *ctx, PGconn *db, long long v, long long adds, long long rets, const char *hash, long long st, quadra_err *e) {
@@ -1724,8 +1726,8 @@ static int load_post(void *ctx, PGconn *db, long long v, long long adds, long lo
   snprintf(b[1], 32, "%lld", adds);
   snprintf(b[2], 32, "%lld", rets);
   snprintf(b[4], 32, "%lld", st);
-  const char *vals[12] = {b[0], b[1], b[2], hash, b[4], p->vals[5], p->vals[6], p->vals[7], p->vals[8], p->vals[9], p->vals[10], p->vals[11]};
-  return quadra_exec_cmd(db, POST_SQL, 12, vals, 0, e);
+  const char *vals[13] = {b[0], b[1], b[2], hash, b[4], p->vals[5], p->vals[6], p->vals[7], p->vals[8], p->vals[9], p->vals[10], p->vals[11], p->vals[12]};
+  return quadra_exec_cmd(db, POST_SQL, 13, vals, 0, e);
 }
 
 qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const char *graph, int replace, const char *syntax, const char *title, const qj *params) {
@@ -1745,8 +1747,10 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
   quadra_reg *rg = quadra_cfg_reg(CFG);
   for (int i = 0; i < rg->graphs->n; i++) {
     qj *g = rg->graphs->v[i];
-    if (qj_gs(g, "iri") && !qj_gb(g, "read_only") && !qj_gb(g, "ontology")) qj_set(writable, S(g, "iri"), qj_get(g, "key"));
+    if (qj_gs(g, "iri") && !qj_gb(g, "read_only") && !qj_gb(g, "ontology") && !quadra_cfg_prefix_graph(CFG, rg->graphs->k[i])) qj_set(writable, S(g, "iri"), qj_get(g, "key"));
   }
+  qj *prefixes = qj_obj(A_), *gp;
+  QJ_EACH(i, gp, CFG->graph_prefixes) if (!qj_gb(qj_get(CFG->modules, qj_s(qj_at(gp, 1))), "read_only")) qj_set(prefixes, qj_s(qj_at(gp, 0)), qj_at(gp, 1));
   const char *ttl = title && *title ? title : gi ? quadra_printf(A_, "Bulk load into %s", S(gg, "key")) : "Bulk load";
   qj *pv = params ? qj_copy(A_, params) : qj_obj(A_);
   qj_set(pv, "graph", gi ? qj_str(A_, gi) : qj_null(A_));
@@ -1766,6 +1770,7 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
   pc.vals[8] = S(person, "id");
   pc.vals[9] = quadra_cfg_kind_of(CFG, person);
   pc.vals[11] = quadra_now(x);
+  pc.vals[12] = qj_text(A_, prefixes);
   quadra_load_req r = {0};
   int nf = qj_len(paths);
   const char **files = quadra_alloc(A_, sizeof *files * (size_t)(nf + 1));
@@ -1778,6 +1783,10 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
   for (int i = 0; i < writable->n; i++) gs[i] = writable->k[i];
   r.graphs = gs;
   r.ngraphs = writable->n;
+  const char **gpre = quadra_alloc(A_, sizeof *gpre * (size_t)(prefixes->n + 1));
+  for (int i = 0; i < prefixes->n; i++) gpre[i] = prefixes->k[i];
+  r.graph_prefixes = gpre;
+  r.nprefixes = prefixes->n;
   r.replace = replace;
   r.params = qj_text(A_, pv);
   r.validator = x->app->validator.check ? &x->app->validator : 0;
@@ -1816,7 +1825,10 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
     quadra_raise_extra(x, 422, extra, "%d shape violation%s · load rolled back", nv, nv != 1 ? "s" : "");
   }
   long long v = qj_gi(res, "version", 0);
-  long long cid = qj_gi(Q1(x, "select cs from vmeta where version = $1", quadra_i(x, v)), "cs", 0);
+  qj *vrow = Q1(x, "select m.cs, c.graphs from vmeta m join cs c on c.id = m.cs where m.version = $1", quadra_i(x, v)), *gk;
+  long long cid = qj_gi(vrow, "cs", 0);
+  QJ_EACH(i, gk, qj_get(vrow, "graphs")) if (!quadra_cfg_graph(CFG, qj_s(gk)) && quadra_cfg_dynamic_key(CFG, qj_s(gk))) quadra_cfg_add_graph(CFG, qj_s(gk), 0);
+  qj_set(res, "graphs", qj_int(A_, qj_len(qj_get(vrow, "graphs"))));
   double t = quadra_now_ms();
   quadra_tids_clear(x->app->tids);
   quadra_ix_catch_up(x);

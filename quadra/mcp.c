@@ -128,7 +128,7 @@ static const tool TOOLS[] = {
     {0, 0, 0, 0, 0, 0}};
 
 typedef struct {
-  const char *url, *token, *model, *prompt_hash, *config;
+  const char *url, *token, *model, *prompt_hash, *config, *asof, *hide;
   quadra_arena a;
   qj *session;
   qj *queries;
@@ -244,6 +244,8 @@ static qj *call(mcp *m, const char *method, const char *path, const qj *body, co
   qj_set(h, "Authorization", qj_strf(a, "Bearer %s", m->token));
   if (m->model) qj_set(h, "X-Onto-Model", qj_str(a, m->model));
   if (m->prompt_hash) qj_set(h, "X-Onto-Prompt-Hash", qj_str(a, m->prompt_hash));
+  if (m->asof && *m->asof) qj_set(h, "X-Quadra-Asof", qj_str(a, m->asof));
+  if (m->hide && *m->hide) qj_set(h, "X-Quadra-Hide", qj_str(a, m->hide));
   const char *b = raw ? raw : body ? qj_text(a, body) : 0;
   size_t bl = raw ? rawn : b ? strlen(b) : 0;
   quadra_http_resp r;
@@ -578,6 +580,8 @@ int quadra_mcp_main(int argc, char **argv) {
   m.token = getenv("ONTO_TOKEN");
   m.model = getenv("ONTO_MODEL");
   m.prompt_hash = getenv("ONTO_PROMPT_HASH");
+  m.asof = getenv("ONTO_ASOF");
+  m.hide = getenv("ONTO_HIDE");
   m.config = getenv("ONTO_CONFIG") ? getenv("ONTO_CONFIG") : "examples/two-teams/firmware.yaml";
   int list = 0;
   for (int i = 0; i < argc; i++) {
@@ -585,6 +589,8 @@ int quadra_mcp_main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--token") && i + 1 < argc) m.token = argv[++i];
     else if (!strcmp(argv[i], "--model") && i + 1 < argc) m.model = argv[++i];
     else if (!strcmp(argv[i], "--prompt-hash") && i + 1 < argc) m.prompt_hash = argv[++i];
+    else if (!strcmp(argv[i], "--asof") && i + 1 < argc) m.asof = argv[++i];
+    else if (!strcmp(argv[i], "--hide") && i + 1 < argc) m.hide = argv[++i];
     else if (!strcmp(argv[i], "--list")) list = 1;
   }
   if (!m.token || !*m.token) {

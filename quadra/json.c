@@ -523,7 +523,7 @@ void qj_emit(quadra_buf *b, const qj *v) {
     case QJ_ARR:
       quadra_buf_putc(b, '[');
       for (int i = 0; i < v->n; i++) {
-        if (i) quadra_buf_putc(b, ',');
+        if (i) quadra_buf_putn(b, ", ", 2);
         qj_emit(b, v->v[i]);
       }
       quadra_buf_putc(b, ']');
@@ -531,9 +531,9 @@ void qj_emit(quadra_buf *b, const qj *v) {
     case QJ_OBJ:
       quadra_buf_putc(b, '{');
       for (int i = 0; i < v->n; i++) {
-        if (i) quadra_buf_putc(b, ',');
+        if (i) quadra_buf_putn(b, ", ", 2);
         qj_emit_str(b, v->k[i], strlen(v->k[i]));
-        quadra_buf_putc(b, ':');
+        quadra_buf_putn(b, ": ", 2);
         qj_emit(b, v->v[i]);
       }
       quadra_buf_putc(b, '}');

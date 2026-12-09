@@ -36,7 +36,7 @@ services:
     command: [catalog, --host, 0.0.0.0, --port, "7490"]
     ports: ["${CATALOG_PORT:-7490}:7490"]
     depends_on: {postgres: {condition: service_healthy}}
-    healthcheck: {test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7490/catalog')"], interval: 2s, retries: 30}
+    healthcheck: {test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7490"], interval: 2s, retries: 30}
 
   firmware:
     <<: *server
@@ -44,12 +44,12 @@ services:
     entrypoint: [sh, -c]
     command:
       - >-
-        data-graph-server example-repos --out /data/ontologies &&
-        data-graph-server --config examples/two-teams/firmware.yaml --schema firmware init --if-empty --example examples/two-teams/firmware &&
-        exec data-graph-server --config examples/two-teams/firmware.yaml --schema firmware serve --host 0.0.0.0 --port 7480
+        quadra example-repos --out /data/ontologies &&
+        quadra --config examples/two-teams/firmware.yaml --schema firmware init --if-empty --example examples/two-teams/firmware &&
+        exec quadra --config examples/two-teams/firmware.yaml --schema firmware serve --host 0.0.0.0 --port 7480
     ports: ["${FIRMWARE_PORT:-7480}:7480"]
     depends_on: {catalog: {condition: service_healthy}}
-    healthcheck: {test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7480/api/login/fixtures')"], interval: 2s, retries: 60}
+    healthcheck: {test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7480"], interval: 2s, retries: 60}
 
   ce:
     <<: *server
@@ -57,11 +57,11 @@ services:
     entrypoint: [sh, -c]
     command:
       - >-
-        data-graph-server --config examples/two-teams/ce.yaml --schema ce init --if-empty --example examples/two-teams/ce &&
-        exec data-graph-server --config examples/two-teams/ce.yaml --schema ce serve --host 0.0.0.0 --port 7484
+        quadra --config examples/two-teams/ce.yaml --schema ce init --if-empty --example examples/two-teams/ce &&
+        exec quadra --config examples/two-teams/ce.yaml --schema ce serve --host 0.0.0.0 --port 7484
     ports: ["${CE_PORT:-7484}:7484"]
     depends_on: {firmware: {condition: service_healthy}}
-    healthcheck: {test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7484/api/login/fixtures')"], interval: 2s, retries: 60}
+    healthcheck: {test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7484"], interval: 2s, retries: 60}
 
 volumes:
   pg:

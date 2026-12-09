@@ -112,15 +112,56 @@ static void settings(quadra_ctx *x, const char *text, quadra_query_opts *o) {
   o->nsettings = pairs->n;
 }
 
+const char *quadra_vis_sql(quadra_ctx *x, const qj *person) {
+  if (x->vis_bad) quadra_raise(x, x->vis_err.status ? x->vis_err.status : 400, "%s", x->vis_err.msg);
+  qj *rm = quadra_cfg_readable_markings(CFG, A_, person), *m;
+  quadra_buf b = {0};
+  quadra_buf_put(&b, "select 0::bigint as id union all select m.gid from graph_meta m where m.marking in (''");
+  qj *ms = qj_arr(A_);
+  QJ_EACH(i, m, rm) if (*qj_s(m)) qj_push(ms, m);
+  qj_sort(ms, qj_cmp_str);
+  QJ_EACH(i, m, ms) {
+    quadra_buf_put(&b, ", ");
+    quadra_buf_sqlstr(&b, qj_s(m));
+  }
+  quadra_buf_put(&b, ")");
+  if (x->vis_asof) {
+    quadra_buf_put(&b, " and (m.valid_from is null or m.valid_from <= ");
+    quadra_buf_sqlstr(&b, x->vis_asof);
+    quadra_buf_put(&b, "::timestamptz) and (m.valid_to is null or m.valid_to > ");
+    quadra_buf_sqlstr(&b, x->vis_asof);
+    quadra_buf_put(&b, "::timestamptz)");
+  }
+  if (qj_len(x->vis_hide)) {
+    quadra_buf_put(&b, " and not (m.keys && array[''");
+    QJ_EACH(i, m, x->vis_hide) {
+      quadra_buf_put(&b, ", ");
+      quadra_buf_sqlstr(&b, qj_s(m));
+    }
+    quadra_buf_put(&b, "]::text[])");
+  }
+  qj *gp;
+  int npre = 0;
+  quadra_buf pb = {0};
+  QJ_EACH(i, gp, CFG->graph_prefixes) {
+    const char *mk = qj_gs(qj_get(CFG->modules, qj_s(qj_at(gp, 1))), "marking");
+    if (!qj_has_str(rm, mk ? mk : "")) continue;
+    quadra_buf_put(&pb, " or starts_with(t.lex, ");
+    quadra_buf_sqlstr(&pb, qj_s(qj_at(gp, 0)));
+    quadra_buf_put(&pb, ")");
+    npre++;
+  }
+  if (npre)
+    quadra_buf_printf(&b, " union all select gr.id from graph gr join term t on t.id = gr.id where t.kind = 1 and (false%s) and not exists "
+                          "(select 1 from graph_meta m where m.gid = gr.id)", pb.p);
+  quadra_buf_free(&pb);
+  return quadra_buf_take(&b, A_);
+}
+
 static void acl_for(quadra_ctx *x, const qj *person, quadra_query_opts *o) {
-  qj *g = quadra_cfg_readable_graphs(CFG, A_, person), *i;
-  const char **acl = quadra_alloc(A_, sizeof *acl * (size_t)(qj_len(g) + 1));
-  int n = 0;
-  acl[n++] = "default";
-  QJ_EACH(k, i, g) acl[n++] = qj_s(i);
-  o->acl = acl;
-  o->nacl = n;
-  o->acl_on = 1;
+  quadra_sync_graphs(x);
+  quadra_sync_graph_meta(x);
+  o->allow_sql = quadra_vis_sql(x, person);
 }
 
 static void lim_opts(quadra_ctx *x, const qj *lim, quadra_query_opts *o, int cost) {
@@ -152,8 +193,7 @@ qj *quadra_app_query(quadra_ctx *x, const char *text, const qj *person, long lon
   const char *key = 0;
   if (version >= 0 && !fed) {
     quadra_buf k = {0};
-    quadra_buf_printf(&k, "%s%c%lld%c", text, 0, version, 0);
-    for (int i = 0; i < o.nacl; i++) quadra_buf_printf(&k, "%s ", o.acl[i]);
+    quadra_buf_printf(&k, "%s%c%lld%c%s", text, 0, version, 0, o.allow_sql);
     quadra_buf_printf(&k, "%c%lld", 0, limit);
     char h[65];
     quadra_sha256_hex(k.p, k.n, h);

@@ -11,6 +11,7 @@
 #include "ix.h"
 #include "mcp.h"
 #include "ontology.h"
+#include "endpoint.h"
 #include "query.h"
 #include "seed.h"
 #include "vectors.h"
@@ -43,7 +44,7 @@ static const char *USAGE =
     "  mcp [--url URL] [--token T] [--model M] [--prompt-hash H] [--list]\n"
     "                                                    MCP server on stdio for a running quadra (ONTO_URL, ONTO_TOKEN); tools follow the caller's role\n"
     "  code lint|link --repo R --work DIR [...]          code link tools: lint tags and shipping ranges, link code to the ontology\n"
-    "  sql QUERY                                         print the SQL a SPARQL query translates to\n"
+    "  sql [--person ID] QUERY                           print the SQL a SPARQL query translates to, with that person's graph visibility\n"
     "  db start|stop [--pg-port N]                       start or stop the local Postgres cluster in var/pg\n";
 
 typedef struct {
@@ -436,14 +437,24 @@ int main(int argc, char **argv) {
       fputs("sql needs a SPARQL query\n", stderr);
       return 2;
     }
-    start(config, db, schema, 0, 0, 0, &x, &jb);
+    quadra_app *app = start(config, db, schema, 0, 0, 0, &x, &jb);
     quadra_query_opts o;
     quadra_query_opts_init(&o);
     o.union_default = 1;
+    if (opt(&a, "--person")) {
+      qj *p = quadra_cfg_person(app->cfg, opt(&a, "--person"));
+      if (!p) {
+        fprintf(stderr, "unknown person %s\n", opt(&a, "--person"));
+        return 2;
+      }
+      quadra_sync_graph_meta(&x);
+      o.allow_sql = quadra_vis_sql(&x, p);
+    }
+    const char *q = a.argv[a.argc - 1];
     quadra_plan p;
     quadra_err e = {0};
     quadra_conn *c = quadra_ro(&x);
-    if (quadra_query_plan(c, a.argv[0], strlen(a.argv[0]), &o, &x.a, &p, &e)) {
+    if (quadra_query_plan(c, q, strlen(q), &o, &x.a, &p, &e)) {
       fprintf(stderr, "%s\n", e.msg);
       return 1;
     }

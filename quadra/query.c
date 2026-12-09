@@ -41,6 +41,7 @@ int quadra_plan_compile(quadra_conn *c, const void *qv, const quadra_query_opts 
   so.fixed_order = 1;
   so.base = o->base && *o->base ? o->base : 0;
   so.union_default = o->union_default;
+  so.allow_sql = o->allow_sql;
   if (o->acl_on) {
     so.allow = o->acl;
     so.nallow = o->nacl;
