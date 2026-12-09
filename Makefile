@@ -12,12 +12,14 @@ MBED_VER := 3.6.8
 MBED_SHA := bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
 MBED_SRC := $(abspath build)/mbedtls-$(MBED_VER)
 MBED_INC := -isystem $(MBED_SRC)/include -DMBEDTLS_USER_CONFIG_FILE='"tls_config.h"'
-EMBED ?= $(if $(EXE),0,1)
+EMBED ?= 1
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 WIN_CC ?= zig cc -target x86_64-windows-gnu
 WINDEFS := -D__USE_MINGW_SETJMP_NON_SEH -D__USE_MINGW_ANSI_STDIO=0
 WCC = $(WIN_CC) $(WINDEFS)
+WIN_CXX ?= zig c++ -target x86_64-windows-gnu
 WIN_AR ?= zig ar
+WIN_RANLIB ?= zig ranlib
 WIN_PQ ?= $(B)/win/lib
 
 ifeq ($(SAN),1)
@@ -50,6 +52,8 @@ EMBED_LIB := $(QEMBED)/build/embed/libqembed.a
 EMBED_MODEL := $(QEMBED)/build/models/nomic-embed-text.gguf
 
 WB ?= $(B)/win
+WEMBED_LIB := $(WB)/embed/libqembed.a
+WTOOLS := $(WB)/tools/cc
 
 .PHONY: all quadra engine pgvector embed vendor vendor-shacl fuzz clean win FORCE
 
@@ -149,6 +153,18 @@ $(EMBED_LIB):
 $(EMBED_MODEL):
 	$(MAKE) -C $(QEMBED)/embed model
 
+$(WTOOLS): FORCE
+	@mkdir -p $(WB)/tools
+	@printf '#!/bin/sh\nexec $(WIN_AR) "$$@"\n' > $(WB)/tools/ar
+	@printf '#!/bin/sh\nexec $(WIN_RANLIB) "$$@"\n' > $(WB)/tools/ranlib
+	@printf '#!/bin/sh\nexec $(WIN_CC) "$$@"\n' > $(WB)/tools/cc
+	@printf '#!/bin/sh\nexec $(WIN_CXX) "$$@"\n' > $(WB)/tools/c++
+	@chmod +x $(WB)/tools/ar $(WB)/tools/ranlib $(WB)/tools/cc $(WB)/tools/c++
+
+$(WEMBED_LIB): $(WTOOLS) FORCE
+	$(MAKE) -C $(QEMBED)/embed lib TARGET=Windows EB=$(WB)/embed CC="$(WCC)" AR=$(WB)/tools/ar HARDEN=-O2 NATIVE=OFF \
+	  CMAKE_XFLAGS="-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_C_COMPILER=$(WB)/tools/cc -DCMAKE_CXX_COMPILER=$(WB)/tools/c++ -DCMAKE_AR=$(WB)/tools/ar -DCMAKE_RANLIB=$(WB)/tools/ranlib -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"
+
 $(B)/bin/quadra$(EXE): $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) -L$(PG_LIB) -lpq -lm -lpthread $(if $(EXE),-lws2_32 -lbcrypt -lcrypt32) $(EMBED_LIBS) $(LDOPT)
@@ -206,7 +222,9 @@ $(WB)/sparql-c/lib/libsparql_pg.a: FORCE
 
 $(WB)/obj/quadra/%.o: quadra/%.c quadra/*.h $(MBED_SRC)/library/ssl_tls.c
 	@mkdir -p $(dir $@)
-	$(WCC) -O2 $(WARN) -D_POSIX_C_SOURCE=200809L -DQUADRA_SHACL $(INC) -c $< -o $@
+	$(WCC) -O2 $(WARN) -D_POSIX_C_SOURCE=200809L -DQUADRA_SHACL $(if $(filter 1,$(EMBED)),-DQUADRA_EMBED) $(INC) -c $< -o $@
+
+$(WB)/obj/quadra/embed.o: $(B)/gen/embed.flag
 
 $(WB)/obj/qshacl.o: $(QS)/src/*.c $(QS)/src/*.h $(QS)/include/*.h
 	@mkdir -p $(dir $@)
@@ -216,9 +234,9 @@ $(WB)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 	@mkdir -p $(dir $@)
 	$(WCC) -O2 -Iquadra -c $< -o $@
 
-$(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a
+$(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a $(if $(filter 1,$(EMBED)),$(WEMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
-	$(WCC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
+	$(WCC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a $(if $(filter 1,$(EMBED)),$(WEMBED_LIB) -lc++) -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
 
 clean:
 	rm -rf build build-san build-fuzz

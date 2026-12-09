@@ -10,7 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#ifdef __APPLE__
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#elif defined(__APPLE__)
 #include <sys/sysctl.h>
 #endif
 
@@ -74,8 +77,9 @@ static char *dup0(const char *s) {
 }
 
 static char *base_id(const char *path) {
-    const char *b = strrchr(path, '/');
-    b = b ? b + 1 : path;
+    const char *b = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '/' || *p == '\\') b = p + 1;
     size_t n = strlen(b);
     if (n > 5 && !strcmp(b + n - 5, ".gguf")) n -= 5;
     char *d = malloc(n + 1);
@@ -92,7 +96,13 @@ static int default_threads(void) {
     size_t len = sizeof n;
     if (!sysctlbyname("hw.perflevel0.physicalcpu", &n, &len, NULL, 0) && n > 0) return n;
 #endif
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    long c = (long)si.dwNumberOfProcessors;
+#else
     long c = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     return c > 0 ? (int)(c > 16 ? 16 : c) : 4;
 }
 
