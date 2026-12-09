@@ -83,8 +83,8 @@ static char *abspath(quadra_arena *a, const char *p) {
   for (int i = 0; i < n; i++) quadra_buf_printf(&b, "/%s", parts[i]);
   if (!b.n) quadra_buf_put(&b, "/");
   char *r = quadra_buf_take(&b, a);
-  char real[4096];
-  return realpath(r, real) ? quadra_strdup(a, real) : r;
+  char *real = quadra_realpath(a, r);
+  return real ? real : r;
 }
 
 static const char *join(quadra_arena *a, const char *base, const char *rel) { return rel[0] == '/' ? rel : quadra_printf(a, "%s/%s", base, rel); }

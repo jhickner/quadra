@@ -46,7 +46,7 @@ quadra: $(B)/bin/quadra
 
 engine: $(B)/bin/onto-engine$(EXE)
 
-win: $(WB)/bin/onto-engine.exe
+win: $(WB)/bin/onto-engine.exe $(WB)/bin/quadra.exe
 
 pgvector: $(PG_SHARE)/extension/vector.control
 
@@ -124,6 +124,29 @@ $(FB)/bin/fuzz-%: quadra/fuzz/fuzz_%.c $(FUZZ_LIB) $(B)/gen/assets.c $(FB)/sparq
 	@mkdir -p $(dir $@)
 	$(FUZZ_CC) -O1 -g -fsanitize=fuzzer,address,undefined $(WARN) $(DEFS) $(INC) -I$(QS)/src -o $@ $< $(FUZZ_LIB) $(QS)/src/qshacl.c $(B)/gen/assets.c \
 	  $(FB)/sparql-c/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm -lpthread
+
+WOBJ := $(QSRC:quadra/%.c=$(WB)/obj/quadra/%.o)
+
+$(WB)/sparql-c/lib/libsparql_pg.a: FORCE
+	@mkdir -p $(WB)/tools
+	@printf '#!/bin/sh\nexec $(WIN_AR) "$$@"\n' > $(WB)/tools/ar && chmod +x $(WB)/tools/ar
+	PATH="$(WB)/tools:$$PATH" $(MAKE) -s -C $(SRC) B=$(WB)/sparql-c CC="$(WIN_CC)" $(WB)/sparql-c/lib/libsparql_pg.a
+
+$(WB)/obj/quadra/%.o: quadra/%.c quadra/*.h
+	@mkdir -p $(dir $@)
+	$(WIN_CC) -O2 $(WARN) -D_POSIX_C_SOURCE=200809L -DQUADRA_SHACL $(INC) -c $< -o $@
+
+$(WB)/obj/qshacl.o: $(QS)/src/*.c $(QS)/src/*.h $(QS)/include/*.h
+	@mkdir -p $(dir $@)
+	$(WIN_CC) -O2 -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -I$(QS)/src $(INC) -c $(QS)/src/qshacl.c -o $@
+
+$(WB)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
+	@mkdir -p $(dir $@)
+	$(WIN_CC) -O2 -Iquadra -c $< -o $@
+
+$(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/sparql-c/lib/libsparql_pg.a
+	@mkdir -p $(dir $@)
+	$(WIN_CC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/sparql-c/lib/libsparql_pg.a -L$(WIN_PQ) -lpq -lws2_32 -lpthread
 
 clean:
 	rm -rf build build-san build-fuzz

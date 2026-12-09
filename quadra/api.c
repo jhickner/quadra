@@ -1167,6 +1167,7 @@ static qj *h_engines(call *c) {
   qj_set(st, "ro", qj_get(qj_at(r, 0), "ro"));
   qj_set(o, "stream", st);
   qj_set(o, "role", qj_sorn(A_, x->app->reader_role));
+  qj_set(o, "workers", qj_int(A_, x->app->workers));
   return o;
 }
 

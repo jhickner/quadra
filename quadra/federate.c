@@ -146,7 +146,7 @@ static size_t prologue_end(const char *t) {
 
 static const char *expand_pname(quadra_arena *a, const char *pro, const char *pn, quadra_err *e) {
   const char *p = pro;
-  while ((p = strcasestr(p, "PREFIX"))) {
+  while ((p = quadra_strcasestr(p, "PREFIX"))) {
     const char *q = p + 6;
     while (isspace((unsigned char)*q)) q++;
     const char *ns = q;

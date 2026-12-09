@@ -210,13 +210,19 @@ qj *quadra_app_query(quadra_ctx *x, const char *text, const qj *person, long lon
   if (run && *run) {
     if (setjmp(jb)) {
       x->jb = old;
+      if (x->ro) PQclear(PQexec(x->ro->pg, "set application_name = 'quadra-ro'"));
       if (run_end(x->app, run)) engine_fail(x, &x->err, 1);
       quadra_reraise(x);
     }
     x->jb = &jb;
   }
   quadra_conn *c = quadra_ro(x);
-  if (run && *run && run_conn(x->app, run, c->pg)) quadra_raise(x, 400, "Query cancelled");
+  if (run && *run) {
+    const char *vals[1] = {quadra_printf(A_, "quadra-run:%.40s", run)};
+    quadra_err ae = {0};
+    quadra_exec_cmd(c->pg, "select set_config('application_name', $1, false)", 1, vals, 0, &ae);
+    if (run_conn(x->app, run, c->pg)) quadra_raise(x, 400, "Query cancelled");
+  }
   qj *lim = quadra_cfg_limits_for(CFG, A_, person), *fed;
   text = rewrite(x, text, lim, &fed);
   quadra_query_opts o;
@@ -238,6 +244,7 @@ qj *quadra_app_query(quadra_ctx *x, const char *text, const qj *person, long lon
     if (hit) {
       if (run && *run) {
         x->jb = old;
+        PQclear(PQexec(c->pg, "set application_name = 'quadra-ro'"));
         run_end(x->app, run);
       }
       return hit;
@@ -249,6 +256,7 @@ qj *quadra_app_query(quadra_ctx *x, const char *text, const qj *person, long lon
   qj *r = quadra_query_json(c, text, strlen(text), &o, A_, &e);
   if (run && *run) {
     x->jb = old;
+    PQclear(PQexec(c->pg, "set application_name = 'quadra-ro'"));
     if (run_end(x->app, run)) engine_fail(x, &e, 1);
   }
   if (!r) engine_fail(x, &e, 0);

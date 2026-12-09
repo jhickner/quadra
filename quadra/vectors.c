@@ -305,7 +305,7 @@ static qj *call_names(quadra_ctx *x, const char *text, const char *iri) {
   qj *names = qj_arr(A_);
   qj_push(names, qj_strf(A_, "<%s>", iri));
   const char *p = text;
-  while ((p = strcasestr(p, "PREFIX"))) {
+  while ((p = quadra_strcasestr(p, "PREFIX"))) {
     const char *q = p + 6;
     if (!isspace((unsigned char)*q)) {
       p = q;

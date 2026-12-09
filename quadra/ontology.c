@@ -17,7 +17,7 @@
 typedef struct {
   char **v;
   size_t cap, n;
-} strset;
+} termset;
 
 static unsigned long long fnv(const char *s) {
   unsigned long long h = 1469598103934665603ull;
@@ -25,7 +25,7 @@ static unsigned long long fnv(const char *s) {
   return h;
 }
 
-static int ss_has(const strset *s, const char *k) {
+static int ss_has(const termset *s, const char *k) {
   if (!s->cap) return 0;
   for (size_t i = fnv(k) & (s->cap - 1);; i = (i + 1) & (s->cap - 1)) {
     if (!s->v[i]) return 0;
@@ -33,7 +33,7 @@ static int ss_has(const strset *s, const char *k) {
   }
 }
 
-static int ss_add(strset *s, quadra_arena *a, const char *k) {
+static int ss_add(termset *s, quadra_arena *a, const char *k) {
   if ((s->n + 1) * 2 > s->cap) {
     size_t nc = s->cap ? s->cap * 2 : 256;
     char **nv = quadra_zalloc(a, sizeof *nv * nc);
@@ -69,7 +69,7 @@ struct quadra_pinned {
   quadra_arena a;
   opart parts[64];
   int n;
-  strset triples, classes, props, defined, typed_class, typed_prop, link_preds;
+  termset triples, classes, props, defined, typed_class, typed_prop, link_preds;
   qj *namespaces;
 };
 

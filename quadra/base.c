@@ -1,11 +1,16 @@
 #include "base.h"
 
 #include <errno.h>
-#include <fnmatch.h>
-#include <poll.h>
 #include <fcntl.h>
-#include <sys/wait.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <windows.h>
+#else
+#include <poll.h>
+#include <sys/wait.h>
+#endif
+#include <ctype.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -370,7 +375,11 @@ char *quadra_iso_us(quadra_arena *a, long long us) {
   long long frac = us - s * 1000000;
   time_t t = (time_t)s;
   struct tm tm;
+#ifdef _WIN32
+  gmtime_s(&tm, &t);
+#else
   gmtime_r(&t, &tm);
+#endif
   if (frac) return quadra_printf(a, "%04d-%02d-%02dT%02d:%02d:%02d.%06lld+00:00", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, frac);
   return quadra_printf(a, "%04d-%02d-%02dT%02d:%02d:%02d+00:00", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
 }
@@ -455,10 +464,18 @@ int quadra_mkdirs(const char *p) {
   for (char *s = tmp + 1; *s; s++)
     if (*s == '/') {
       *s = 0;
+#ifdef _WIN32
+      _mkdir(tmp);
+#else
       mkdir(tmp, 0755);
+#endif
       *s = '/';
     }
+#ifdef _WIN32
+  return _mkdir(tmp) == 0 || errno == EEXIST ? 0 : -1;
+#else
   return mkdir(tmp, 0755) == 0 || errno == EEXIST ? 0 : -1;
+#endif
 }
 
 int quadra_starts(const char *s, const char *pre) { return s && pre && !strncmp(s, pre, strlen(pre)); }
@@ -468,7 +485,77 @@ int quadra_ends(const char *s, const char *suf) {
   return a >= b && !strcmp(s + a - b, suf);
 }
 
-int quadra_fnmatch(const char *pat, const char *s) { return fnmatch(pat, s, 0) == 0; }
+int quadra_fnmatch(const char *p, const char *s) {
+  const char *star = 0, *ss = 0;
+  while (*s) {
+    if (*p == '[') {
+      const char *q = p + 1;
+      int neg = *q == '!' || *q == '^';
+      if (neg) q++;
+      int hit = 0, first = 1;
+      while (*q && (*q != ']' || first)) {
+        first = 0;
+        if (q[1] == '-' && q[2] && q[2] != ']') {
+          if ((unsigned char)*s >= (unsigned char)q[0] && (unsigned char)*s <= (unsigned char)q[2]) hit = 1;
+          q += 3;
+        } else {
+          if (*q == *s) hit = 1;
+          q++;
+        }
+      }
+      if (*q == ']' && hit != neg) {
+        p = q + 1;
+        s++;
+        continue;
+      }
+      if (*q != ']' && *s == '[') {
+        p++;
+        s++;
+        continue;
+      }
+    } else if (*p == '?' || (*p && *p != '*' && *p == *s)) {
+      p++;
+      s++;
+      continue;
+    } else if (*p == '*') {
+      star = p++;
+      ss = s;
+      continue;
+    }
+    if (!star) return 0;
+    p = star + 1;
+    s = ++ss;
+  }
+  while (*p == '*') p++;
+  return !*p;
+}
+
+const char *quadra_strcasestr(const char *h, const char *n) {
+  size_t k = strlen(n);
+  for (; h && *h; h++)
+    if (!strncasecmp(h, n, k)) return h;
+  return k ? 0 : h;
+}
+
+char *quadra_realpath(quadra_arena *a, const char *p) {
+#ifdef _WIN32
+  char buf[4096];
+  return _fullpath(buf, p, sizeof buf) ? quadra_strdup(a, buf) : 0;
+#else
+  char buf[4096];
+  return realpath(p, buf) ? quadra_strdup(a, buf) : 0;
+#endif
+}
+
+int quadra_ncpu(void) {
+#ifdef _WIN32
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  return (int)si.dwNumberOfProcessors;
+#else
+  return (int)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+}
 
 char *quadra_replace(quadra_arena *a, const char *s, const char *from, const char *to) {
   quadra_buf b = {0};
@@ -515,6 +602,76 @@ const char *quadra_local_name(quadra_arena *a, const char *iri) {
   return iri;
 }
 
+#ifdef _WIN32
+static DWORD WINAPI drain(LPVOID arg) {
+  void **v = arg;
+  HANDLE h = v[0];
+  quadra_buf *b = v[1];
+  char tmp[65536];
+  DWORD k;
+  while (ReadFile(h, tmp, sizeof tmp, &k, 0) && k) quadra_buf_putn(b, tmp, k);
+  return 0;
+}
+
+int quadra_run(quadra_arena *a, const char *const *argv, const char *cwd, const char *const *env, char **out, size_t *outn, char **err) {
+  quadra_buf cmd = {0}, envb = {0}, ob = {0}, eb = {0};
+  for (int i = 0; argv[i]; i++) {
+    if (i) quadra_buf_putc(&cmd, ' ');
+    quadra_buf_putc(&cmd, '"');
+    for (const char *p = argv[i]; *p; p++) {
+      if (*p == '"') quadra_buf_putc(&cmd, '\\');
+      quadra_buf_putc(&cmd, *p);
+    }
+    quadra_buf_putc(&cmd, '"');
+  }
+  if (env) {
+    for (int i = 0; env[i]; i++) quadra_buf_putn(&envb, env[i], strlen(env[i]) + 1);
+    quadra_buf_putc(&envb, 0);
+  }
+  SECURITY_ATTRIBUTES sa = {sizeof sa, 0, TRUE};
+  HANDLE orr, ow, er, ew;
+  if (!CreatePipe(&orr, &ow, &sa, 0) || !CreatePipe(&er, &ew, &sa, 0)) return -1;
+  SetHandleInformation(orr, HANDLE_FLAG_INHERIT, 0);
+  SetHandleInformation(er, HANDLE_FLAG_INHERIT, 0);
+  STARTUPINFOA si;
+  PROCESS_INFORMATION pi;
+  memset(&si, 0, sizeof si);
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput = ow;
+  si.hStdError = ew;
+  BOOL ok = CreateProcessA(0, cmd.p, 0, 0, TRUE, CREATE_NO_WINDOW, env ? envb.p : 0, cwd, &si, &pi);
+  CloseHandle(ow);
+  CloseHandle(ew);
+  quadra_buf_free(&cmd);
+  quadra_buf_free(&envb);
+  if (!ok) {
+    CloseHandle(orr);
+    CloseHandle(er);
+    return -1;
+  }
+  void *ea[2] = {er, &eb};
+  HANDLE th = CreateThread(0, 0, drain, ea, 0, 0);
+  void *oa[2] = {orr, &ob};
+  drain(oa);
+  WaitForSingleObject(th, INFINITE);
+  CloseHandle(th);
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  CloseHandle(pi.hThread);
+  CloseHandle(orr);
+  CloseHandle(er);
+  if (outn) *outn = ob.n;
+  if (out) *out = quadra_buf_take(&ob, a);
+  else quadra_buf_free(&ob);
+  if (err) *err = quadra_buf_take(&eb, a);
+  else quadra_buf_free(&eb);
+  return (int)code;
+}
+#else
 static const char *quadra_which(const char *name, const char *const *env, char *which_buf, size_t cap) {
   const char *path = 0;
   for (int i = 0; env[i]; i++)
@@ -587,3 +744,4 @@ int quadra_run(quadra_arena *a, const char *const *argv, const char *cwd, const 
   else quadra_buf_free(&eb);
   return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
 }
+#endif

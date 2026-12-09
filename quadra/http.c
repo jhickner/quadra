@@ -1,20 +1,65 @@
 #include "http.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#define poll WSAPoll
+typedef ULONG nfds_t;
+#define sock_close closesocket
+#define SOCKOPT(v) ((const char *)(v))
+#define SOCK_INPROGRESS (WSAGetLastError() == WSAEWOULDBLOCK)
+static void set_nb(int fd, int on) {
+  u_long m = (u_long)on;
+  ioctlsocket((SOCKET)fd, FIONBIO, &m);
+}
+static void net_init(void) {
+  WSADATA w;
+  WSAStartup(MAKEWORD(2, 2), &w);
+}
+static int wake_pair(int fd[2]) {
+  int ls = (int)socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int len = sizeof a;
+  if (bind((SOCKET)ls, (struct sockaddr *)&a, sizeof a) || listen((SOCKET)ls, 1) || getsockname((SOCKET)ls, (struct sockaddr *)&a, &len)) return -1;
+  fd[1] = (int)socket(AF_INET, SOCK_STREAM, 0);
+  if (connect((SOCKET)fd[1], (struct sockaddr *)&a, sizeof a)) return -1;
+  fd[0] = (int)accept((SOCKET)ls, 0, 0);
+  closesocket((SOCKET)ls);
+  return fd[0] < 0 ? -1 : 0;
+}
+#define wake_read(fd, b, n) recv((SOCKET)(fd), (b), (int)(n), 0)
+#define wake_write(fd, b, n) send((SOCKET)(fd), (b), (int)(n), 0)
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#define sock_close close
+#define SOCKOPT(v) (v)
+#define SOCK_INPROGRESS (errno == EINPROGRESS)
+static void set_nb(int fd, int on) { fcntl(fd, F_SETFL, on ? (fcntl(fd, F_GETFL) | O_NONBLOCK) : (fcntl(fd, F_GETFL) & ~O_NONBLOCK)); }
+static void net_init(void) {}
+static int wake_pair(int fd[2]) { return pipe(fd); }
+#define wake_read(fd, b, n) read((fd), (b), (n))
+#define wake_write(fd, b, n) write((fd), (b), (n))
+#endif
+#ifndef MSG_DONTWAIT
+#define MSG_DONTWAIT 0
+#endif
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -308,9 +353,9 @@ static int parse_head(quadra_req *r, quadra_arena *a, const char *p, size_t n) {
   const char *cl = qj_gs(r->headers, "content-length"), *te = qj_gs(r->headers, "transfer-encoding"), *cn = qj_gs(r->headers, "connection");
   r->content_length = cl ? atoll(cl) : 0;
   if (r->content_length < 0) return -1;
-  r->chunked_in = te && strcasestr(te, "chunked");
+  r->chunked_in = te && quadra_strcasestr(te, "chunked");
   if (r->chunked_in) r->content_length = 0;
-  r->keep_alive = http10 ? (cn && !strcasecmp(cn, "keep-alive")) : !(cn && strcasestr(cn, "close"));
+  r->keep_alive = http10 ? (cn && !strcasecmp(cn, "keep-alive")) : !(cn && quadra_strcasestr(cn, "close"));
   r->head_only = !strcmp(r->method, "HEAD");
   return 0;
 }
@@ -333,7 +378,7 @@ typedef struct {
 
 static void wake(pool *p) {
   char c = 1;
-  ssize_t k = write(p->wake[1], &c, 1);
+  ssize_t k = wake_write(p->wake[1], &c, 1);
   (void)k;
 }
 
@@ -373,7 +418,7 @@ static void serve_one(pool *p, quadra_ctx *x, quadra_conn_io *io) {
     if (header_end(io->in, io->in_n) < 0) break;
   }
   if (!keep) {
-    close(io->fd);
+    sock_close(io->fd);
     io->fd = -1;
   }
   io->last = quadra_now_ms();
@@ -412,12 +457,18 @@ static void on_stop(int s) {
 }
 
 int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
+  net_init();
+#ifdef _WIN32
+  signal(SIGTERM, on_stop);
+  signal(SIGINT, on_stop);
+#else
   signal(SIGPIPE, SIG_IGN);
   struct sigaction sa;
   memset(&sa, 0, sizeof sa);
   sa.sa_handler = on_stop;
   sigaction(SIGTERM, &sa, 0);
   sigaction(SIGINT, &sa, 0);
+#endif
   struct addrinfo hints = {0}, *ai = 0;
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -425,23 +476,23 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
   char port[16];
   snprintf(port, sizeof port, "%d", o->port);
   if (getaddrinfo(o->host, port, &hints, &ai)) return quadra_fail(e, 500, "cannot resolve %s", o->host);
-  int ls = socket(ai->ai_family, SOCK_STREAM, 0);
+  int ls = (int)socket(ai->ai_family, SOCK_STREAM, 0);
   int one = 1;
-  setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, SOCKOPT(&one), sizeof one);
   if (ls < 0 || bind(ls, ai->ai_addr, ai->ai_addrlen) || listen(ls, 512)) {
     freeaddrinfo(ai);
-    if (ls >= 0) close(ls);
+    if (ls >= 0) sock_close(ls);
     return quadra_fail(e, 500, "cannot listen on %s:%d: %s", o->host, o->port, strerror(errno));
   }
   freeaddrinfo(ai);
-  fcntl(ls, F_SETFL, fcntl(ls, F_GETFL) | O_NONBLOCK);
+  set_nb(ls, 1);
   pool p;
   memset(&p, 0, sizeof p);
   p.o = o;
   pthread_mutex_init(&p.mu, 0);
   pthread_cond_init(&p.cv, 0);
-  if (pipe(p.wake)) return quadra_fail(e, 500, "pipe: %s", strerror(errno));
-  fcntl(p.wake[0], F_SETFL, O_NONBLOCK);
+  if (wake_pair(p.wake)) return quadra_fail(e, 500, "wake pipe: %s", strerror(errno));
+  set_nb(p.wake[0], 1);
   int nw = o->workers > 0 ? o->workers : 16;
   pthread_t *th = calloc((size_t)nw, sizeof *th);
   if (!th) abort();
@@ -486,16 +537,15 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
     if (rc < 0 && errno != EINTR) break;
     if (pf[1].revents) {
       char buf[256];
-      while (read(p.wake[0], buf, sizeof buf) > 0) {
+      while (wake_read(p.wake[0], buf, sizeof buf) > 0) {
       }
     }
     if (pf[0].revents & POLLIN) {
       for (;;) {
-        int fd = accept(ls, 0, 0);
+        int fd = (int)accept(ls, 0, 0);
         if (fd < 0) break;
-        int fl = fcntl(fd, F_GETFL);
-        fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        set_nb(fd, 0);
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, SOCKOPT(&one), sizeof one);
 #ifdef SO_NOSIGPIPE
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
@@ -531,7 +581,7 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
         while (*pp && *pp != c) pp = &(*pp)->next;
         if (*pp) *pp = c->next;
         if (drop) {
-          close(c->fd);
+          sock_close(c->fd);
           free(c->in);
           free(c);
         } else {
@@ -556,10 +606,10 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
   o->app->stopping = 1;
   pthread_cond_broadcast(&o->app->cv);
   pthread_mutex_unlock(&o->app->mu);
-  close(ls);
+  sock_close(ls);
   for (quadra_conn_io *c = idle; c;) {
     quadra_conn_io *n = c->next;
-    close(c->fd);
+    sock_close(c->fd);
     free(c->in);
     free(c);
     c = n;
@@ -568,15 +618,15 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
   while (p.back) {
     quadra_conn_io *io = p.back;
     p.back = io->next;
-    if (io->fd >= 0) close(io->fd);
+    if (io->fd >= 0) sock_close(io->fd);
     free(io->in);
     free(io);
   }
   free(th);
   free(pf);
   free(map);
-  close(p.wake[0]);
-  close(p.wake[1]);
+  sock_close(p.wake[0]);
+  sock_close(p.wake[1]);
   return 0;
 }
 
@@ -619,21 +669,22 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
   struct addrinfo hints = {0}, *ai = 0;
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
+  net_init();
   if (getaddrinfo(host, port, &hints, &ai)) return quadra_fail(e, 503, "ConnectError: cannot resolve %s", host);
   int fd = -1;
   for (struct addrinfo *p = ai; p; p = p->ai_next) {
-    fd = socket(p->ai_family, SOCK_STREAM, 0);
+    fd = (int)socket(p->ai_family, SOCK_STREAM, 0);
     if (fd < 0) continue;
-    fcntl(fd, F_SETFL, O_NONBLOCK);
-    int r = connect(fd, p->ai_addr, p->ai_addrlen);
-    if (r && errno == EINPROGRESS && !wait_fd(fd, POLLOUT, timeout_ms)) {
+    set_nb(fd, 1);
+    int r = connect(fd, p->ai_addr, (int)p->ai_addrlen);
+    if (r && SOCK_INPROGRESS && !wait_fd(fd, POLLOUT, timeout_ms)) {
       int err = 0;
       socklen_t l = sizeof err;
-      getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &l);
+      getsockopt(fd, SOL_SOCKET, SO_ERROR, (void *)&err, &l);
       r = err ? -1 : 0;
     }
     if (!r) break;
-    close(fd);
+    sock_close(fd);
     fd = -1;
   }
   freeaddrinfo(ai);
@@ -680,7 +731,7 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
     }
     quadra_buf_putn(&resp, tmp, (size_t)k);
   }
-  close(fd);
+  sock_close(fd);
   if (bad) {
     quadra_buf_free(&resp);
     return quadra_fail(e, 503, bad == 2 ? "ReadTimeout: %s" : "ConnectError: %s", url);
@@ -702,7 +753,7 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
       while (*v == ' ') v++;
       out->ctype = quadra_trim(a, v);
     }
-    if (!strncasecmp(l, "transfer-encoding:", 18) && strcasestr(l, "chunked")) chunked = 1;
+    if (!strncasecmp(l, "transfer-encoding:", 18) && quadra_strcasestr(l, "chunked")) chunked = 1;
   }
   const char *b = resp.p + he;
   size_t bn = resp.n - (size_t)he;

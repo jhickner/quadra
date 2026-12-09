@@ -32,7 +32,7 @@ struct quadra_app {
   quadra_vectors *vectors;
   quadra_validator validator;
   quadra_embedder *embedder;
-  int do_register, pin_sync, force_pin, stopping;
+  int do_register, pin_sync, force_pin, stopping, workers;
   quadra_arena perm;
 };
 

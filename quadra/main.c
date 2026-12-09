@@ -88,7 +88,7 @@ static const char *env(const char *k, const char *d) {
 static int engines(void) {
   const char *v = getenv("ONTO_ENGINES");
   if (v && atoi(v) > 0) return atoi(v);
-  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  long n = quadra_ncpu();
   if (n < 4) n = 4;
   if (n > 32) n = 32;
   return (int)n;
@@ -315,6 +315,7 @@ int main(int argc, char **argv) {
     app = start(config, db, schema, 1, 1, flag(&a, "--accept-breaking"), &x, &jb);
     quadra_ctx_free(&x);
     int w = engines();
+    app->workers = w < 16 ? 16 : w;
     quadra_server_opts so = {opt(&a, "--host") ? opt(&a, "--host") : "127.0.0.1", opt(&a, "--port") ? atoi(opt(&a, "--port")) : 7480, w < 16 ? 16 : w,
                              quadra_api_handle, 0, app};
     quadra_err e = {0};
@@ -338,8 +339,8 @@ int main(int argc, char **argv) {
     const char *ex = opt(&a, "--example");
     if (ex && flag(&a, "--if-empty") && Q10(&x, "select 1 as x from vmeta where kind <> 'ontology' limit 1")) puts("dataset already holds data; seed skipped");
     else if (ex) {
-      char abs[4096];
-      const char *dir = realpath(ex, abs) ? abs : ex;
+      const char *dir = quadra_realpath(&x.a, ex);
+      if (!dir) dir = ex;
       qj *out = quadra_seed(&x, dir);
       quadra_mark(&x, "seed");
       quadra_buf b = {0};
@@ -365,8 +366,8 @@ int main(int argc, char **argv) {
     qj *paths = qj_arr(&x.a), *person = qj_obj(&x.a), *g = qj_arr(&x.a), *params = qj_obj(&x.a);
     quadra_buf names = {0};
     for (int k = 0; k < nf; k++) {
-      char abs[4096];
-      qj_push(paths, qj_str(&x.a, realpath(files[k], abs) ? abs : files[k]));
+      const char *ap = quadra_realpath(&x.a, files[k]);
+      qj_push(paths, qj_str(&x.a, ap ? ap : files[k]));
       const char *sl = strrchr(files[k], '/');
       quadra_buf_printf(&names, "%s%s", k ? " " : "", sl ? sl + 1 : files[k]);
     }

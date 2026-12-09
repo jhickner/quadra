@@ -31,7 +31,7 @@ def mcp_cmd():
 
 
 def engine_app():
-    return "quadra-%%" if MODE["server"] == "c" else "onto-engine-%%"
+    return "quadra-run:%%" if MODE["server"] == "c" else "onto-engine-%%"
 SHOTS = os.path.join(ROOT, "var", "pilot")
 T0 = "2026-11-11T16:00:00+00:00"
 GROUPS = ["api", "rules", "reindex", "notfound", "ui", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks"]
@@ -3492,17 +3492,22 @@ async def g_localonto(S):
 async def g_win(S):
     pid = S.procs["srv"].pid
     want = max(4, min(32, os.cpu_count() or 4))
-    ps = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine"], capture_output=True, text=True).stdout.split()
-    ro = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine.*--read-only"], capture_output=True, text=True).stdout.split()
-    n, nw = len(ro), len(ps) - len(ro)
-    check(n == want and nw == max(2, want // 4), f"win: the reader pool defaults to the CPU count, 4 to 32, writers to a quarter of it ({n} readers, want {want}; {nw} writers)")
+    if MODE["server"] == "c":
+        e = await j(await S.c.get("/api/admin/engines"))
+        check(e.get("workers") == max(16, want) and e.get("reader", {}).get("read_only") is True,
+              f"win: worker threads default to the CPU count, 4 to 32, at least 16, each with a read-only connection {e.get('workers')} want {max(16, want)}")
+    else:
+        ps = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine"], capture_output=True, text=True).stdout.split()
+        ro = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine.*--read-only"], capture_output=True, text=True).stdout.split()
+        n, nw = len(ro), len(ps) - len(ro)
+        check(n == want and nw == max(2, want // 4), f"win: the reader pool defaults to the CPU count, 4 to 32, writers to a quarter of it ({n} readers, want {want}; {nw} writers)")
     if not shutil.which("zig"):
         check(False, "win: zig available to cross-compile the Windows engine")
         return
     wb = os.path.join(ROOT, "build", "win")
     os.makedirs(os.path.join(wb, "lib"), exist_ok=True)
     names = set()
-    for d in ("engine", "vendor/sparql-c"):
+    for d in ("engine", "vendor/sparql-c", "quadra", "vendor/quadra-shacl"):
         for dp, _, fn in os.walk(os.path.join(ROOT, d)):
             for x in fn:
                 if x.endswith(".c"):
@@ -3513,12 +3518,14 @@ async def g_win(S):
     r = await asyncio.to_thread(subprocess.run, ["zig", "dlltool", "-d", os.path.join(wb, "pq.def"), "-l", os.path.join(wb, "lib", "libpq.a"), "-m", "i386:x86-64"],
                                 capture_output=True, text=True)
     check(r.returncode == 0, f"win: import library for libpq {r.stderr[-300:]}")
-    exe = os.path.join(wb, "bin", "onto-engine.exe")
-    if os.path.exists(exe):
-        os.remove(exe)
+    exes = [os.path.join(wb, "bin", n) for n in ("onto-engine.exe", "quadra.exe")]
+    for exe in exes:
+        if os.path.exists(exe):
+            os.remove(exe)
     r = await asyncio.to_thread(subprocess.run, ["make", "-s", "win"], cwd=ROOT, capture_output=True, text=True)
-    head = open(exe, "rb").read(2) if os.path.exists(exe) else b""
-    check(r.returncode == 0 and head == b"MZ", f"win: make win cross-compiles and links onto-engine.exe {r.returncode} {(r.stderr or r.stdout)[-600:]}")
+    for exe in exes:
+        head = open(exe, "rb").read(2) if os.path.exists(exe) else b""
+        check(r.returncode == 0 and head == b"MZ", f"win: make win cross-compiles and links {os.path.basename(exe)} {r.returncode} {(r.stderr or r.stdout)[-600:]}")
 
 
 SRV_GROUPS = ["gprefix", "localonto", "win"]
