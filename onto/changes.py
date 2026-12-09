@@ -1108,6 +1108,14 @@ class Changes:
                            (self.now(), kind, cid, head, origin, json.dumps(data or {})))
         self.a.notify()
 
+    async def card(self, cid):
+        c = await self.store.q1("select id, title, status, author, required, edit_hash from cs where id = %s", (cid,))
+        if not c:
+            return None
+        reqs, done, _ = await self.approval_state(c)
+        return {"id": c["id"], "ref": ref(c["id"]), "title": c["title"], "status": c["status"], "author": c["author"],
+                "author_name": (self.cfg.people.get(c["author"]) or {}).get("name", c["author"]), "required": reqs, "approved": done}
+
     async def view(self, cid, person, full=True):
         c = await self.get_row(cid)
         if not c:
