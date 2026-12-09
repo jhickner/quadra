@@ -192,7 +192,7 @@ function shellHtml() {
           <div class="wb-vchips" id="wbvchips"></div>
         </div>
         <div class="wb-mh"><div class="wb-mhl"><span class="wb-h">Semantic matches</span><span class="wb-ms mono" id="wbvcount"></span></div><button class="wb-link sm" id="wbvsort" type="button">Score ↓</button></div>
-        <div class="wb-matches" id="wbmatches"></div>
+        <div class="wb-matches" id="wbmatches" role="listbox" aria-label="Semantic matches"></div>
         <div class="wb-foot" id="wbvpager"></div>
       </div>
       <div id="wbvindexes" class="wb-vbody hidden"></div>
@@ -389,11 +389,23 @@ function bind() {
     W.vec.page = +b.dataset.pg;
     vecSearch();
   });
+  $('#wbout').addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-node]');
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openNode(a.dataset.node, null);
+  }, true);
   $('#wbmatches').addEventListener('click', (e) => {
     const m = e.target.closest('[data-m]');
     if (!m || e.target.closest('a')) return;
-    $$('#wbmatches .wb-match.sel').forEach((x) => x.classList.remove('sel'));
-    m.classList.add('sel');
+    openNode(m.dataset.m, m);
+  });
+  $('#wbmatches').addEventListener('keydown', (e) => {
+    const m = e.target.closest('[data-m]');
+    if (!m || e.target !== m) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNode(m.dataset.m, m); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const x = e.key === 'ArrowDown' ? m.nextElementSibling : m.previousElementSibling; if (x) { e.preventDefault(); x.focus(); } }
   });
 
   if (!window.__wbBound) {
@@ -793,43 +805,76 @@ function drawResults() {
   const rows = r.rows || [];
   if (W.view === 'json') {
     const js = { head: { vars }, results: { bindings: rows.map((row) => Object.fromEntries(vars.map((v, i) => [v, row[i]]).filter(([, c]) => c).map(([v, c]) => [v, c.kind === 'iri' ? { type: 'uri', value: c.iri } : { type: c.kind === 'literal' ? 'literal' : c.kind, value: cellRaw(c), ...(c.datatype ? { datatype: c.datatype } : {}), ...(c.lang ? { 'xml:lang': c.lang } : {}) }]))) } };
-    out.innerHTML = `<pre class="wb-json mono">${esc(JSON.stringify(js, null, 2))}</pre>`;
+    out.innerHTML = `<pre class="wb-json mono">${RdfFmt.json(js, { iri: (u, q) => `<a class="js-s js-iri" href="${esc(C.termHref(u))}" data-node="${esc(u)}" title="${esc(u)}">${q}</a>` })}</pre>`;
     return;
   }
-  if (W.view === 'graph') { out.innerHTML = graphSvg(vars, rows); return; }
+  if (W.view === 'graph') { drawGraph(out, vars, rows); return; }
   if (!rows.length) { out.innerHTML = '<div class="wb-none">0 rows</div>'; return; }
   const sorter = r.form === 'select';
   out.innerHTML = `<table class="wb-tbl mono"><thead><tr>${vars.map((v) => `<th>${sorter ? `<button data-sort="${esc(v)}">?${esc(v)}${W.sort && W.sort.v === v ? (W.sort.dir === 'asc' ? ' ↑' : ' ↓') : ''}</button>` : '?' + esc(v)}</th>`).join('')}</tr></thead><tbody>${rows.map((row, i) => `<tr data-i="${i}">${row.map((c, k) => `<td>${valHtml(c, k === 0)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
 }
 
-function graphSvg(vars, rows) {
+function graphPatterns(text) {
+  const body = text.replace(/#[^\n]*/g, '').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+  const pfx = {};
+  body.replace(/PREFIX\s+([\w-]*):\s*<([^>]*)>/gi, (m, p, u) => { pfx[p] = u; return m; });
+  const out = [];
+  const re = /\?(\w+)\s+(\?\w+|<[^>\s]*>|[A-Za-z][\w.-]*:[\w.-]*|:[\w.-]+|a)\s+\?(\w+)/g;
+  let m;
+  while ((m = re.exec(body))) {
+    const p = m[2];
+    const pv = p[0] === '?' ? p.slice(1) : null;
+    const lab = pv ? null : p === 'a' ? 'rdf:type' : p[0] === '<' ? qname(p.slice(1, -1)) : (pfx[p.split(':')[0]] != null ? p : p);
+    out.push({ s: m[1], pv, lab, o: m[3] });
+    re.lastIndex = m.index + m[0].length - m[3].length - 1;
+  }
+  return out;
+}
+
+function graphData(vars, rows, text) {
   const nodes = new Map();
   const edges = [];
-  const node = (c) => {
+  const groups = [];
+  const gIdx = new Map();
+  const grp = (name) => { if (!gIdx.has(name)) { gIdx.set(name, groups.length); groups.push({ label: name, c: groups.length }); } return gIdx.get(name); };
+  let lits = false;
+  const node = (c, col) => {
     if (!c) return null;
-    const key = c.kind === 'iri' ? c.iri : 'l:' + cellRaw(c);
-    if (!nodes.has(key)) nodes.set(key, { key, label: cellText(c), lit: c.kind !== 'iri', i: nodes.size });
-    return nodes.get(key);
+    const id = c.kind === 'iri' ? c.iri : 'l:' + cellRaw(c);
+    if (!nodes.has(id)) {
+      const lit = c.kind !== 'iri';
+      if (lit) lits = true;
+      nodes.set(id, { id, label: lit ? cellText(c) : (c.qname || qname(c.iri)), lit, g: lit ? 0 : grp('?' + col), href: lit ? null : C.termHref(c.iri) });
+    }
+    return nodes.get(id).id;
   };
+  const ix = Object.fromEntries(vars.map((v, i) => [v, i]));
+  const pats = graphPatterns(text || '').filter((p) => ix[p.s] != null && ix[p.o] != null && (!p.pv || ix[p.pv] != null));
   const triple = vars.length === 3 && rows.every((row) => !row[1] || row[1].kind === 'iri');
   for (const row of rows) {
-    if (triple) {
-      const a = node(row[0]); const b = node(row[2]);
-      if (a && b) edges.push([a, b, row[1] ? cellText(row[1]) : '']);
+    if (pats.length) {
+      for (const p of pats) {
+        const a = node(row[ix[p.s]], p.s), b = node(row[ix[p.o]], p.o);
+        const pc = p.pv ? row[ix[p.pv]] : null;
+        if (a && b) edges.push({ s: a, t: b, label: p.lab || (pc ? (pc.qname || qname(pc.iri || '')) || cellText(pc) : '') });
+      }
+    } else if (triple) {
+      const a = node(row[0], vars[0]), b = node(row[2], vars[2]);
+      if (a && b) edges.push({ s: a, t: b, label: row[1] ? (row[1].qname || qname(row[1].iri)) : '' });
     } else {
-      const a = node(row[0]);
-      for (let k = 1; k < row.length; k++) { const b = node(row[k]); if (a && b && a !== b) edges.push([a, b, '?' + vars[k]]); }
+      const a = node(row[0], vars[0]);
+      for (let k = 1; k < row.length; k++) { const b = node(row[k], vars[k]); if (a && b && a !== b) edges.push({ s: a, t: b, label: '' }); }
     }
   }
-  const list = [...nodes.values()];
-  if (!list.length) return '<div class="wb-none">0 rows</div>';
-  const N = list.length;
-  const R = Math.max(120, Math.min(900, N * 22));
-  const S = R * 2 + 240;
-  list.forEach((p, i) => { const a = (i / N) * Math.PI * 2 - Math.PI / 2; p.x = S / 2 + R * Math.cos(a); p.y = S / 2 + R * Math.sin(a); });
-  const e = edges.map(([a, b, l]) => `<g class="e"><line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"/>${l && N <= 40 ? `<text x="${((a.x + b.x) / 2).toFixed(1)}" y="${((a.y + b.y) / 2).toFixed(1)}">${esc(l)}</text>` : ''}</g>`).join('');
-  const v = list.map((p) => `<g class="v${p.lit ? ' lit' : ''}"><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${p.lit ? 4 : 6}"/><text x="${(p.x + 10).toFixed(1)}" y="${(p.y + 4).toFixed(1)}">${esc(p.label.length > 40 ? p.label.slice(0, 39) + '…' : p.label)}</text></g>`).join('');
-  return `<div class="wb-graph"><svg viewBox="0 0 ${S} ${S}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Graph">${e}${v}</svg></div>`;
+  if (lits) groups.push({ label: 'Literal', c: -1 });
+  return { nodes: [...nodes.values()], edges, groups };
+}
+
+function drawGraph(out, vars, rows) {
+  const d = graphData(vars, rows, (activeTab() || {}).text);
+  if (!d.nodes.length) { out.innerHTML = '<div class="wb-none">0 rows</div>'; return; }
+  out.innerHTML = '<div class="wb-graph"></div>';
+  QuadraGraph.mount(out.firstChild, d);
 }
 
 function catFilters(v) {
@@ -943,6 +988,14 @@ function catalogOpen(kind, u, el) {
   newTab(nm, text, true);
 }
 
+function openNode(u, el) {
+  W.vec.sel = u;
+  $$('#wbmatches .wb-match.sel').forEach((x) => { x.classList.remove('sel'); x.setAttribute('aria-selected', 'false'); });
+  if (el) { el.classList.add('sel'); el.setAttribute('aria-selected', 'true'); }
+  const v = iri(u);
+  newTab('Node ' + qname(u), `SELECT ?subject ?predicate ?object\nWHERE {\n  { VALUES ?subject { ${v} } ?subject ?predicate ?object }\n  UNION\n  { VALUES ?object { ${v} } ?subject ?predicate ?object }\n}\nORDER BY ?predicate ?subject ?object`, true);
+}
+
 async function vecInit() {
   drawVChips();
   try {
@@ -1054,7 +1107,8 @@ function drawMatches(r) {
     const c = row[0];
     const s = row[1] ? +row[1].value : 0;
     const name = c.qname || qname(c.iri);
-    return `<div class="wb-match${top && i === 0 ? ' first' : ''}" data-m="${esc(c.iri)}"><div class="l1"><a class="nm mono" href="${esc(C.termHref(c.iri))}" data-nav title="${esc(c.iri)}">${esc(name)}</a><span class="sc mono">${s.toFixed(2)}</span></div>${c.label && c.label !== name ? `<div class="l2">${esc(c.label)}</div>` : ''}</div>`;
+    const on = W.vec.sel === c.iri;
+    return `<div class="wb-match${top && i === 0 ? ' first' : ''}${on ? ' sel' : ''}" data-m="${esc(c.iri)}" tabindex="0" role="option" aria-selected="${on}"><div class="l1"><a class="nm mono" href="${esc(C.termHref(c.iri))}" data-nav title="${esc(c.iri)}">${esc(name)}</a><span class="sc mono">${s.toFixed(2)}</span></div>${c.label && c.label !== name ? `<div class="l2">${esc(c.label)}</div>` : ''}</div>`;
   }).join('') || '<div class="wb-none">0 matches</div>';
   pg.classList.remove('hidden');
   const pages = Math.max(1, Math.ceil(r.total / VPAGE));

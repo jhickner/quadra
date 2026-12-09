@@ -88,6 +88,12 @@
   --violet-bg: color-mix(in srgb, var(--violet) 16%, var(--panel));
   --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --js-k: var(--sx-var);
+  --js-s: var(--sx-str);
+  --js-n: var(--ic-pred);
+  --js-b: var(--sx-kw);
+  --js-p: var(--muted);
+  --js-iri: var(--sx-iri);
   --hl-k: var(--sx-kw);
   --hl-i: var(--sx-iri);
   --hl-px: var(--muted);
@@ -374,6 +380,7 @@ a.open { margin-left: 8px; font-size: 12px; font-weight: 500; color: var(--blue)
 .ed pre, .ed textarea { margin: 0; position: absolute; inset: 0; padding: 16px 16px 16px 8px; font-family: var(--mono); font-size: 13px; line-height: 22px; white-space: pre; overflow: auto; tab-size: 2; border: 0; }
 .ed pre { pointer-events: none; color: var(--text); }
 .ed textarea { background: transparent; color: transparent; caret-color: var(--ink); resize: none; outline: 0; }
+.js-k { color: var(--js-k); } .js-s { color: var(--js-s); } .js-n { color: var(--js-n); } .js-b { color: var(--js-b); font-weight: 500; } .js-p { color: var(--js-p); } a.js-iri { color: var(--js-iri); text-decoration: none; } a.js-iri:hover { text-decoration: underline; }
 .hl-k { color: var(--hl-k); font-weight: 500; } .hl-i, .hl-pn { color: var(--hl-i); } .hl-px { color: var(--hl-px); } .hl-pn .hl-px { color: var(--hl-px); } .hl-s { color: var(--hl-s); } .hl-l, .hl-l .hl-px { color: var(--hl-l); } .hl-n { color: var(--hl-l); } .hl-v { color: var(--hl-v); font-weight: 500; } .hl-c { color: var(--hl-c); font-style: italic; } .hl-u { color: var(--hl-u); } .hl-b { color: var(--hl-px); }
 .qerr { padding: 10px 24px; color: var(--red); font-size: 12px; font-family: var(--mono); border-bottom: 1px solid var(--line); background: var(--red-bg); }
 .rbar { height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 0 24px; border-bottom: 1px solid var(--line); }

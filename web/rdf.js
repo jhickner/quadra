@@ -162,5 +162,35 @@ function format(src, prefixes, turtle) {
   return { text, html };
 }
 
-window.RdfFmt = { tokens, highlight, format };
+function jsonHtml(v, opts) {
+  opts = opts || {};
+  const E = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const P = (x) => `<span class="js-p">${x}</span>`;
+  const str = (x) => `<span class="js-s">${E(JSON.stringify(x))}</span>`;
+  const out = [];
+  const walk = (x, ind, iriOk) => {
+    if (x === null) { out.push('<span class="js-b">null</span>'); return; }
+    if (typeof x === 'boolean') { out.push(`<span class="js-b">${x}</span>`); return; }
+    if (typeof x === 'number') { out.push(`<span class="js-n">${x}</span>`); return; }
+    if (typeof x === 'string') { out.push(iriOk && opts.iri ? opts.iri(x, E(JSON.stringify(x))) : str(x)); return; }
+    const pad = '  '.repeat(ind + 1), end = '  '.repeat(ind);
+    if (Array.isArray(x)) {
+      if (!x.length) { out.push(P('[]')); return; }
+      out.push(P('['), '\n');
+      x.forEach((y, i) => { out.push(pad); walk(y, ind + 1, false); out.push(i < x.length - 1 ? P(',') : '', '\n'); });
+      out.push(end, P(']'));
+      return;
+    }
+    const ks = Object.keys(x);
+    if (!ks.length) { out.push(P('{}')); return; }
+    const uri = x.type === 'uri' && typeof x.value === 'string';
+    out.push(P('{'), '\n');
+    ks.forEach((k, i) => { out.push(pad, `<span class="js-k">${E(JSON.stringify(k))}</span>`, P(':'), ' '); walk(x[k], ind + 1, uri && k === 'value'); out.push(i < ks.length - 1 ? P(',') : '', '\n'); });
+    out.push(end, P('}'));
+  };
+  walk(v, 0, false);
+  return out.join('');
+}
+
+window.RdfFmt = { tokens, highlight, format, json: jsonHtml };
 })();

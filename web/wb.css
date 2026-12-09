@@ -29,6 +29,23 @@
 .wb-switch button { flex: 1 1 0%; height: 32px; border-radius: 7px; color: var(--sub); font-size: 13px; font-weight: 500; }
 
 .wb-body { position: relative; flex: 1 1 0%; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) var(--wb-cat, clamp(300px, 26vw, 420px)) var(--wb-vec, clamp(320px, 29vw, 480px)); gap: var(--gap); }
+.wb-graph { position: absolute; inset: 0; }
+.qg { position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; }
+.qg canvas { position: absolute; inset: 0; display: block; cursor: grab; }
+.qg.grab canvas { cursor: grabbing; }
+.qg-ctl { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; box-shadow: 0 2px 8px var(--shadow); }
+.qg-ctl button { width: 34px; height: 30px; color: var(--sub); font-size: 15px; line-height: 1; }
+.qg-ctl button[data-z="fit"] { font-size: 11px; font-weight: 600; border-top: 1px solid var(--line); }
+.qg-ctl button[data-z="out"] { border-top: 1px solid var(--line); }
+.qg-ctl button:hover { background: var(--hover); color: var(--text); }
+.qg-key { position: absolute; left: 12px; top: 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; max-width: calc(100% - 70px); font-family: var(--mono); font-size: 11px; color: var(--sub); pointer-events: none; }
+.qg-key span { display: inline-flex; align-items: center; gap: 6px; background: color-mix(in srgb, var(--panel) 85%, transparent); border-radius: 4px; padding: 1px 4px; }
+.qg-key i { width: 8px; height: 8px; border-radius: 50%; }
+.qg-cnt { position: absolute; left: 12px; bottom: 10px; font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--panel) 85%, transparent); border-radius: 4px; padding: 1px 4px; pointer-events: none; }
+.qg-sel { position: absolute; right: 10px; bottom: 10px; max-width: calc(100% - 20px); display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); box-shadow: 0 2px 8px var(--shadow); font-size: 12px; }
+.qg-sel[hidden] { display: none; }
+.qg-sel .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.qg-sel .n { color: var(--muted); }
 .wb-rz { position: absolute; top: 0; width: 14px; margin-left: -7px; cursor: col-resize; z-index: 4; touch-action: none; outline: 0; }
 .wb-rz[hidden] { display: none; }
 .wb-rz::after { content: ""; position: absolute; left: 6px; width: 2px; top: 10px; bottom: 10px; border-radius: 1px; background: transparent; }
@@ -90,6 +107,7 @@
 .wb-seg button { padding: 5px 10px; font-size: 12px; line-height: 16px; color: var(--sub); }
 .wb-seg button.on { background: var(--text); color: var(--panel); }
 .wb-out { flex: 1 1 0%; min-height: 0; overflow: auto; padding: 0 16px; }
+.wb-out:has(> .wb-graph) { position: relative; padding: 0; overflow: hidden; min-height: 240px; }
 .wb-tbl { border-collapse: collapse; width: 100%; font-size: 12px; line-height: 16px; }
 .wb-tbl th { position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; font-weight: 400; color: var(--muted); height: 32px; padding: 0 16px 0 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .wb-tbl th button { color: var(--muted); font-family: var(--mono); font-size: 12px; }
@@ -106,13 +124,6 @@
 .wb-ask { padding: 16px 0; font-size: 14px; color: var(--accent); }
 .wb-none { padding: 16px 4px; color: var(--muted); font-size: 12px; }
 .wb-err { margin: 12px 0; padding: 10px 12px; border-radius: 8px; background: var(--red-bg); color: var(--red); font-size: 12px; line-height: 18px; white-space: pre-wrap; }
-.wb-graph { height: 100%; min-height: 240px; padding: 8px 0; }
-.wb-graph svg { width: 100%; height: 100%; display: block; }
-.wb-graph .e line { stroke: var(--line-strong); stroke-width: 1.2; }
-.wb-graph .e text { fill: var(--muted); font-family: var(--mono); font-size: 11px; text-anchor: middle; }
-.wb-graph .v circle { fill: var(--accent); }
-.wb-graph .v.lit circle { fill: var(--ic-ind); }
-.wb-graph .v text { fill: var(--text); font-family: var(--mono); font-size: 12px; }
 
 .wb-foot { height: 40px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 16px; border-top: 1px solid var(--line); }
 .wb-range { color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -181,9 +192,12 @@
 .wb-match .nm:hover { color: var(--accent); text-decoration: underline !important; }
 .wb-match .sc { background: var(--tint); color: var(--accent); border-radius: 5px; padding: 1px 7px; font-size: 11.5px; line-height: 14px; flex-shrink: 0; }
 .wb-match .l2 { color: var(--sub); font-size: 12.5px; line-height: 16px; }
-.wb-match.first, .wb-match.sel { background: var(--tint); }
-.wb-match.first .nm, .wb-match.sel .nm { color: var(--accent); }
-.wb-match.first .sc { background: var(--accent); color: var(--on-accent); }
+.wb-match { cursor: pointer; outline: 0; }
+.wb-match:focus-visible { border-color: var(--accent); }
+.wb-match.first { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+.wb-match.sel { background: var(--tint); border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.wb-match.sel .nm { color: var(--accent); font-weight: 600; }
+.wb-match.sel .sc { background: var(--accent); color: var(--on-accent); }
 .wb-idx { padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
 .wb-kv { display: flex; justify-content: space-between; gap: 12px; padding: 8px 4px; border-bottom: 1px solid var(--pill); color: var(--muted); font-size: 12px; }
 .wb-kv .mono { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

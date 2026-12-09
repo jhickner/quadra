@@ -2691,7 +2691,9 @@ async def g_wb_flow(browser, base, ce):
         js = json.loads(await pg.inner_text("#wbout .wb-json"))
         check(js["head"]["vars"] == ["s", "p", "o"] and len(js["results"]["bindings"]) == min(n_f, 50), "wb: JSON view shows SPARQL JSON bindings")
         await pg.click("#wbview [data-v=graph]")
-        check(await pg.locator("#wbout svg .v").count() >= 2 and await pg.locator("#wbout svg .e").count() >= 1, "wb: Graph view draws nodes and edges")
+        await pg.wait_for_selector("#wbout .wb-graph canvas")
+        gs = await pg.evaluate("document.querySelector('#wbout .wb-graph').__qg.state()")
+        check(gs["shown"] >= 2 and gs["edges"] >= 1 and all(l and not l.startswith("?") for l in gs["labels"]), f"wb: Graph view draws nodes and predicate-labelled edges {gs['labels'][:4]}")
         await pg.click("#wbview [data-v=table]")
         async with pg.expect_download() as dl:
             await pg.click("#wbcsv")
@@ -2723,6 +2725,21 @@ async def g_wb_flow(browser, base, ce):
             check(ids[:2] and {i.rsplit("/", 1)[1] for i in ids[:2]} == {"T-1001", "T-1002"} and sc == sorted(sc, reverse=True) and vt >= len(ids),
                   f"wb: vector search ranks the rail tickets first by quadra:similar() {ids[:3]} {sc[:3]}")
             check(await pg.locator("#wbmatches .wb-match.first").count() == 1, "wb: the best match is marked")
+            s = await pseq(pg, "query")
+            await pg.click("#wbmatches .wb-match >> nth=0 >> .sc")
+            await wait_p(pg, "query", s)
+            nm0 = (ids[0].rsplit("/", 1)[1])
+            tab = await pg.inner_text("#wbtabs .wb-tab.on .nm")
+            cells = await wb_cells(pg) + await wb_cells(pg, 2)
+            check(tab.startswith("Node ") and nm0 in tab and len(cells) > 0 and any(nm0 in x for x in cells) and await pg.locator("#wbmatches .wb-match.sel").count() == 1,
+                  f"wb: clicking a match opens its node triples in a query tab and selects the row {tab} {len(cells)}")
+            s = await pseq(pg, "query")
+            await pg.focus("#wbmatches .wb-match >> nth=1")
+            await pg.keyboard.press("Enter")
+            await wait_p(pg, "query", s)
+            nm1 = ids[1].rsplit("/", 1)[1]
+            check(nm1 in await pg.inner_text("#wbtabs .wb-tab.on .nm") and await pg.get_attribute("#wbmatches .wb-match >> nth=1", "aria-selected") == "true", "wb: Enter on a focused match opens its node")
+            await pg.screenshot(path=os.path.join(SHOTS, "wb", "match-select-1440.png"))
             s = await pseq(pg, "vector")
             await pg.click("#wbvsort")
             await wait_p(pg, "vector", s)
@@ -2923,6 +2940,108 @@ async def g_wb_cols(browser, base, theme, w, h):
         await ctx.close()
 
 
+WBQG = "document.querySelector('#wbout .wb-graph').__qg.state()"
+
+
+async def g_wb_graph(browser, base, theme, w, h):
+    ctx = await browser.new_context(viewport={"width": w, "height": h}, has_touch=w < 820)
+    ctx.set_default_timeout(8000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-ce-lead", "url": base}])
+    await ctx.add_init_script(f"if (!sessionStorage.getItem('pilot-init')) {{ sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.theme', '{theme}'); }}")
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    tag = f"wb graph {theme} {w}"
+    try:
+        await wb_open(pg, base)
+        s = await pseq(pg, "query")
+        await pg.fill("#wbsrc", "SELECT ?subject ?object WHERE { ?subject a ?object } LIMIT 40")
+        await pg.click("#wbrun")
+        await wait_p(pg, "query", s)
+        await pg.click("#wbview [data-v=graph]")
+        await pg.wait_for_selector("#wbout .wb-graph canvas")
+        a = await pg.evaluate(WBQG)
+        bw, bh = a["box"][2] - a["box"][0], a["box"][3] - a["box"][1]
+        check(a["labels"] == ["rdf:type"], f"{tag}: edges carry the query predicate {a['labels']}")
+        check(not a["moved"] and (bw >= a["w"] * 0.45 or bh >= a["h"] * 0.45) and a["box"][0] >= 0 and a["box"][1] >= 0 and a["box"][2] <= a["w"] and a["box"][3] <= a["h"], f"{tag}: the layout fits and fills the panel {a['box']} {a['w']}x{a['h']}")
+        cb = await pg.locator("#wbout .wb-graph canvas").bounding_box()
+        empty = await pg.evaluate("""([s]) => { const pts = Object.values(s.nodes); let best = null, bd = 0; for (let x = 20; x < s.w - 60; x += 10) for (let y = 40; y < s.h - 40; y += 10) { const d = Math.min(...pts.map(([px, py]) => Math.hypot(px - x, py - y))); if (d > bd) { bd = d; best = [x, y]; } } return best; }""", [a])
+        ex, ey = cb["x"] + empty[0], cb["y"] + empty[1]
+        if w >= 820:
+            await pg.mouse.move(ex, ey)
+            await pg.mouse.down()
+            await pg.mouse.move(ex + 60, ey + 30, steps=4)
+            await pg.mouse.up()
+        else:
+            cdp = await ctx.new_cdp_session(pg)
+            await cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": ex, "y": ey}]})
+            for i in range(1, 5):
+                await cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": ex + 15 * i, "y": ey + 7.5 * i}]})
+            await cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        b = await pg.evaluate(WBQG)
+        check(abs(b["tx"] - a["tx"] - 60) < 2 and abs(b["ty"] - a["ty"] - 30) < 2 and b["k"] == a["k"], f"{tag}: dragging the background pans {a['tx']:.0f},{a['ty']:.0f} -> {b['tx']:.0f},{b['ty']:.0f}")
+        nid = max(b["nodes"], key=lambda k: (b["nodes"][k][1], k))
+        nx, ny = b["nodes"][nid]
+        other = next(k for k in b["nodes"] if k != nid)
+        await pg.mouse.move(cb["x"] + nx, cb["y"] + ny)
+        await pg.mouse.down()
+        await pg.mouse.move(cb["x"] + nx + 40, cb["y"] + ny - 30, steps=4)
+        await pg.mouse.up()
+        c = await pg.evaluate(WBQG)
+        check(abs(c["nodes"][nid][0] - nx - 40) < 2 and abs(c["nodes"][nid][1] - ny + 30) < 2 and c["nodes"][other] == b["nodes"][other] and c["tx"] == b["tx"], f"{tag}: dragging a node moves only that node")
+        if w >= 820:
+            await pg.mouse.move(cb["x"] + cb["width"] / 2, cb["y"] + cb["height"] / 2)
+            await pg.mouse.wheel(0, -400)
+            d = await pg.evaluate(WBQG)
+            check(d["k"] > c["k"] * 1.5, f"{tag}: the wheel zooms in {c['k']:.2f} -> {d['k']:.2f}")
+        else:
+            mx, my = cb["x"] + cb["width"] / 2, cb["y"] + cb["height"] / 2
+            await cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": mx - 30, "y": my, "id": 1}, {"x": mx + 30, "y": my, "id": 2}]})
+            for i in range(1, 5):
+                await cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": mx - 30 - 7.5 * i, "y": my, "id": 1}, {"x": mx + 30 + 7.5 * i, "y": my, "id": 2}]})
+            await cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            d = await pg.evaluate(WBQG)
+            check(abs(d["k"] / c["k"] - 2) < 0.1, f"{tag}: pinch zooms {c['k']:.2f} -> {d['k']:.2f}")
+        await pg.click("#wbout .qg-ctl [data-z=in]")
+        e = await pg.evaluate(WBQG)
+        check(abs(e["k"] / d["k"] - 1.4) < 0.01, f"{tag}: + zooms in")
+        await pg.click("#wbout .qg-ctl [data-z=out]")
+        e2 = await pg.evaluate(WBQG)
+        check(abs(e2["k"] - d["k"]) < 1e-6, f"{tag}: − zooms out")
+        if e2["k"] < 1:
+            for _ in range(6):
+                if (await pg.evaluate(WBQG))["k"] >= 1:
+                    break
+                await pg.click("#wbout .qg-ctl [data-z=in]")
+        z = await pg.evaluate(WBQG)
+        check(z["nodeLabels"] > 0, f"{tag}: node labels show when zoomed in ({z['nodeLabels']})")
+        await pg.click("#wbout .qg-ctl [data-z=fit]")
+        f = await pg.evaluate(WBQG)
+        check(not f["moved"] and f["box"][0] >= 0 and f["box"][2] <= f["w"] and f["box"][3] <= f["h"], f"{tag}: Fit brings every node back into view")
+        ox, oy = f["nodes"][other]
+        await pg.mouse.click(cb["x"] + ox, cb["y"] + oy)
+        g = await pg.evaluate(WBQG)
+        check(g["sel"] == other and await pg.locator("#wbout .qg-sel a[data-nav]").count() == 1, f"{tag}: clicking a node selects it {g['sel']}")
+        await pg.screenshot(path=os.path.join(SHOTS, "wb", f"graph-{w}-{theme}.png"))
+        await pg.click("#wbview [data-v=json]")
+        await pg.wait_for_selector("#wbout .wb-json .js-k")
+        kinds = await pg.evaluate("Object.fromEntries(['js-k', 'js-s', 'js-p', 'js-iri'].map((c) => [c, document.querySelectorAll('#wbout .wb-json .' + c).length]))")
+        cols = await pg.evaluate("[...new Set(['.js-k', '.js-s', '.js-p', 'a.js-iri'].map((c) => getComputedStyle(document.querySelector('#wbout .wb-json ' + c)).color))].length")
+        check(all(kinds.values()) and cols == 4, f"wb json {theme} {w}: keys, strings, punctuation and IRIs are highlighted in distinct colors {kinds} {cols}")
+        if w == 1440:
+            ct = await pg.evaluate(WB_CONTRAST_JS)
+            check(ct["n"] > 0 and not ct["fails"], f"wb json {theme} {w}: highlighted JSON meets WCAG AA {ct['fails'][:4]}")
+        await pg.screenshot(path=os.path.join(SHOTS, "wb", f"json-{w}-{theme}.png"))
+        u = await pg.get_attribute("#wbout a.js-iri >> nth=0", "data-node")
+        s = await pseq(pg, "query")
+        await pg.click("#wbout a.js-iri >> nth=0")
+        await wait_p(pg, "query", s)
+        check((await pg.inner_text("#wbtabs .wb-tab.on .nm")).startswith("Node ") and u.rsplit("/", 1)[-1].rsplit("#", 1)[-1] in await pg.inner_text("#wbtabs .wb-tab.on .nm"), f"wb json {theme} {w}: an IRI value opens its node tab {u}")
+        check(not errs, f"{tag}: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
 async def g_wb(T):
     from playwright.async_api import async_playwright
     import base64
@@ -2936,7 +3055,7 @@ async def g_wb(T):
         rl = await j(await ce.get("/api/rules"))
         check(cs["items"] and rl["items"], f"wb forms: CE has an open change set and a rule {len(cs['items'])} {len(rl['items'])}")
         refs = {"cs": cs["items"][0]["ref"], "rule": rl["items"][0]["ref"]}
-        jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h, refs) for th in ("dark", "light") for (w, h) in WB_SIZES] + [g_wb_cols(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES + [(1280, 800), (1366, 768)]]
+        jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h, refs) for th in ("dark", "light") for (w, h) in WB_SIZES] + [g_wb_cols(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES + [(1280, 800), (1366, 768)]] + [g_wb_graph(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES]
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
             if isinstance(r, Exception):
