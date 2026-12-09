@@ -7259,7 +7259,7 @@ async def main():
     if qgroups:
         runners.append(guard("query", run_query(qgroups, a.db, a.port + 400)))
     if "qperf" in groups:
-        runners.append(guard("qperf", run_qperf(["qperf"], a.db, a.port + 1000)))
+        runners.append(guard("qperf", run_qperf(["qperf"], a.db, a.port + 1100)))
     agroups = [g for g in groups if g in AUTH_GROUPS]
     if agroups:
         runners.append(guard("auth", run_auth(agroups, a.db, a.port + 700)))
