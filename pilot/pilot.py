@@ -3694,6 +3694,12 @@ class GView:
         r = await j(await self.c.post("/api/query", json={"query": text, "size": 1}))
         return int(r["rows"][0][0]["value"]) if r.get("rows") else None
 
+    async def hood(self, u, ex):
+        f = " && ".join(f"?x != <{e}>" for e in ex)
+        q = f"SELECT ?p ?d (COUNT(DISTINCT ?x) AS ?n) WHERE {{ {{ <{u}> ?p ?x FILTER(isIRI(?x) && ?p != {RDF_T}) BIND(\"out\" AS ?d) }} UNION {{ ?x ?p <{u}> BIND(\"in\" AS ?d) }} FILTER({f}) }} GROUP BY ?p ?d"
+        r = await j(await self.c.post("/api/query", json={"query": q, "size": 300}))
+        return {f"{row[1]['value']} {row[0]['iri']}": int(row[2]["value"]) for row in r.get("rows", [])}
+
 
 async def gv_ctx(browser, base, w, h, theme):
     ctx = await browser.new_context(viewport={"width": w, "height": h})
@@ -3919,6 +3925,66 @@ async def g_gv_narrow(browser, G):
         await ctx.close()
 
 
+GV_LASTCOL_JS = "(sel) => { const c = [...document.querySelectorAll(sel)].pop(); return c ? Object.fromEntries([...c.querySelectorAll('.gv-cg')].map((b) => [b.dataset.key, +b.querySelector('.n').textContent.replace(/,/g, '')])) : null; }"
+GV_PICKS_JS = "() => { const c = [...document.querySelectorAll('.gv-col.gv-lst')].pop(); return c ? { picks: [...c.querySelectorAll('[data-pick]')].map((b) => b.dataset.pick), head: +c.querySelector('.gv-hopl span:last-child').textContent.replace(/,/g, ''), foot: c.querySelector('.gv-colf .mono').textContent } : null; }"
+
+
+async def g_gv_cycle(browser, G, theme, w, h):
+    ctx, pg, errs = await gv_ctx(browser, G.base, w, h, theme)
+    tag = f"gview cycle {theme} {w}"
+    K = lambda d, p: GV_K(d, GV_FW + p)
+    T0 = GV_M + "ticket/T-1000"
+    F0 = GV_M + "feature-00"
+    ALT = GV_C + GV_FNS[0]
+    lastnd = lambda: pg.evaluate(GV_LASTCOL_JS, ".gv-col.gv-nd")
+    async def path_ok(want_len):
+        st = await gv_st(pg)
+        nodes = [c["iri"] for c in st["cols"] if not c.get("key")]
+        names = await pg.eval_on_selector_all(".gv-path .gv-pn", "els => els.map((e) => e.textContent)")
+        check(len(nodes) == want_len and len(set(nodes)) == len(nodes) and len(set(names)) == len(names), f"{tag}: the path holds each node once {nodes} {names}")
+        return st
+    try:
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": "c"}))
+        await gv_do(pg, lambda: pg.click(f".gv-cg[data-key='{K('out', 'implementedBy')}']"))
+        await gv_do(pg, lambda: pg.click(f".gv-ci[data-pick='{GV_STEP}']"))
+        got, want = await lastnd(), await G.hood(GV_STEP, [GV_F, GV_STEP])
+        check(K("in", "implementedBy") not in got and got == want, f"{tag}: the hop-2 column hides the predicate back to the focus and counts the rest {got} want {want}")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-nd[data-ci='2'] .gv-cg[data-key='{K('in', 'affects')}']"))
+        L = await pg.evaluate(GV_PICKS_JS)
+        check(GV_F not in L["picks"] and GV_STEP not in L["picks"] and L["head"] == want[K("in", "affects")] and L["foot"].endswith(f"of {want[K('in', 'affects')]:,}"), f"{tag}: the list leaves out path nodes and its counts match {L['head']} {L['foot']!r}")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-lst .gv-ci[data-pick='{T0}']"))
+        got, want = await lastnd(), await G.hood(T0, [GV_F, GV_STEP, T0])
+        check(got == want and want.get(K("out", "affects")) == 1, f"{tag}: the hop-3 column counts only nodes off the path {got} want {want}")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-nd[data-ci='4'] .gv-cg[data-key='{K('out', 'affects')}']"))
+        L = await pg.evaluate(GV_PICKS_JS)
+        check(L["picks"] == [F0] and L["head"] == 1, f"{tag}: the hop-3 list offers no path node {L}")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-lst .gv-ci[data-pick='{F0}']"))
+        await path_ok(4)
+        await pg.screenshot(path=os.path.join(SHOTS, "gv", f"cpath-{w}-{theme}.png"))
+        if w == 1440 and theme == "dark":
+            await gv_do(pg, lambda: pg.click("#gvsparql"), "wb")
+            src = await pg.input_value("#wbsrc")
+            r = await j(await G.c.post("/api/query", json={"query": src, "size": 100}))
+            rows = r.get("rows") or []
+            dup = [x for x in rows if len({c.get("iri") for c in x}) != len(x)]
+            check("FILTER(" in src and rows and not dup, f"gview cycle: the path query returns only paths without repeats {len(rows)} rows, {len(dup)} with repeats")
+            await pg.evaluate(f"() => {{ const s = JSON.parse(localStorage.getItem('quadra.gv')); s.cols = s.cols.concat([{{ iri: '{F0}', key: 'in {GV_FW}affects', page: 0 }}, {{ iri: '{T0}' }}]); localStorage.setItem('quadra.gv', JSON.stringify(s)); }}")
+            await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": "c"}))
+            await path_ok(4)
+        if w >= 820:
+            await gv_do(pg, lambda: pg.click(f".gv-col.gv-lst[data-ci='1'] .gv-ci[data-pick='{ALT}']"))
+        else:
+            for _ in range(5):
+                await gv_do(pg, lambda: pg.click(".gv-path [data-back]"))
+            await gv_do(pg, lambda: pg.click(f".gv-col.gv-lst .gv-ci[data-pick='{ALT}']"))
+        st = await path_ok(2)
+        got, want = await lastnd(), await G.hood(ALT, [GV_F, ALT])
+        check(len(st["cols"]) == 3 and got == want, f"{tag}: changing an earlier pick drops later columns and recounts {len(st['cols'])} {got} want {want}")
+        check(not errs, f"{tag}: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
 async def g_gv_empty(browser, G, w, h):
     ctx, pg, errs = await gv_ctx(browser, G.ebase, w, h, "dark")
     tag = f"gview empty {w}"
@@ -3960,9 +4026,11 @@ async def g_gview(G):
     e = await j(await G.E.as_("dev-admin").get("/api/graphs"))
     check(sum(x.get("triples", 0) for x in e.get("items", [])) == 0, "gview: the empty server holds 0 triples")
     step = await G.count(f"SELECT (COUNT(*) AS ?n) WHERE {{ {{ <{GV_STEP}> ?p ?x FILTER(isIRI(?x) && ?p != {RDF_T}) }} UNION {{ ?x ?p <{GV_STEP}> }} }}")
+    stepc = await G.count(f"SELECT (COUNT(*) AS ?n) WHERE {{ {{ <{GV_STEP}> ?p ?x FILTER(isIRI(?x) && ?p != {RDF_T}) }} UNION {{ ?x ?p <{GV_STEP}> }} FILTER(?x != <{GV_F}>) }}")
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
-        jobs = [g_gv_mode(browser, G, m, th, w, h, step) for m in ("a", "b", "c") for th in ("dark", "light") for (w, h) in GV_SIZES]
+        jobs = [g_gv_mode(browser, G, m, th, w, h, stepc if m == "c" else step) for m in ("a", "b", "c") for th in ("dark", "light") for (w, h) in GV_SIZES]
+        jobs += [g_gv_cycle(browser, G, th, w, h) for th in ("dark", "light") for (w, h) in ((1440, 900), (390, 844))]
         jobs += [g_gv_flow(browser, G), g_gv_narrow(browser, G)] + [g_gv_empty(browser, G, w, h) for (w, h) in ((1440, 900), (390, 844))]
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
