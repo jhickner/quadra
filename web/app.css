@@ -442,6 +442,10 @@ table.res td a { color: var(--blue); }
 .login { margin: auto; width: 360px; max-width: calc(100% - 32px); display: flex; flex-direction: column; gap: 16px; }
 .login .who { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; text-align: left; width: 100%; }
 .login .who:hover { border-color: var(--blue); }
+.login-form { display: flex; flex-direction: column; gap: 14px; }
+.login-form .btn { width: 100%; }
+.login-form .err:empty { display: none; }
+.login-fx { display: flex; flex-direction: column; gap: 8px; }
 table.plain { width: 100%; border-collapse: collapse; }
 table.plain th { text-align: left; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 500; padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); }
 table.plain td { padding: 11px 16px 11px 0; border-bottom: 1px solid var(--line-2); font-size: 13px; vertical-align: top; }

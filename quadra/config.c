@@ -313,6 +313,8 @@ const char *quadra_cfg_default_status(quadra_config *c, const qj *g) {
 }
 
 qj *quadra_cfg_role_of(quadra_config *c, const qj *p) {
+  qj *m = qj_get(p, "_role");
+  if (qj_is(m, QJ_OBJ)) return m;
   qj *r = qj_get(c->roles, S(p, "role", ""));
   return r ? r : c->default_role;
 }
@@ -375,7 +377,9 @@ qj *quadra_cfg_limits_for(quadra_config *c, quadra_arena *a, const qj *p) {
 }
 
 qj *quadra_cfg_mcp_for(quadra_config *c, quadra_arena *a, const qj *p) {
-  qj *m = qj_get(c->mcp, S(p, "role", ""));
+  qj *m = qj_get(p, "_mcp");
+  if (qj_is(m, QJ_OBJ)) return m;
+  m = qj_get(c->mcp, S(p, "role", ""));
   if (!qj_truthy(m)) m = qj_get(c->mcp, quadra_cfg_kind_of(c, p));
   if (qj_truthy(m)) return m;
   m = qj_obj(a);
@@ -556,24 +560,6 @@ quadra_config *quadra_config_parse(const char *text0, const char *path, quadra_e
   }
   for (int i = 0; i < c->people->n; i++)
     if (qj_gs(c->people->v[i], "token")) qj_set(c->tokens, qj_gs(c->people->v[i], "token"), c->people->v[i]);
-  if (!c->tokens->n) {
-    qj *op = qj_obj(a), *g = qj_arr(a);
-    qj_push(g, qj_str(a, c->board));
-    qj_set(op, "id", qj_str(a, "admin"));
-    qj_set(op, "name", qj_str(a, "Admin"));
-    qj_set(op, "role", qj_str(a, "admin"));
-    qj_set(op, "groups", g);
-    if (!qj_get(c->roles, "admin")) {
-      qj *r = qj_obj(a), *can = qj_arr(a);
-      const char *cs[] = {"propose", "approve", "comment", "release", "attach", "checks"};
-      for (int i = 0; i < 6; i++) qj_push(can, qj_str(a, cs[i]));
-      qj_set(r, "kind", qj_str(a, "human"));
-      qj_set(r, "can", can);
-      qj_set(c->roles, "admin", r);
-    }
-    if (!qj_get(c->people, "admin")) qj_set(c->people, "admin", op);
-    c->open_person = op;
-  }
   c->approval_rules = L(qj_get(raw, "approval_rules"), a);
   c->standing_rules = O(qj_get(raw, "standing_rules"), a);
   c->required_checks = L(qj_get(raw, "required_checks"), a);

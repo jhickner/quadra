@@ -285,3 +285,60 @@ create table if not exists vec_import (
   unchanged bigint not null default 0,
   rejected bigint not null default 0
 );
+
+alter table audit add column if not exists detail text not null default '';
+
+create table if not exists auth_user (
+  id text primary key,
+  name text not null default '',
+  title text not null default '',
+  kind text not null default 'human',
+  roles text[] not null default '{}',
+  groups text[] not null default '{}',
+  password text,
+  disabled boolean not null default false,
+  unlocked timestamptz,
+  last_login timestamptz,
+  created timestamptz not null,
+  updated timestamptz not null,
+  created_by text not null default ''
+);
+
+create table if not exists auth_session (
+  hash text primary key,
+  user_id text not null references auth_user (id) on delete cascade,
+  created timestamptz not null,
+  seen timestamptz not null,
+  expires timestamptz not null,
+  ip text not null default ''
+);
+create index if not exists auth_session_user on auth_session (user_id);
+
+create table if not exists auth_token (
+  id bigserial primary key,
+  hash text not null unique,
+  user_id text not null references auth_user (id) on delete cascade,
+  name text not null,
+  roles text[] not null default '{}',
+  created timestamptz not null,
+  expires timestamptz,
+  last_used timestamptz,
+  revoked timestamptz,
+  created_by text not null default ''
+);
+create index if not exists auth_token_user on auth_token (user_id);
+
+create table if not exists auth_attempt (
+  at timestamptz not null,
+  username text not null,
+  ip text not null default '',
+  ok boolean not null
+);
+create index if not exists auth_attempt_user on auth_attempt (username, at desc);
+create index if not exists auth_attempt_ip on auth_attempt (ip, at desc);
+
+create table if not exists auth_setup (
+  id integer primary key check (id = 1),
+  at timestamptz not null,
+  user_id text not null
+);

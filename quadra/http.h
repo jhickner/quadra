@@ -34,6 +34,7 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e);
 void quadra_server_stop(void);
 
 const char *quadra_req_header(const quadra_req *r, const char *name);
+const char *quadra_req_peer(const quadra_req *r);
 const char *quadra_req_param(const quadra_req *r, const char *name);
 qj *quadra_req_params(const quadra_req *r, const char *name);
 int quadra_req_body(quadra_req *r, quadra_arena *a, quadra_err *e);

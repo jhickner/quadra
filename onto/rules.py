@@ -80,17 +80,23 @@ def specificity(r):
             1 if r["change_class"] != "all" else 0)
 
 
+def roles_of(p):
+    if p.get("roles") is not None:
+        return list(p["roles"])
+    return [p["role"]] if p.get("role") else []
+
+
 def writer_ok(r, person, kind):
     if r["writer_kinds"] and kind not in r["writer_kinds"]:
         return False
-    if r["writers"] and person["id"] not in r["writers"] and person.get("role") not in r["writers"]:
+    if r["writers"] and person["id"] not in r["writers"] and not any(x in r["writers"] for x in roles_of(person)):
         return False
     return True
 
 
 def agent_may_decide(r, person):
     al = r.get("agent_approvers") or []
-    return person["id"] in al or (person.get("role") or "") in al or "*" in al
+    return person["id"] in al or any(x in al for x in roles_of(person)) or "*" in al
 
 
 def class_ok(r, cls):

@@ -39,11 +39,6 @@ class Config:
         self.roles = c.get("roles", {}) or {}
         self.people = {p["id"]: p for p in c.get("people", []) or []}
         self.tokens = {p["token"]: p for p in self.people.values() if p.get("token")}
-        self.open_person = None
-        if not self.tokens:
-            self.open_person = {"id": "admin", "name": "Admin", "role": "admin", "groups": [self.board]}
-            self.roles.setdefault("admin", {"kind": "human", "can": ["propose", "approve", "comment", "release", "attach", "checks"]})
-            self.people.setdefault("admin", self.open_person)
         self.approval_rules = c.get("approval_rules", []) or []
         self.standing_rules = c.get("standing_rules", {}) or {}
         self.required_checks = c.get("required_checks", []) or []
@@ -211,6 +206,8 @@ class Config:
         return (self.modules.get(graph["module"]) or {}).get("default_status", "provisional")
 
     def role_of(self, person):
+        if person.get("_role"):
+            return person["_role"]
         return self.roles.get(person.get("role"), {"kind": "human", "can": []})
 
     def kind_of(self, person):
@@ -240,6 +237,8 @@ class Config:
         return d
 
     def mcp_for(self, person):
+        if person.get("_mcp"):
+            return person["_mcp"]
         return self.mcp.get(person.get("role")) or self.mcp.get(self.kind_of(person)) or {"tools": [], "sparql_update": False}
 
     def public(self):

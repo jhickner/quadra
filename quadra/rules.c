@@ -152,10 +152,19 @@ void quadra_rules_seed(quadra_ctx *x) {
     qj_text(A_, out), now);
 }
 
+static int any_role_in(const qj *list, const qj *person) {
+  qj *rs = qj_get(person, "roles"), *v;
+  if (qj_is(rs, QJ_ARR)) {
+    QJ_EACH(i, v, rs) if (qj_s(v) && qj_has_str(list, qj_s(v))) return 1;
+    return 0;
+  }
+  const char *role = qj_gs(person, "role");
+  return role && qj_has_str(list, role);
+}
+
 int quadra_agent_may_decide(const qj *r, const qj *person) {
   qj *al = qj_get(r, "agent_approvers");
-  const char *role = qj_gs(person, "role");
-  return qj_has_str(al, qj_gs(person, "id")) || qj_has_str(al, role ? role : "") || qj_has_str(al, "*");
+  return qj_has_str(al, qj_gs(person, "id")) || any_role_in(al, person) || qj_has_str(al, "*");
 }
 
 static int class_ok(const qj *r, const char *cls) {
@@ -167,8 +176,7 @@ static int class_ok(const qj *r, const char *cls) {
 static int writer_ok(const qj *r, const qj *person, const char *kind) {
   if (qj_len(qj_get(r, "writer_kinds")) && !qj_has_str(qj_get(r, "writer_kinds"), kind)) return 0;
   qj *w = qj_get(r, "writers");
-  const char *role = qj_gs(person, "role");
-  if (qj_len(w) && !qj_has_str(w, qj_gs(person, "id")) && !(role && qj_has_str(w, role))) return 0;
+  if (qj_len(w) && !qj_has_str(w, qj_gs(person, "id")) && !any_role_in(w, person)) return 0;
   return 1;
 }
 

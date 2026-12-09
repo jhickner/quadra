@@ -33,6 +33,11 @@ struct quadra_app {
   quadra_validator validator;
   quadra_embedder *embedder;
   int do_register, pin_sync, force_pin, stopping, workers;
+  struct {
+    int none, min_pw, lock_n, ip_n, secure;
+    long long idle_s, max_s, lock_win_s;
+    const char *mode, *source, *dummy;
+  } auth;
   quadra_arena perm;
 };
 

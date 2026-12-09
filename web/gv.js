@@ -140,6 +140,17 @@ const NOTYPE = `?p != ${iri(TYPE)}`;
 const hood = (u, x) => `{ ${iri(u)} ?p ${x} FILTER(isIRI(${x}) && ${NOTYPE}) BIND("out" AS ?d) } UNION { ${x} ?p ${iri(u)} BIND("in" AS ?d) }`;
 const edgePat = (u, g, x) => g.dir === 'out' ? `${iri(u)} ${iri(g.p)} ${x} FILTER(isIRI(${x}))` : `${x} ${iri(g.p)} ${iri(u)}`;
 const filtered = () => offCls().length > 0 || offGr().length > 0;
+const notIn = (x, ex) => ex && ex.length ? `FILTER(${ex.map((u) => `${x} != ${iri(u)}`).join(' && ')})` : '';
+
+function pathInfo(u, ex) {
+  return memo0('pinfo ' + u + ' ' + ex.slice().sort().join(' '), async () => {
+    const f = await info(u);
+    const r = await q(`SELECT ?p ?d (COUNT(DISTINCT ?x) AS ?n) WHERE { ${hood(u, '?x')} ${notIn('?x', ex)} } GROUP BY ?p ?d`, 300);
+    const cnt = new Map((r.rows || []).map(([p, d, k]) => [d.value + ' ' + p.iri, +k.value]));
+    const groups = f.groups.map((g) => Object.assign({}, g, { n: cnt.get(g.key) || 0 })).filter((g) => g.n > 0);
+    return Object.assign({}, f, { groups, total: groups.reduce((a, g) => a + g.n, 0) });
+  });
+}
 
 function info(u) {
   return memo0('info ' + u, async () => {
@@ -194,7 +205,9 @@ function hopCount(u, h) {
     const step = (a, b, i) => `{ ${a} ?p${i} ${b} FILTER(isIRI(${b}) && ?p${i} != ${iri(TYPE)}) } UNION { ${b} ?p${i} ${a} }`;
     const pats = [step(iri(u), '?x1', 1)];
     for (let i = 2; i <= h; i++) pats.push(step('?x' + (i - 1), '?x' + i, i));
-    const r = await q(`SELECT (COUNT(*) AS ?n) WHERE { SELECT DISTINCT ?x${h} WHERE { ${pats.join(' ')} FILTER(?x${h} != ${iri(u)}) } LIMIT ${HOP_CAP} }`, 1);
+    const prev = (i) => [iri(u)].concat(Array.from({ length: i - 1 }, (_, j) => '?x' + (j + 1)));
+    const simple = Array.from({ length: h }, (_, i) => `FILTER(${prev(i + 1).map((v) => `?x${i + 1} != ${v}`).join(' && ')})`).join(' ');
+    const r = await q(`SELECT (COUNT(*) AS ?n) WHERE { SELECT DISTINCT ?x${h} WHERE { ${pats.join(' ')} ${simple} } LIMIT ${HOP_CAP} }`, 1);
     return +(r.rows[0][0].value);
   });
 }
@@ -207,9 +220,10 @@ function nb(u, g, off, size, opt = {}) {
   const T = iri(TYPE);
   const text = (opt.text || '').toLowerCase();
   const sort = g.n > BIG ? 'name' : (opt.sort || 'deg');
-  return memo(`nb ${u} ${g.key} ${off} ${size} ${sort} ${text}`, async () => {
+  const ex = opt.excl || [];
+  return memo(`nb ${u} ${g.key} ${off} ${size} ${sort} ${text} ${ex.join(' ')}`, async () => {
     const tf = text ? `OPTIONAL { ?x ${iri(RDFS + 'label')} ?l_ } FILTER(CONTAINS(LCASE(STR(?x)), ${lit(text)}) || (BOUND(?l_) && CONTAINS(LCASE(STR(?l_)), ${lit(text)})))` : '';
-    const core = `${inG(edgePat(u, g, '?x'))} ${clsF('?x')} ${tf}`;
+    const core = `${inG(edgePat(u, g, '?x'))} ${notIn('?x', ex)} ${clsF('?x')} ${tf}`;
     const list = sort === 'deg'
       ? `SELECT ?x (SAMPLE(?c) AS ?cls) (COUNT(DISTINCT ?y) AS ?deg) WHERE { { SELECT DISTINCT ?x WHERE { ${core} } } OPTIONAL { ?x ${T} ?c } OPTIONAL { { ?x ?q ?y } UNION { ?y ?q ?x } } } GROUP BY ?x ORDER BY DESC(?deg) ?x LIMIT ${size} OFFSET ${off}`
       : `SELECT ?x (SAMPLE(?c) AS ?cls) WHERE { { SELECT DISTINCT ?x WHERE { ${core} } } OPTIONAL { ?x ${T} ?c } } GROUP BY ?x ORDER BY ?x LIMIT ${size} OFFSET ${off}`;
@@ -221,14 +235,14 @@ function nb(u, g, off, size, opt = {}) {
   });
 }
 
-function nb2(u, limit) {
+function nb2(u, limit, ex) {
   const T = iri(TYPE);
   const off = Object.entries(V.S.pred).filter(([, v]) => v === 'off').map(([k]) => k.split(' ')[1]);
   const pf = off.length ? `FILTER(${off.map((p) => `?p != ${iri(p)}`).join(' && ')})` : '';
   const d = V.S.dir;
   const pat = d === 'out' ? `${iri(u)} ?p ?x FILTER(isIRI(?x) && ${NOTYPE}) BIND("out" AS ?d)` : d === 'in' ? `?x ?p ${iri(u)} BIND("in" AS ?d)` : hood(u, '?x');
-  return memo(`nb2 ${u} ${limit} ${d} ${pf}`, async () => {
-    const r = await q(`SELECT ?x ?p ?d (SAMPLE(?c) AS ?cls) WHERE { ${inG(`{ ${pat} }`)} ${pf} ${clsF('?x')} OPTIONAL { ?x ${T} ?c } } GROUP BY ?x ?p ?d ORDER BY ?p ?x LIMIT ${limit}`, limit);
+  return memo(`nb2 ${u} ${limit} ${d} ${pf} ${(ex || []).join(' ')}`, async () => {
+    const r = await q(`SELECT ?x ?p ?d (SAMPLE(?c) AS ?cls) WHERE { ${inG(`{ ${pat} }`)} ${pf} ${notIn('?x', ex)} ${clsF('?x')} OPTIONAL { ?x ${T} ?c } } GROUP BY ?x ?p ?d ORDER BY ?p ?x LIMIT ${limit}`, limit);
     return (r.rows || []).map(([x, p, dd, c]) => rowNode(x, c, { key: dd.value + ' ' + p.iri, pq: p.qname || qname(p.iri), dir: dd.value }));
   });
 }
@@ -260,10 +274,12 @@ async function model() {
     g.rest = g.state === 'show' ? Math.max(0, g.total - lists[i].rows.length) : g.total;
   });
   const extra = [];
+  const anc = (u) => { const a = []; let x = u; while (x && !a.includes(x)) { a.push(x); const nd = nodes.get(x); x = nd && nd.parent; } return a; };
   const addKids = (parent, rows, hop, key) => {
     const kids = [];
+    const up = anc(parent);
     for (const r of rows) {
-      if (hidden.has(r.iri)) continue;
+      if (hidden.has(r.iri) || up.includes(r.iri)) continue;
       const fresh = !nodes.has(r.iri);
       if (fresh) { nodes.set(r.iri, Object.assign({ hop, parent }, r)); kids.push(nodes.get(r.iri)); }
       edges.push({ s: r.dir === 'out' ? parent : r.iri, t: r.dir === 'out' ? r.iri : parent, key: r.key, pq: r.pq, hop });
@@ -272,27 +288,33 @@ async function model() {
   };
   if (S.hops >= 2) {
     const h1 = [...nodes.values()].filter((x) => x.hop === 1).slice(0, 16);
-    const res = await Promise.all(h1.map((x) => nb2(x.iri, 6)));
+    const res = await Promise.all(h1.map((x) => nb2(x.iri, 6, anc(x.iri))));
     h1.forEach((x, i) => addKids(x.iri, res[i], 2));
     if (S.hops >= 3) {
       const h2 = [...nodes.values()].filter((x) => x.hop === 2).slice(0, 16);
-      const r3 = await Promise.all(h2.map((x) => nb2(x.iri, 3)));
+      const r3 = await Promise.all(h2.map((x) => nb2(x.iri, 3, anc(x.iri))));
       h2.forEach((x, i) => addKids(x.iri, r3[i], 3));
     }
   }
-  const exps = S.exp.filter((e) => nodes.has(e.iri) && e.iri !== S.focus);
-  const er = await Promise.all(exps.map(async (e) => {
-    const fi = await info(e.iri);
-    if (!e.key) {
-      const gs = fi.groups.filter((g) => gstate(g) !== 'off');
-      const per = Math.max(2, Math.ceil(12 / Math.max(1, gs.length)));
-      const rs = await Promise.all(gs.map((g) => nb(e.iri, g, 0, Math.min(g.n, per), { sort: 'deg' })));
-      return rs.flatMap((r, i) => r.rows.map((x) => Object.assign({ key: gs[i].key, pq: gs[i].pq, dir: gs[i].dir }, x)));
-    }
-    const g = fi.groups.find((x) => x.key === e.key);
-    return g ? (await nb(e.iri, g, 0, Math.min(g.n, 12), { sort: 'deg' })).rows : [];
-  }));
-  exps.forEach((e, i) => addKids(e.iri, er[i], (nodes.get(e.iri).hop || 1) + 1, e.key || null));
+  let pend = S.exp.filter((e) => e.iri !== S.focus);
+  for (;;) {
+    const exps = pend.filter((e) => nodes.has(e.iri));
+    if (!exps.length) break;
+    pend = pend.filter((e) => !exps.includes(e));
+    const er = await Promise.all(exps.map(async (e) => {
+      const ex = anc(e.iri);
+      const fi = await pathInfo(e.iri, ex);
+      if (!e.key) {
+        const gs = fi.groups.filter((g) => gstate(g) !== 'off');
+        const per = Math.max(2, Math.ceil(12 / Math.max(1, gs.length)));
+        const rs = await Promise.all(gs.map((g) => nb(e.iri, g, 0, Math.min(g.n, per), { sort: 'deg', excl: ex })));
+        return rs.flatMap((r, i) => r.rows.map((x) => Object.assign({ key: gs[i].key, pq: gs[i].pq, dir: gs[i].dir }, x)));
+      }
+      const g = fi.groups.find((x) => x.key === e.key);
+      return g ? (await nb(e.iri, g, 0, Math.min(g.n, 12), { sort: 'deg', excl: ex })).rows : [];
+    }));
+    exps.forEach((e, i) => addKids(e.iri, er[i], (nodes.get(e.iri).hop || 1) + 1, e.key || null));
+  }
   return { f, groups, vis, nodes, edges, extra };
 }
 
@@ -445,7 +467,7 @@ function expand(u, key) {
   const S = V.S;
   if (S.mode === 'c') {
     const open = S.cols.some((c) => c.iri === u && !c.key);
-    if (!key && open) { info(u).then((f) => { if (f.groups[0]) openCol(u, f.groups[0].key); }); return; }
+    if (!key && open) { pathInfo(u, colEx(u)).then((f) => { if (f.groups[0]) openCol(u, f.groups[0].key); }); return; }
     openCol(u, key);
     return;
   }
@@ -1032,16 +1054,25 @@ function ringPan(svg, extent) {
 
 async function colData() {
   const S = V.S;
-  if (!S.cols.length || S.cols[0].iri !== S.focus) S.cols = [{ iri: S.focus }];
+  if (!S.cols.length || S.cols[0].iri !== S.focus || S.cols[0].key) S.cols = [{ iri: S.focus }];
   const out = [];
+  const seen = [];
+  const cut = (i) => { S.cols = S.cols.slice(0, i); if (!S.cols.some((c) => c.iri === S.sel)) S.sel = S.cols[S.cols.length - 1].iri; save(); };
   for (let i = 0; i < S.cols.length; i++) {
     const c = S.cols[i];
-    const f = await info(c.iri);
-    if (!c.key) { out.push({ c, f }); continue; }
+    if (!c.key) {
+      if (seen.includes(c.iri)) { cut(i); break; }
+      seen.push(c.iri);
+      out.push({ c, f: await pathInfo(c.iri, seen.slice()) });
+      continue;
+    }
+    const prev = out[i - 1];
+    if (!prev || prev.c.key || prev.c.iri !== c.iri) { cut(i); break; }
+    const f = prev.f;
     const g = f.groups.find((x) => x.key === c.key);
-    if (!g) { S.cols = S.cols.slice(0, i); break; }
+    if (!g) { cut(i); break; }
     const size = pageSize();
-    const r = await nb(c.iri, g, (c.page || 0) * size, size, { sort: c.sort || 'deg', text: c.text || '' });
+    const r = await nb(c.iri, g, (c.page || 0) * size, size, { sort: c.sort || 'deg', text: c.text || '', excl: seen.slice() });
     out.push({ c, f, g, r, size });
   }
   return out;
@@ -1049,6 +1080,16 @@ async function colData() {
 function pageSize() {
   const h = innerHeight - (narrow() ? 220 : 300);
   return Math.max(8, Math.floor(h / 32));
+}
+
+function colEx(u) {
+  const a = [];
+  for (const c of V.S.cols) {
+    if (c.key) continue;
+    if (!a.includes(c.iri)) a.push(c.iri);
+    if (c.iri === u) return a;
+  }
+  return a.concat([u]);
 }
 
 function openCol(u, key) {
@@ -1155,7 +1196,8 @@ function pathQuery() {
     v++;
     vars.push(b);
   }
-  return `SELECT ${vars.join(' ')}\nWHERE {\n  VALUES ?n0 { ${iri(S.focus)} }\n${pats.join('\n')}\n}\nLIMIT 100`;
+  const ne = vars.flatMap((b, i) => vars.slice(0, i).map((a) => `${b} != ${a}`));
+  return `SELECT ${vars.join(' ')}\nWHERE {\n  VALUES ?n0 { ${iri(S.focus)} }\n${pats.join('\n')}${ne.length ? `\n  FILTER(${ne.join(' && ')})` : ''}\n}\nLIMIT 100`;
 }
 async function savePath() {
   const b = $('#gvsave');
@@ -1190,7 +1232,7 @@ async function drawPanel() {
   if (!u) { host.hidden = true; host.innerHTML = ''; return; }
   const my = (V.pseq = (V.pseq || 0) + 1);
   let f;
-  try { f = await info(u); } catch (e) { host.hidden = false; host.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; return; }
+  try { f = S.mode === 'c' ? await pathInfo(u, colEx(u)) : await info(u); } catch (e) { host.hidden = false; host.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; return; }
   if (my !== V.pseq) return;
   const nw = narrow();
   const ty = f.cls[0];
