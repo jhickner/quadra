@@ -307,6 +307,9 @@ class Store:
         async with self.pool.connection() as c:
             async with c.transaction():
                 got = await (await c.execute("select pg_try_advisory_xact_lock(hashtext(current_schema() || ':ix')) as ok")).fetchone()
+                if not got["ok"] and not self.ix["full"]:
+                    await self._lock(c)
+                    got = {"ok": True}
                 if got["ok"] and not await self._stale(c):
                     await self._incremental(c, await self._ix_args())
                     return

@@ -186,7 +186,15 @@ void quadra_ix_catch_up(quadra_ctx *x) {
     return;
   }
   quadra_begin(x);
-  if (!Q10(x, "select 1 as ok where pg_try_advisory_xact_lock(" IX_LOCK ")") || stale(x)) {
+  if (!Q10(x, "select 1 as ok where pg_try_advisory_xact_lock(" IX_LOCK ")")) {
+    if (quadra_ix_rebuilding(app)) {
+      quadra_rollback(x);
+      ix_signal(app);
+      return;
+    }
+    X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
+  }
+  if (stale(x)) {
     quadra_rollback(x);
     ix_signal(app);
     return;
