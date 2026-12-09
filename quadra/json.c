@@ -547,10 +547,19 @@ char *qj_num_text(char *buf, double d) {
     snprintf(buf, 40, "%s", d > 0 ? "Infinity" : "-Infinity");
     return buf;
   }
-  for (int prec = 1; prec <= 17; prec++) {
-    snprintf(buf, 36, "%.*g", prec, d);
-    if (strtod(buf, 0) == d) break;
+  int lo = 1, hi = 17;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    snprintf(buf, 36, "%.*g", mid, d);
+    if (strtod(buf, 0) == d) hi = mid;
+    else lo = mid + 1;
   }
+  while (lo > 1) {
+    snprintf(buf, 36, "%.*g", lo - 1, d);
+    if (strtod(buf, 0) != d) break;
+    lo--;
+  }
+  snprintf(buf, 36, "%.*g", lo, d);
   size_t n = strlen(buf);
   if (!strpbrk(buf, ".en") && n + 3 <= 40) snprintf(buf + n, 40 - n, ".0");
   return buf;

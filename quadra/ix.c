@@ -135,7 +135,7 @@ void quadra_ix_catch_up_txn(quadra_ctx *x) {
   }
   long long head = quadra_head(x), v = qj_gi(st, "version", 0);
   if (head <= v) return;
-  todo(x, quadra_printf(A_, "select distinct s from edit where version > %lld and version <= %lld", v, head));
+  todo(x, quadra_printf(A_, "select distinct s from edit_all where version > %lld and version <= %lld", v, head));
   reindex_todo(x);
   X(x, "update ix_state set version = $1 where id = 1", quadra_i(x, head));
 }
@@ -159,7 +159,7 @@ void quadra_ix_reset_end(quadra_ctx *x, long long to) {
 }
 
 void quadra_ix_reindex_since(quadra_ctx *x, long long to) {
-  todo(x, quadra_printf(A_, "select distinct s from edit where version > %lld", to));
+  todo(x, quadra_printf(A_, "select distinct s from edit_all where version > %lld", to));
 }
 
 qj *quadra_readable_gids(quadra_ctx *x, const qj *person) {
@@ -609,8 +609,8 @@ qj *quadra_tab_count(quadra_ctx *x, const char *iri, const qj *person, const cha
   }
   if (!strcmp(tab, "history"))
     return quadra_count_cap(x,
-                            "with recursive v(version) as ((select e.version from edit e where e.s = $1 order by e.version desc limit 1) union all "
-                            "select (select e.version from edit e where e.s = $1 and e.version < v.version order by e.version desc limit 1) from v where v.version is not null) "
+                            "with recursive v(version) as ((select e.version from edit_all e where e.s = $1 order by e.version desc limit 1) union all "
+                            "select (select e.version from edit_all e where e.s = $1 and e.version < v.version order by e.version desc limit 1) from v where v.version is not null) "
                             "select version from v where version is not null", 1, (const char *[]){quadra_i(x, t)}, 0);
   quadra_params p = {.a = A_};
   const char *col = !strcmp(tab, "links") ? "o" : "s";
@@ -636,12 +636,12 @@ qj *quadra_history(quadra_ctx *x, const char *iri, const char *before, long long
   }
   const char *b = before && *before ? before : QUADRA_VMAX;
   qj *rows = Q(x,
-               "with recursive v(version) as ((select e.version from edit e where e.s = $1 and e.version < $2::bigint order by e.version desc limit 1) union all "
-               "select (select e.version from edit e where e.s = $1 and e.version < v.version order by e.version desc limit 1) from v where v.version is not null) "
+               "with recursive v(version) as ((select e.version from edit_all e where e.s = $1 and e.version < $2::bigint order by e.version desc limit 1) union all "
+               "select (select e.version from edit_all e where e.s = $1 and e.version < v.version order by e.version desc limit 1) from v where v.version is not null) "
                "select z.version, c.adds, c.retires, c.n > 1000 as capped, m.title, m.cs, m.author, m.at, m.action "
                "from (select version from v where version is not null limit $3) z left join vmeta m on m.version = z.version "
                "cross join lateral (select count(*) filter (where y.op = 1) as adds, count(*) filter (where y.op = 2) as retires, count(*) as n "
-               "from (select e.op from edit e where e.s = $1 and e.version = z.version limit 1001) y) c order by z.version desc",
+               "from (select e.op from edit_all e where e.s = $1 and e.version = z.version limit 1001) y) c order by z.version desc",
                quadra_i(x, t), b, quadra_i(x, limit + 1));
   qj *next = qj_null(A_);
   if (qj_len(rows) > limit) {
@@ -747,7 +747,7 @@ static erow *diff_rows(quadra_ctx *x, long long lo, long long hi, const char *gi
   erow edge = {0};
   int has_edge = 0;
   if (hi - lo <= 64) {
-    rows = Q(x, quadra_printf(A_, "select %s from version vs cross join lateral (select %s from edit e where e.version = vs.id and e.g = any($3::bigint[]) "
+    rows = Q(x, quadra_printf(A_, "select %s from version vs cross join lateral (select %s from edit_all e where e.version = vs.id and e.g = any($3::bigint[]) "
                                   "and (e.s, e.p, e.o, e.g) > ($4, $5, $6, $7) order by e.s, e.p, e.o, e.g, e.seq limit $8) e where vs.id > $1 and vs.id <= $2", cols, cols),
              quadra_i(x, lo), quadra_i(x, hi), gids, quadra_i(x, k0.s), quadra_i(x, k0.p), quadra_i(x, k0.o), quadra_i(x, k0.g), quadra_i(x, n));
     e = to_rows(x, rows, &nr);
@@ -763,7 +763,7 @@ static erow *diff_rows(quadra_ctx *x, long long lo, long long hi, const char *gi
       i = j;
     }
   } else {
-    rows = Q(x, quadra_printf(A_, "select %s from edit e where (e.s, e.p, e.o, e.g) > ($4, $5, $6, $7) and e.version > $1 and e.version <= $2 "
+    rows = Q(x, quadra_printf(A_, "select %s from edit_all e where (e.s, e.p, e.o, e.g) > ($4, $5, $6, $7) and e.version > $1 and e.version <= $2 "
                                   "and e.g = any($3::bigint[]) order by e.s, e.p, e.o, e.g, e.version, e.seq limit $8", cols),
              quadra_i(x, lo), quadra_i(x, hi), gids, quadra_i(x, k0.s), quadra_i(x, k0.p), quadra_i(x, k0.o), quadra_i(x, k0.g), quadra_i(x, n));
     e = to_rows(x, rows, &nr);
@@ -787,7 +787,7 @@ static erow *diff_rows(quadra_ctx *x, long long lo, long long hi, const char *gi
     *edge_out = mx;
     return e;
   }
-  rows = Q(x, quadra_printf(A_, "select %s from edit e where e.s = $1 and e.p = $2 and e.o = $3 and e.g = $4 and e.version > $5 and e.version <= $6", cols),
+  rows = Q(x, quadra_printf(A_, "select %s from edit_all e where e.s = $1 and e.p = $2 and e.o = $3 and e.g = $4 and e.version > $5 and e.version <= $6", cols),
            quadra_i(x, edge.s), quadra_i(x, edge.p), quadra_i(x, edge.o), quadra_i(x, edge.g), quadra_i(x, lo), quadra_i(x, hi));
   e = to_rows(x, rows, cnt);
   *edge_out = edge;

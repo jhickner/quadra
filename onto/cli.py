@@ -278,14 +278,22 @@ async def vectors_cmd(cfg, a):
             print(json.dumps({"model": a.model, "deleted": await app.vectors.drop(a.model)}))
             return 0
 
-        async def lines():
-            for f in a.files:
-                with (sys.stdin if f == "-" else open(f)) as fh:
-                    for line in fh:
-                        yield line
+        async def lines(f):
+            with (sys.stdin if f == "-" else open(f)) as fh:
+                for line in fh:
+                    yield line
 
+        res = None
         try:
-            res = await app.vectors.load(a.model, lines())
+            for f in a.files:
+                r = await app.vectors.load(a.model, lines(f), "cli", os.path.basename(f))
+                if res is None:
+                    res = r
+                    continue
+                for k in ("received", "inserted", "updated", "unchanged", "rejected"):
+                    res[k] += r[k]
+                res["errors"] += r["errors"]
+                res.setdefault("imports", [res["import"]]).append(r["import"])
         except ValueError as e:
             print(json.dumps({"error": str(e)}))
             return 3

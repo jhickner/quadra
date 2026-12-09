@@ -224,7 +224,7 @@ class Store:
         head = await self._head(c)
         if head <= st["version"]:
             return
-        await self._todo(c, "select distinct s from edit where version > %s and version <= %s", (st["version"], head))
+        await self._todo(c, "select distinct s from edit_all where version > %s and version <= %s", (st["version"], head))
         await self._reindex_todo(c, args)
         await c.execute("update ix_state set version = %s where id = 1", (head,))
 
@@ -241,7 +241,7 @@ class Store:
 
     async def reset_begin(self, c, to):
         await self.catch_up(c)
-        await self._todo(c, "select distinct s from edit where version > %s", (to,))
+        await self._todo(c, "select distinct s from edit_all where version > %s", (to,))
         return await self._ix_args()
 
     async def reset_end(self, c, to, args):
@@ -471,9 +471,9 @@ class Store:
         if tab == "history":
             return await self.count_cap("""
                 with recursive v(version) as (
-                  (select e.version from edit e where e.s = %(t)s order by e.version desc limit 1)
+                  (select e.version from edit_all e where e.s = %(t)s order by e.version desc limit 1)
                   union all
-                  select (select e.version from edit e where e.s = %(t)s and e.version < v.version order by e.version desc limit 1) from v where v.version is not null)
+                  select (select e.version from edit_all e where e.s = %(t)s and e.version < v.version order by e.version desc limit 1) from v where v.version is not null)
                 select version from v where version is not null""", {"t": t})
         gids = await self.readable_gids(person)
         col = "o" if tab == "links" else "s"
@@ -498,14 +498,14 @@ class Store:
         b = int(before) if before else VMAX
         rows = await self.q(f"""
             with recursive v(version) as (
-              (select e.version from edit e where e.s = %(t)s and e.version < %(b)s order by e.version desc limit 1)
+              (select e.version from edit_all e where e.s = %(t)s and e.version < %(b)s order by e.version desc limit 1)
               union all
-              select (select e.version from edit e where e.s = %(t)s and e.version < v.version order by e.version desc limit 1) from v where v.version is not null)
+              select (select e.version from edit_all e where e.s = %(t)s and e.version < v.version order by e.version desc limit 1) from v where v.version is not null)
             select z.version, c.adds, c.retires, c.n > {cap} as capped, m.title, m.cs, m.author, m.at, m.action
             from (select version from v where version is not null limit %(n)s) z
             left join vmeta m on m.version = z.version
             cross join lateral (select count(*) filter (where y.op = 1) as adds, count(*) filter (where y.op = 2) as retires, count(*) as n
-                                from (select e.op from edit e where e.s = %(t)s and e.version = z.version limit {cap + 1}) y) c
+                                from (select e.op from edit_all e where e.s = %(t)s and e.version = z.version limit {cap + 1}) y) c
             order by z.version desc""", {"t": t, "b": b, "n": limit + 1})
         nxt = None
         if len(rows) > limit:
@@ -542,7 +542,7 @@ class Store:
         cols = "e.version, e.seq, e.op, e.g, e.s, e.p, e.o"
         if hi - lo <= self.lateral_max:
             rows = await self.q(f"""select {cols} from version vs cross join lateral (
-                                      select {cols} from edit e where e.version = vs.id and e.g = any(%(g)s) and (e.s, e.p, e.o, e.g) > (%(s)s, %(p)s, %(o)s, %(gg)s)
+                                      select {cols} from edit_all e where e.version = vs.id and e.g = any(%(g)s) and (e.s, e.p, e.o, e.g) > (%(s)s, %(p)s, %(o)s, %(gg)s)
                                       order by e.s, e.p, e.o, e.g, e.seq limit %(n)s) e
                                     where vs.id > %(lo)s and vs.id <= %(hi)s""",
                                 {"lo": lo, "hi": hi, "g": gids, "s": k0[0], "p": k0[1], "o": k0[2], "gg": k0[3], "n": n})
@@ -551,7 +551,7 @@ class Store:
                 per.setdefault(r["version"], []).append(r)
             cut = [max((r["s"], r["p"], r["o"], r["g"]) for r in rs) for rs in per.values() if len(rs) >= n]
         else:
-            rows = await self.q(f"""select {cols} from edit e where (e.s, e.p, e.o, e.g) > (%(s)s, %(p)s, %(o)s, %(gg)s)
+            rows = await self.q(f"""select {cols} from edit_all e where (e.s, e.p, e.o, e.g) > (%(s)s, %(p)s, %(o)s, %(gg)s)
                                       and e.version > %(lo)s and e.version <= %(hi)s and e.g = any(%(g)s)
                                     order by e.s, e.p, e.o, e.g, e.version, e.seq limit %(n)s""",
                                 {"lo": lo, "hi": hi, "g": gids, "s": k0[0], "p": k0[1], "o": k0[2], "gg": k0[3], "n": n})
@@ -562,7 +562,7 @@ class Store:
         keep = [r for r in rows if (r["s"], r["p"], r["o"], r["g"]) < edge]
         if keep:
             return keep, max((r["s"], r["p"], r["o"], r["g"]) for r in keep)
-        full = await self.q(f"""select {cols} from edit e where e.s = %s and e.p = %s and e.o = %s and e.g = %s and e.version > %s and e.version <= %s""",
+        full = await self.q(f"""select {cols} from edit_all e where e.s = %s and e.p = %s and e.o = %s and e.g = %s and e.version > %s and e.version <= %s""",
                             (edge[0], edge[1], edge[2], edge[3], lo, hi))
         return full, edge
 

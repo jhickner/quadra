@@ -351,3 +351,68 @@ void quadra_term_hash(int k, const char *v, size_t vn, const char *dt, const cha
   }
   quadra_sha256_end(&s, out);
 }
+
+static void be16(quadra_buf *b, int v) {
+  char t[2] = {(char)((v >> 8) & 0xff), (char)(v & 0xff)};
+  quadra_buf_putn(b, t, 2);
+}
+
+static void be32(quadra_buf *b, uint32_t v) {
+  char t[4] = {(char)(v >> 24), (char)(v >> 16), (char)(v >> 8), (char)v};
+  quadra_buf_putn(b, t, 4);
+}
+
+void quadra_copy_start(quadra_buf *b) {
+  quadra_buf_putn(b, "PGCOPY\n\377\r\n\0", 11);
+  be32(b, 0);
+  be32(b, 0);
+}
+
+void quadra_copy_row(quadra_buf *b, int nfields) { be16(b, nfields); }
+
+void quadra_copy_int8(quadra_buf *b, long long v) {
+  be32(b, 8);
+  uint64_t u = (uint64_t)v;
+  be32(b, (uint32_t)(u >> 32));
+  be32(b, (uint32_t)u);
+}
+
+void quadra_copy_text(quadra_buf *b, const char *s, size_t n) {
+  be32(b, (uint32_t)n);
+  quadra_buf_putn(b, s, n);
+}
+
+void quadra_copy_vec(quadra_buf *b, const float *v, int dim) {
+  be32(b, (uint32_t)(4 + 4 * dim));
+  be16(b, dim);
+  be16(b, 0);
+  for (int i = 0; i < dim; i++) {
+    uint32_t u;
+    memcpy(&u, &v[i], 4);
+    be32(b, u);
+  }
+}
+
+int quadra_copy_send(PGconn *c, const char *sql, quadra_buf *b, quadra_err *e) {
+  be16(b, -1);
+  PGresult *r = PQexec(c, sql);
+  if (PQresultStatus(r) != PGRES_COPY_IN) {
+    quadra_fail(e, 500, "%s", PQresultErrorMessage(r));
+    PQclear(r);
+    return -1;
+  }
+  PQclear(r);
+  int bad = 0;
+  for (size_t off = 0; off < b->n && !bad;) {
+    size_t k = b->n - off > (1 << 20) ? (1 << 20) : b->n - off;
+    if (PQputCopyData(c, b->p + off, (int)k) != 1) bad = 1;
+    off += k;
+  }
+  if (PQputCopyEnd(c, bad ? "copy aborted" : 0) != 1) bad = 1;
+  int rc = bad ? quadra_fail(e, 500, "%s", PQerrorMessage(c)) : 0;
+  while ((r = PQgetResult(c))) {
+    if (!rc && PQresultStatus(r) != PGRES_COMMAND_OK) rc = quadra_fail(e, 500, "%s", PQresultErrorMessage(r));
+    PQclear(r);
+  }
+  return rc;
+}

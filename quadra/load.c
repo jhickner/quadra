@@ -325,14 +325,12 @@ qj *quadra_load(quadra_conn *c, const quadra_load_req *r, quadra_arena *a, quadr
   if (r->replace) {
     rets = lcount(c, quadra_printf(a, "with d as (delete from quad_head q where q.g in (select distinct g from ld_q) and not exists "
                                       "(select 1 from ld_q x where x.g = q.g and x.s = q.s and x.p = q.p and x.o = q.o) returning q.*), "
-                                      "h as (insert into quad_hist (id, g, s, p, o, added_in, retired_in) select id, g, s, p, o, added_in, %lld from d), "
                                       "f as (insert into ld_focus select distinct s from d on conflict do nothing) "
-                                      "insert into edit (changeset, version, op, quad, g, s, p, o) select %lld, %lld, 2, id, g, s, p, o from d", v, v, v), e);
+                                      "insert into quad_hist (id, g, s, p, o, added_in, retired_in) select id, g, s, p, o, added_in, %lld from d", v), e);
     if (rets < 0) goto bad;
   }
-  adds = lcount(c, quadra_printf(a, "with ins as (insert into quad_head (id, g, s, p, o, added_in) select nextval('quad_seq'), g, s, p, o, %lld from ld_q "
-                                    "on conflict do nothing returning id, g, s, p, o) "
-                                    "insert into edit (changeset, version, op, quad, g, s, p, o) select %lld, %lld, 1, id, g, s, p, o from ins", v, v, v), e);
+  adds = lcount(c, quadra_printf(a, "insert into quad_head (id, g, s, p, o, added_in) select nextval('quad_seq'), g, s, p, o, %lld from ld_q on conflict do nothing", v), e);
+  if (adds >= 0 && lx(c, quadra_printf(a, "insert into import_version (version) values (%lld)", v), e)) adds = -1;
   if (adds < 0 || lx(c, "analyze ld_focus", e)) goto bad;
   t2 = quadra_now_ms();
   int pass = 1;
@@ -358,16 +356,16 @@ qj *quadra_load(quadra_conn *c, const quadra_load_req *r, quadra_arena *a, quadr
   }
   t3 = quadra_now_ms();
   if (pass) {
-    if (lx(c, quadra_printf(a, "select sp_closure_refresh(x.g, x.p, %lld) from (select distinct e.g, e.p from edit e join closure_pred cp on cp.p = e.p "
+    if (lx(c, quadra_printf(a, "select sp_closure_refresh(x.g, x.p, %lld) from (select distinct e.g, e.p from edit_all e join closure_pred cp on cp.p = e.p "
                                "where e.version = %lld) x", v, v), e) ||
-        lx(c, quadra_printf(a, "create temp table ld_p on commit drop as select distinct p from edit where version = %lld; "
+        lx(c, quadra_printf(a, "create temp table ld_p on commit drop as select distinct p from edit_all where version = %lld; "
                                "insert into pred_stats (p, part_group, n, ns, no) select q.p, 0, count(*), count(distinct q.s), count(distinct q.o) "
                                "from quad_head q where q.p in (select p from ld_p) group by q.p "
                                "on conflict (p, part_group) do update set n = excluded.n, ns = excluded.ns, no = excluded.no; "
                                "delete from pred_stats ps where ps.p in (select p from ld_p) and not exists (select 1 from quad_head q where q.p = ps.p)", v), e) ||
         lx(c, quadra_printf(a, "update version set adds = %lld, retires = %lld where id = %lld", adds, rets, v), e) ||
         lx(c, quadra_printf(a, "update changeset set edit_hash = decode('%s', 'hex') where id = %lld", hex, v), e) ||
-        lx(c, quadra_printf(a, "insert into feed (version, first_seq, last_seq) select %lld, min(seq), max(seq) from edit where version = %lld", v, v), e))
+        lx(c, quadra_printf(a, "insert into feed (version) values (%lld)", v), e))
       goto bad;
     if (r->post && r->post(r->post_ctx, c->pg, v, adds, rets, hex, l.nst, e)) goto bad;
     if (lx(c, "commit", e)) goto bad;

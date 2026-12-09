@@ -277,6 +277,14 @@ def build(cl, session):
             params["agent_approvers"] = agent_approvers
         return cl.post("/api/changesets", {"action": "setRule", "params": params})
 
+    @tool("onto_imports", "Bulk imports, one entry each, newest first. kind: quads (version, graphs, adds, retires; list its rows with onto_diff from version - 1 to version) or vectors (model and counts; list its rows with onto_import_rows).")
+    def onto_imports(kind: str | None = None, page: int = 1) -> dict:
+        return cl.get("/api/imports", kind=kind, page=page)
+
+    @tool("onto_import_rows", "Nodes and hashes written by one vector import; pass the returned next as after for the following page.")
+    def onto_import_rows(id: int, after: str | None = None, size: int = 1000) -> dict:
+        return cl.get("/api/imports/rows", id=id, after=after, size=size)
+
     @tool("onto_audit", "Audit log of API calls. Filters: person, kind (human, agent, service), action, result, rule.")
     def onto_audit(person: str | None = None, kind: str | None = None, action: str | None = None, result: str | None = None, rule: str | None = None,
                    page: int = 1) -> dict:

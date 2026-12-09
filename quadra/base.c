@@ -3,6 +3,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#if defined(__MINGW32__) && !defined(_UCRT)
+#error "quadra links the UCRT C runtime: build in the MSYS2 UCRT64 environment or with zig cc -target x86_64-windows-gnu"
+#endif
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
