@@ -122,7 +122,7 @@ def build(cl, session):
                 "version": version}
         return cl.post("/api/typed-query", body)
 
-    @tool("onto_sparql", "Run a SPARQL 1.1 query (SELECT, ASK, CONSTRUCT, DESCRIBE). Every fact lives in a named graph; the default graph is the union of graphs you may read. version: number or release name. changeset: preview with that change set staged. quadra:similar(a, b) with PREFIX quadra: <urn:quadra:> gives the cosine similarity (xsd:double) of two terms or of a term and a text, e.g. BIND(quadra:similar(?t, \"rail stays on after suspend\") AS ?score) ORDER BY DESC(?score).")
+    @tool("onto_sparql", "Run a SPARQL 1.1 query (SELECT, ASK, CONSTRUCT, DESCRIBE). Every fact lives in a named graph; the default graph is the union of graphs you may read. version: number or release name. changeset: preview with that change set staged. quadra:similar(a, b) with PREFIX quadra: <urn:quadra:> gives the cosine similarity (xsd:double) of two terms or of a term and a text, e.g. BIND(quadra:similar(?t, \"rail stays on after suspend\") AS ?score) ORDER BY DESC(?score). For nearest-neighbour search over the vector index, put ?t quadra:knn (\"rail stays on after suspend\" 20) first in the pattern: it binds the 20 nearest nodes you may read; add \"exact\" for exact search or \"model=ID\" for loaded vectors of another model.")
     def onto_sparql(query: str, version: str | None = None, changeset: str | None = None, page: int = 1, size: int = 100) -> dict:
         return cl.post("/api/query", {"query": query, "version": version, "changeset": changeset, "page": page, "size": size})
 

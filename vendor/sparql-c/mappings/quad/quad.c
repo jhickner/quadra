@@ -199,6 +199,103 @@ static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *w
   return 1;
 }
 
+
+typedef struct {
+  const char *tpl;
+  const sp_node *arg;
+  long long k;
+  int exact;
+  const char *model;
+} knn_t;
+
+static int same_node(const sp_node *a, const sp_node *b) { return a->type == b->type && a->s && b->s && !strcmp(a->s, b->s); }
+
+static int is_cell(const sp_node *n) { return n->type == SP_N_BNODE || (n->type == SP_N_VAR && (n->flags & SP_NF_HIDDEN)); }
+
+static int is_rdf(const sp_node *n, const char *local) {
+  return n->type == SP_N_IRI && !strncmp(n->s, RDFNS, sizeof RDFNS - 1) && !strcmp(n->s + sizeof RDFNS - 1, local);
+}
+
+static int knn_item(spc *c, knn_t *kn, const sp_node *x, int first) {
+  if (first) {
+    if (x->type != SP_N_LIT && x->type != SP_N_IRI) return spc_error(c, spc_mprintf("vector search needs a text literal or an IRI first"));
+    kn->arg = x;
+    return 1;
+  }
+  if (x->type == SP_N_LIT && x->dt && strstr(x->dt, "integer")) {
+    kn->k = atoll(x->s);
+    if (kn->k < 1 || kn->k > 100000) return spc_error(c, spc_mprintf("vector search k must be 1..100000"));
+    return 1;
+  }
+  if (x->type == SP_N_LIT && !strcmp(x->s, "exact")) return kn->exact = 1;
+  if (x->type == SP_N_LIT && !strncmp(x->s, "model=", 6) && x->s[6]) {
+    kn->model = x->s + 6;
+    return 1;
+  }
+  return spc_error(c, spc_mprintf("vector search options are k (an integer), \"exact\" and \"model=ID\""));
+}
+
+static int knn_parse(spc *c, const sp_node *n, int i, knn_t *kn, unsigned char *drop) {
+  const sp_node *o = n->kids[i]->kids[2];
+  kn->k = 10;
+  if (!is_cell(o)) return knn_item(c, kn, o, 1);
+  const sp_node *cell = o;
+  for (int item = 0; cell && !is_rdf(cell, "nil"); item++) {
+    const sp_node *val = 0, *next = 0;
+    for (int j = 0; j < n->nkids; j++) {
+      const sp_node *t = n->kids[j];
+      if (j == i || !same_node(t->kids[0], cell)) continue;
+      if (is_rdf(t->kids[1], "first")) val = t->kids[2], drop[j] = 1;
+      else if (is_rdf(t->kids[1], "rest")) next = t->kids[2], drop[j] = 1;
+    }
+    if (!val || !next) return spc_error(c, spc_mprintf("vector search takes a list: (\"text\" k \"exact\" \"model=ID\")"));
+    if (!knn_item(c, kn, val, item == 0)) return 0;
+    cell = next;
+  }
+  if (!kn->arg) return spc_error(c, spc_mprintf("vector search list is empty"));
+  return 1;
+}
+
+static void sqlstr(spc_sb *b, const char *s) {
+  spc_sb_appendall(b, "'");
+  for (const char *p = s; *p; p++) spc_sb_append(b, *p == '\'' ? "''" : p, *p == '\'' ? 2 : 1);
+  spc_sb_appendall(b, "'");
+}
+
+static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid);
+
+static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
+  for (const char *p = kn->tpl; *p;) {
+    if (*p != '{') {
+      spc_sb_append(b, p++, 1);
+      continue;
+    }
+    if (!strncmp(p, "{arg}", 5)) sqlstr(b, kn->arg->s), p += 5;
+    else if (!strncmp(p, "{kind}", 6)) spc_sb_appendall(b, kn->arg->type == SP_N_IRI ? "1" : "3"), p += 6;
+    else if (!strncmp(p, "{k}", 3)) spc_sb_appendf(b, "%lld", kn->k), p += 3;
+    else if (!strncmp(p, "{exact}", 7)) spc_sb_appendall(b, kn->exact ? "true" : "false"), p += 7;
+    else if (!strncmp(p, "{model}", 7)) sqlstr(b, kn->model ? kn->model : ""), p += 7;
+    else if (!strncmp(p, "{vis(", 5)) {
+      const char *e = strstr(p, ")}");
+      if (!e) {
+        spc_error(c, spc_mprintf("internal: vector search template has an open {vis("));
+        return;
+      }
+      spc_sb *from = spc_sb_new(), *where = spc_sb_new();
+      long long gid = -3;
+      char q[24];
+      snprintf(q, sizeof q, "kv%d", ++c->al);
+      spc_sb_appendall(where, "true");
+      scan(c, g, q, from, where, &gid);
+      char *fs = spc_fin(c, from), *ws = spc_fin(c, where);
+      spc_sb_appendf(b, "exists (select 1 from %s where %s and %s.s = %.*s offset 0)", fs ? fs : "", ws ? ws : "false", q, (int)(e - p - 5), p + 5);
+      spc_free(fs);
+      spc_free(ws);
+      p = e + 2;
+    } else spc_sb_append(b, p++, 1);
+  }
+}
+
 static int bound(spc *c, const sp_node *x, const unsigned char *b) { return x->type != SP_N_VAR || b[spc_var_id(c, x)]; }
 
 static int order_triples(spc *c, const sp_node *n, int *ord) {
@@ -250,13 +347,53 @@ static int order_triples(spc *c, const sp_node *n, int *ord) {
   return !c->rc;
 }
 
+static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn);
+
 static spc_rel *m_bgp(spc *c, const sp_node *n, const sp_node *g) {
   if (!ds(c)) return 0;
+  spm_quad *m = Q(c);
+  int any = 0;
+  for (int i = 0; m->host->knn && i < n->nkids; i++)
+    any |= n->kids[i]->kids[1]->type == SP_N_IRI && m->host->knn(m->host->ctx, n->kids[i]->kids[1]->s);
+  if (!any) return bgp(c, n, g, 0);
+  int nt = n->nkids;
+  unsigned char *drop = spc_malloc((size_t)nt + 1);
+  knn_t *kn = spc_malloc(sizeof *kn * (size_t)(nt + 1)), *kk = spc_malloc(sizeof *kk * (size_t)(nt + 1));
+  sp_node **kids = spc_malloc(sizeof *kids * (size_t)(nt + 1));
+  if (!drop || !kn || !kk || !kids) {
+    spc_free(drop), spc_free(kn), spc_free(kk), spc_free(kids);
+    return spc_oom(c), (spc_rel *)0;
+  }
+  memset(drop, 0, (size_t)nt + 1);
+  memset(kn, 0, sizeof *kn * (size_t)(nt + 1));
+  for (int i = 0; i < nt && !c->rc; i++) {
+    const sp_node *p = n->kids[i]->kids[1];
+    const char *tpl = p->type == SP_N_IRI ? m->host->knn(m->host->ctx, p->s) : 0;
+    if (tpl) {
+      kn[i].tpl = tpl;
+      knn_parse(c, n, i, &kn[i], drop);
+    }
+  }
+  int k = 0;
+  for (int i = 0; i < nt; i++)
+    if (!drop[i]) kk[k] = kn[i], kids[k++] = n->kids[i];
+  spc_rel *r = 0;
+  if (!c->rc) {
+    sp_node nn = *n;
+    nn.kids = kids;
+    nn.nkids = k;
+    r = bgp(c, &nn, g, kk);
+  }
+  spc_free(drop), spc_free(kn), spc_free(kk), spc_free(kids);
+  return r;
+}
+
+static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
   int nt = n->nkids;
   int *ord = spc_malloc(sizeof *ord * (size_t)(nt + 1));
   if (!ord) return spc_oom(c), (spc_rel *)0;
   for (int i = 0; i < nt; i++) ord[i] = i;
-  if (nt > 1 && !Q(c)->fixed_order && !order_triples(c, n, ord)) {
+  if (nt > 1 && !kn && !Q(c)->fixed_order && !order_triples(c, n, ord)) {
     spc_free(ord);
     return 0;
   }
@@ -282,12 +419,17 @@ static spc_rel *m_bgp(spc *c, const sp_node *n, const sp_node *g) {
     char q[24];
     snprintf(q, sizeof q, "q%d", ++c->al);
     if (i) spc_sb_appendall(from, " cross join ");
-    if (!scan(c, g, q, from, where, &gid)) break;
-    if (g) {
+    const knn_t *kt = kn && kn[ord[i]].tpl ? &kn[ord[i]] : 0;
+    if (kt) {
+      spc_sb_appendall(from, "(");
+      knn_sql(c, from, kt, g);
+      spc_sb_appendf(from, ") %s", q);
+    } else if (!scan(c, g, q, from, where, &gid)) break;
+    if (g && !kt) {
       if (!gfirst[0]) snprintf(gfirst, sizeof gfirst, "%s.g", q);
       else spc_sb_appendf(where, " and %s.g = %s", q, gfirst);
     }
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < (kt ? 1 : 3); k++) {
       const sp_node *x = t->kids[k];
       char col[32];
       snprintf(col, sizeof col, "%s.%s", q, pos[k]);
@@ -321,6 +463,7 @@ static spc_rel *m_bgp(spc *c, const sp_node *n, const sp_node *g) {
   spc_sb *b = spc_sb_new();
   spc_sb_appendall(b, "select ");
   int any = 0;
+  if (g && !gfirst[0] && !c->rc) spc_error(c, spc_mprintf("vector search inside GRAPH needs another triple pattern in the same group"));
   if (g) r->g = 1, spc_sb_appendf(b, "%s as gv_", gfirst), any = 1;
   for (int i = 0; i < r->nv; i++) spc_sb_appendf(b, "%s%s as v%d", any++ ? ", " : "", first[r->v[i]], r->v[i]);
   spc_no_cols(b, !any);

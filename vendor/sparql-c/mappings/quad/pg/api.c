@@ -20,6 +20,8 @@ struct spg {
   char lib[64];
   spg_fn *fns;
   int nfns;
+  spg_fn *knns;
+  int nknns;
 };
 
 static const char *ext_fn(void *ctx, const char *iri, int nargs) {
@@ -29,9 +31,17 @@ static const char *ext_fn(void *ctx, const char *iri, int nargs) {
   return 0;
 }
 
+static const char *knn_fn(void *ctx, const char *iri) {
+  spg *g = ctx;
+  for (int i = 0; i < g->nknns; i++)
+    if (!strcmp(g->knns[i].iri, iri)) return g->knns[i].sql;
+  return 0;
+}
+
 static void hook(spg *g) {
   g->c.dh.ext = ext_fn;
   g->c.dh.ectx = g;
+  g->c.qh.knn = knn_fn;
 }
 
 const char *spg_schema_sql(void) { return pgc_schema_sql; }
@@ -54,6 +64,11 @@ void spg_close(spg *g) {
     free(g->fns[i].sql);
   }
   free(g->fns);
+  for (int i = 0; i < g->nknns; i++) {
+    free(g->knns[i].iri);
+    free(g->knns[i].sql);
+  }
+  free(g->knns);
   free(g);
 }
 
@@ -174,6 +189,25 @@ int spg_register_function(spg *g, const char *iri, const char *sql_name, int nar
   f[g->nfns] = (spg_fn){strdup(iri), strdup(sql_name), nargs};
   if (!f[g->nfns].iri || !f[g->nfns].sql) return cerr(&g->c, "out of memory");
   g->nfns++;
+  return 1;
+}
+
+int spg_register_knn(spg *g, const char *iri, const char *sql_template) {
+  if (!iri || !*iri || !sql_template || !*sql_template) return cerr(&g->c, "vector search IRI and SQL template are required");
+  for (int i = 0; i < g->nknns; i++)
+    if (!strcmp(g->knns[i].iri, iri)) {
+      char *q = strdup(sql_template);
+      if (!q) return cerr(&g->c, "out of memory");
+      free(g->knns[i].sql);
+      g->knns[i].sql = q;
+      return 1;
+    }
+  spg_fn *f = realloc(g->knns, sizeof *f * (size_t)(g->nknns + 1));
+  if (!f) return cerr(&g->c, "out of memory");
+  g->knns = f;
+  f[g->nknns] = (spg_fn){strdup(iri), strdup(sql_template), 0};
+  if (!f[g->nknns].iri || !f[g->nknns].sql) return cerr(&g->c, "out of memory");
+  g->nknns++;
   return 1;
 }
 

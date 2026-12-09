@@ -1,0 +1,53 @@
+instance:
+  id: vec
+  name: Vector pilot
+  base_iri: "https://example.org/vec/"
+  graph_pattern: "https://example.org/vec/graph/{key}"
+
+dev:
+  fixture_logins: true
+
+board: vec-leads
+
+statuses:
+  draft: Draft
+  released: Released
+  deprecated: Deprecated
+
+graphs:
+  tickets: {label: Tickets, steward: vec-leads}
+  chunks: {label: Document chunks, steward: vec-leads}
+  sealed: {label: Sealed chunks, steward: vec-leads, marking: sealed}
+
+namespaces:
+  - {prefix: t, iri: "https://example.org/vec/ticket/", graph: tickets}
+  - {prefix: ch, iri: "https://example.org/vec/chunk/", graph: chunks}
+  - {prefix: sc, iri: "https://example.org/vec/sealed/", graph: sealed}
+
+owner_groups:
+  vec-leads: {label: Leads}
+  vec-readers: {label: Readers}
+
+markings:
+  sealed: {label: Sealed, readers: [vec-leads]}
+
+roles:
+  steward: {kind: human, can: [propose, approve, comment, release]}
+  contributor: {kind: human, can: [propose, comment]}
+  loader: {kind: service, can: [vectors]}
+
+people:
+  - {id: lead, name: Lead, title: Steward, role: steward, token: dev-vec-lead, groups: [vec-leads]}
+  - {id: reader, name: Reader, title: Contributor, role: contributor, token: dev-vec-reader, groups: [vec-readers]}
+  - {id: chunk-loader, name: chunk-loader, role: loader, token: dev-vec-loader, groups: []}
+
+embeddings:
+  url: ${PILOT_EMBED_URL:-http://127.0.0.1:9/v1}
+  model: pilot-words-16
+  dim: 16
+  document_prefix: ""
+  query_prefix: ""
+
+limits:
+  human: {timeout_ms: 10000, max_patterns: 30, page_rows: 10000, max_cost: 0}
+  service: {timeout_ms: 60000, max_patterns: 30, page_rows: 100000, max_cost: 0}

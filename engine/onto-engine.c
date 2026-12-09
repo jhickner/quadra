@@ -15,16 +15,23 @@
 #define VMAX "9223372036854775807"
 
 static const char *usage =
-    "usage: onto-engine --db URL\n"
+    "usage: onto-engine --db URL [--read-only]\n"
     "\n"
     "Reads requests on stdin and answers each on stdout.\n"
     "Request: one line of tab-separated fields CMD KEY=VALUE..., then the payload parts named by parts=N,M,...\n"
     "Answer:  'RC LEN' then LEN bytes of JSON. RC 0 ok, 1 error, 3 edit-set hash mismatch.\n"
     "fns maps SPARQL extension function IRIs to SQL functions that take and return rt values.\n"
+    "--read-only answers only query; values a query computes get session-local term ids instead of rows in term,\n"
+    "and plan=1 lists them as qterms for the connection that runs the SQL.\n"
     "\n"
     "  init    schema= [reset=1] [closures=IRI ...]   install the runtime, create the dataset schema\n"
+    "  whoami  schema=                                 the database user and whether the session is read-only\n"
     "  query   schema= [as_of=N] [acl=IRI ...] [limit=N] [timeout_ms=N] [max_cost=X] [max_patterns=N] [base=IRI] [sql=1] [plan=1] [fns=IRI=SQLFN ...]\n"
-    "          part 0: SPARQL query; plan=1 answers the decoding SQL, vars and cost without running it\n"
+    "          [knn=IRI knn_sql=TEMPLATE] [settings=K]\n"
+    "          part 0: SPARQL query; plan=1 answers the decoding SQL, vars and cost without running it;\n"
+    "          settings=K: parts 1..2K are name and value pairs set with set_config for the query's transaction;\n"
+    "          knn: triple patterns ?x <IRI> (\"text\"|<node> k \"exact\" \"model=ID\") run TEMPLATE as a subquery with column s,\n"
+    "          filling {arg} {kind} {k} {exact} {model} and {vis(EXPR)}, which tests EXPR against the query's dataset and graph access\n"
     "  update  schema= mode=stage|apply [expect=HASH] [action=A] [params=P] [allow_load=PREFIX ...] [base=IRI] [sqlcheck=1] [fns=IRI=SQLFN ...]\n"
     "          part 0: SPARQL Update; parts 1..: SPARQL queries run after the update in the same transaction;\n"
     "          sqlcheck=1 runs the last part as SQL instead\n"
@@ -35,6 +42,7 @@ static const char *usage =
 
 static PGconn *conn;
 static char lib_schema[64];
+static int read_only, ro_ready;
 
 typedef struct {
   char *k[64], *v[64];
@@ -244,6 +252,35 @@ static int reg_fn(ctx *c, const char *pair, void *x) {
   return spg_register_function(c->g, pfmt(c, "%.*s", (int)(eq - pair), pair), eq + 1, -1) || gerr(c);
 }
 
+static int reg_knn(ctx *c, req *r) {
+  const char *iri = arg(r, "knn"), *tpl = arg(r, "knn_sql");
+  if (!iri) return 1;
+  return spg_register_knn(c->g, iri, tpl) || gerr(c);
+}
+
+static int apply_settings(ctx *c, req *r) {
+  int n = arg(r, "settings") ? atoi(arg(r, "settings")) : 0;
+  if (n < 0 || 1 + 2 * n > r->nparts) return cerr(c, "settings=K needs K name and value parts after the query");
+  for (int i = 0; i < n; i++) {
+    const char *vals[2] = {r->part[1 + 2 * i], r->part[2 + 2 * i]};
+    PGresult *res = dbqp(c, "select set_config($1, $2, true)", 2, vals);
+    if (!res) return 0;
+    PQclear(res);
+  }
+  return 1;
+}
+
+static int cmd_whoami(ctx *c, req *r, buf *out) {
+  if (!spg_store_use(c->g, arg(r, "schema"))) return fail(c, out);
+  PGresult *res = dbq(c, "select current_user, current_setting('transaction_read_only'), coalesce(current_setting('sp.ro', true), '')");
+  if (!res) return fail(c, out);
+  bput(out, "{\"user\": ");
+  jstr(out, PQgetvalue(res, 0, 0));
+  bprintf(out, ", \"read_only\": %s, \"engine_read_only\": %s}", !strcmp(PQgetvalue(res, 0, 1), "on") ? "true" : "false", read_only ? "true" : "false");
+  PQclear(res);
+  return 0;
+}
+
 static int cmd_init(ctx *c, req *r, buf *out) {
   const char *schema = arg(r, "schema");
   int ex = 0;
@@ -337,6 +374,7 @@ static int run_select(ctx *c, req *r, const sp_query *q, int in_txn, buf *out) {
   }
   if (!in_txn && !dbx(c, "begin")) goto done;
   if (!dbx(c, "set local join_collapse_limit = 1")) goto done;
+  if (!in_txn && !apply_settings(c, r)) goto done;
   if (arg(r, "timeout_ms") && !dbx(c, pfmt(c, "set local statement_timeout = %d", atoi(arg(r, "timeout_ms"))))) goto done;
   double cost = plan_cost(c, p.sql);
   if (cost < 0) goto done;
@@ -356,6 +394,21 @@ static int run_select(ctx *c, req *r, const sp_query *q, int in_txn, buf *out) {
     }
     bput(out, "], \"sql\": ");
     jstr(out, p.decode_sql);
+    if (read_only) {
+      PGresult *qt = dbq(c, "select id::text, kind::text, lex, dt, lang from pg_temp.sp_qterm order by id");
+      if (!qt) goto done;
+      bput(out, ", \"qterms\": [");
+      for (int y = 0; y < PQntuples(qt); y++) {
+        bput(out, y ? ", [" : "[");
+        for (int x = 0; x < 5; x++) {
+          if (x) bputc(out, ',');
+          jstr(out, PQgetvalue(qt, y, x));
+        }
+        bputc(out, ']');
+      }
+      bputc(out, ']');
+      PQclear(qt);
+    }
     bprintf(out, ", \"cost\": %.1f}", cost);
     if (!in_txn && !dbx(c, "rollback")) goto done;
     ok = 1;
@@ -403,7 +456,9 @@ done:
 }
 
 static int cmd_query(ctx *c, req *r, buf *out) {
-  if (!spg_store_use(c->g, arg(r, "schema")) || !each_word(arg(r, "fns"), reg_fn, c, 0)) return fail(c, out);
+  if (!spg_store_use(c->g, arg(r, "schema")) || !each_word(arg(r, "fns"), reg_fn, c, 0) || !reg_knn(c, r)) return fail(c, out);
+  if (read_only && ((!ro_ready && !dbx(c, "begin read write; select sp_ro_session(); commit")) || !dbx(c, "delete from pg_temp.sp_qterm"))) return fail(c, out);
+  ro_ready = 1;
   sp_options so = {0};
   so.base = (char *)arg(r, "base");
   so.accept = SP_ACCEPT_QUERY;
@@ -453,7 +508,7 @@ static int map_default(ctx *c, const char *pair, void *x) {
 }
 
 static int cmd_update(ctx *c, req *r, buf *out) {
-  if (!spg_store_use(c->g, arg(r, "schema")) || !each_word(arg(r, "fns"), reg_fn, c, 0)) return fail(c, out);
+  if (!spg_store_use(c->g, arg(r, "schema")) || !each_word(arg(r, "fns"), reg_fn, c, 0) || !reg_knn(c, r)) return fail(c, out);
   const char *mode = arg(r, "mode") ? arg(r, "mode") : "stage";
   int apply = !strcmp(mode, "apply");
   sp_options so = {0};
@@ -1115,6 +1170,10 @@ static int cmd_load(ctx *c, req *r, buf *out) {
     }
     if (!dbx(c, "commit")) goto bad;
     applied = 1;
+    PGresult *st = dbq(c, pfmt(c, "select %lld > 50 + 0.1 * greatest(reltuples, 0) from pg_class where oid = 'quad_head'::regclass", adds + rets));
+    int stale = st && PQntuples(st) == 1 && PQgetvalue(st, 0, 0)[0] == 't';
+    if (st) PQclear(st);
+    if (stale && !dbx(c, "analyze quad_head; analyze term")) goto bad;
   } else if (!dbx(c, "rollback")) {
     goto bad;
   }
@@ -1178,6 +1237,7 @@ int main(int argc, char **argv) {
   const char *db = getenv("ONTO_PG_URL");
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--db") && i + 1 < argc) db = argv[++i];
+    else if (!strcmp(argv[i], "--read-only")) read_only = 1;
     else {
       fputs(usage, !strcmp(argv[i], "--help") || !strcmp(argv[i], "-h") ? stdout : stderr);
       return strcmp(argv[i], "--help") && strcmp(argv[i], "-h") ? 2 : 0;
@@ -1209,6 +1269,10 @@ int main(int argc, char **argv) {
     if (!lib) rc = fail(&c, &out);
     else if (!ok_ident(arg(&r, "schema"))) {
       cerr(&c, "schema must be [a-z0-9_]+");
+      rc = fail(&c, &out);
+    } else if (cmd && !strcmp(cmd, "whoami")) rc = cmd_whoami(&c, &r, &out);
+    else if (read_only && (!cmd || strcmp(cmd, "query"))) {
+      cerr(&c, "this engine is read-only; it answers only query");
       rc = fail(&c, &out);
     } else if (cmd && !strcmp(cmd, "init")) rc = cmd_init(&c, &r, &out);
     else if (cmd && !strcmp(cmd, "query")) rc = cmd_query(&c, &r, &out);

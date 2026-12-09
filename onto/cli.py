@@ -39,7 +39,7 @@ def db_cmd(a):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="data-graph-server", description="Team data graph server: Git-pinned ontology, validated loads, change sets and approvals over Postgres, SPARQL 1.1 with SERVICE, quadra:similar() vector similarity over pgvector (PREFIX quadra: <urn:quadra:>; embeddings: in the config).")
+    ap = argparse.ArgumentParser(prog="data-graph-server", description="Team data graph server: Git-pinned ontology, validated loads, change sets and approvals over Postgres, SPARQL 1.1 with SERVICE, quadra:similar() vector similarity and quadra:knn nearest-neighbour search on pgvector HNSW (PREFIX quadra: <urn:quadra:>; embeddings: in the config). Queries run as a read-only database role (ONTO_READ_PG_URL to supply your own).")
     ap.add_argument("--config", default=os.environ.get("ONTO_CONFIG", os.path.join(ROOT, "examples", "two-teams", "firmware.yaml")), help="instance config YAML")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"), help="Postgres URL")
     ap.add_argument("--schema", default=os.environ.get("ONTO_SCHEMA", "onto"), help="dataset schema")
@@ -74,7 +74,15 @@ def main(argv=None):
     ld.add_argument("--replace", action="store_true", help="retire quads in the loaded graphs that the files leave out")
     ld.add_argument("--syntax", choices=["ttl", "nt", "nq", "trig"], help="syntax (default from the file extension)")
     ld.add_argument("--title", help="version title")
-    sub.add_parser("embed", help="embed the label and definition of every term for quadra:similar(); serve keeps them current")
+    sub.add_parser("embed", help="embed the label and definition of every term for quadra:similar() and quadra:knn; serve keeps them current")
+    vc = sub.add_parser("vectors", help="vectors you computed elsewhere: load them for any node under a model ID, list models, drop a model")
+    vs = vc.add_subparsers(dest="action", required=True)
+    vl = vs.add_parser("load", help="load JSON lines {\"node\": IRI, \"hash\": content hash, \"vector\": [numbers]}; rows whose hash is unchanged are skipped")
+    vl.add_argument("files", nargs="+", help="JSON-lines files ('-' reads stdin)")
+    vl.add_argument("--model", required=True, help="model ID the vectors came from; quadra:knn and quadra:similar() take \"model=ID\"")
+    vs.add_parser("models", help="list models with vector counts")
+    vd = vs.add_parser("drop", help="delete the loaded vectors of a model")
+    vd.add_argument("--model", required=True)
     d = sub.add_parser("db", help="start or stop the local Postgres cluster in var/pg")
     d.add_argument("action", choices=["start", "stop"])
     d.add_argument("--pg-port", type=int, default=5498)
@@ -123,6 +131,8 @@ def main(argv=None):
         return asyncio.run(load_cmd(cfg, a))
     if a.cmd == "ontology":
         return asyncio.run(ontology_cmd(cfg, a))
+    if a.cmd == "vectors":
+        return asyncio.run(vectors_cmd(cfg, a))
     if a.cmd == "serve":
         if not port_free(a.port):
             print(f"port {a.port} is in use", file=sys.stderr)
@@ -226,6 +236,37 @@ async def load_cmd(cfg, a):
     except Rejected as e:
         print(json.dumps(dict({"error": str(e)}, **(e.extra or {})), default=str))
         return 3
+    finally:
+        await app.stop()
+
+
+async def vectors_cmd(cfg, a):
+    app = App(cfg, a.db, a.schema, a.engine, register=False, pin_sync=False)
+    await app.start()
+    try:
+        if not app.vectors.on:
+            print("embeddings are off in the config", file=sys.stderr)
+            return 1
+        if a.action == "models":
+            print(json.dumps(await app.vectors.models(), default=str))
+            return 0
+        if a.action == "drop":
+            print(json.dumps({"model": a.model, "deleted": await app.vectors.drop(a.model)}))
+            return 0
+
+        async def lines():
+            for f in a.files:
+                with (sys.stdin if f == "-" else open(f)) as fh:
+                    for line in fh:
+                        yield line
+
+        try:
+            res = await app.vectors.load(a.model, lines())
+        except ValueError as e:
+            print(json.dumps({"error": str(e)}))
+            return 3
+        print(json.dumps(res, default=str))
+        return 3 if res["rejected"] else 0
     finally:
         await app.stop()
 

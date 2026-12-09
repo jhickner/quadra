@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import urllib.parse
 
 
 class EngineError(Exception):
@@ -11,8 +12,10 @@ class EngineError(Exception):
 
 
 class Engine:
-    def __init__(self, path, db, size=2):
+    def __init__(self, path, db, size=2, args=(), options=None, tag=""):
         self.path, self.db, self.size = path, db, size
+        self.args, self.options, self.tag = list(args), options, tag
+        self.knn = None
         self.procs = []
         self.free = None
         self.running = {}
@@ -22,16 +25,12 @@ class Engine:
 
     def _spawn_args(self):
         self.n += 1
-        name = f"onto-engine-{os.getpid()}-{self.n}"
-        if "://" in self.db:
-            db = self.db + ("&" if "?" in self.db else "?") + "application_name=" + name
-        else:
-            db = self.db + " application_name=" + name
-        return name, db
+        name = f"onto-engine-{self.tag}{os.getpid()}-{self.n}"
+        return name, with_params(self.db, application_name=name, options=self.options)
 
     async def _spawn(self):
         name, db = self._spawn_args()
-        p = await asyncio.create_subprocess_exec(self.path, "--db", db, stdin=asyncio.subprocess.PIPE,
+        p = await asyncio.create_subprocess_exec(self.path, "--db", db, *self.args, stdin=asyncio.subprocess.PIPE,
                                                  stdout=asyncio.subprocess.PIPE, limit=1 << 26)
         p.appname = name
         return p
@@ -78,6 +77,9 @@ class Engine:
     async def call(self, cmd, parts=(), run=None, **kw):
         if cmd in ("query", "update") and self.fns:
             kw.setdefault("fns", self.fns)
+        if cmd in ("query", "update") and self.knn:
+            kw.setdefault("knn", self.knn[0])
+            kw.setdefault("knn_sql", self.knn[1])
         enc = [x.encode() for x in parts]
         fields = [cmd] + [f"{k}={v}" for k, v in kw.items() if v is not None and v != ""]
         for f in fields:
@@ -122,3 +124,10 @@ class Engine:
 def default_path():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.environ.get("ONTO_ENGINE", os.path.join(here, "build", "bin", "onto-engine"))
+
+
+def with_params(db, **kw):
+    kw = {k: v for k, v in kw.items() if v}
+    if "://" in db:
+        return db + ("&" if "?" in db else "?") + urllib.parse.urlencode(kw, quote_via=urllib.parse.quote)
+    return db + "".join(f" {k}='" + v.replace("\\", "\\\\").replace("'", "\\'") + "'" for k, v in kw.items())

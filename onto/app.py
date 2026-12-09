@@ -8,6 +8,7 @@ import io
 import json
 import mimetypes
 import os
+import sys
 import time
 from xml.sax.saxutils import escape as xesc
 
@@ -28,7 +29,9 @@ from . import store as storemod
 from . import terms
 from .changes import Changes, Rejected, data_update, ref
 from . import rules as rules_mod
+from . import engine as enginemod
 from .engine import Engine, EngineError
+from . import vectors as vectors_mod
 from .vectors import FN as vectors_fn, Vectors
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,7 +63,12 @@ class App:
         self.pin_sync = pin_sync
         self.register = register
         self.tasks = []
-        self.engine = Engine(engine_path, db, size=int(os.environ.get("ONTO_ENGINES", "3")))
+        self.engine = Engine(engine_path, db, size=int(os.environ.get("ONTO_WRITE_ENGINES", "2")))
+        self.engine_path = engine_path
+        self.reader = None
+        self.rpool = None
+        self.reader_role = None
+        self.read_db = None
         self.clock = clock or Clock()
         self.pool = None
         self.cond = asyncio.Condition()
@@ -89,12 +97,15 @@ class App:
         if not have or have["hash"] != self.cfg.hash:
             await self.store.x("insert into app_config (yaml, hash, by, at) values (%s, %s, %s, %s)",
                                (self.cfg.text, self.cfg.hash, "onto-api", self.clock.now()))
+        await self.start_reader()
         if not await self.store.q1("select 1 as x from approval_rule limit 1"):
             await self.seed_rules()
         await self.store.index()
         self.vectors = Vectors(self.cfg, self.store)
         await self.vectors.install()
-        self.engine.fns = self.vectors.fns()
+        self.engine.fns = self.reader.fns = self.vectors.fns()
+        if self.vectors.on:
+            self.engine.knn = self.reader.knn = (vectors_mod.KNN, self.vectors.knn())
         if self.vectors.on:
             self.tasks.append(asyncio.ensure_future(self.vectors.loop(self.head_cond)))
         self.changes = Changes(self)
@@ -104,6 +115,50 @@ class App:
         await self.ontologies.start(self.force_pin, self.pin_sync)
         if self.catalog.on and self.register:
             self.tasks.append(asyncio.ensure_future(self.catalog.register_loop()))
+
+    async def start_reader(self):
+        ro = "-c default_transaction_read_only=on"
+        url = os.environ.get("ONTO_READ_PG_URL")
+        role = None
+        if not url:
+            role = f"{self.schema}_reader"
+            try:
+                await self.store.x(f"""do $$ begin if not exists (select 1 from pg_roles where rolname = '{role}') then create role {role} nologin; end if; end $$;
+                    grant usage on schema {self.schema}, {self.lib}, public to {role};
+                    grant select on all tables in schema {self.schema} to {role};
+                    alter default privileges in schema {self.schema} grant select on tables to {role}""")
+                try:
+                    await self.store.x(f"grant {role} to current_user")
+                except Exception:
+                    pass
+            except Exception as e:
+                print(f"read-only role {role}: {type(e).__name__}: {e}"[:300] + "; queries run in read-only transactions as the main user", file=sys.stderr, flush=True)
+                role = None
+        self.reader_role = role
+        self.store.reader_role = role
+        self.read_db = url or self.db
+        opts = (f"-c role={role} " if role else "") + ro
+        self.reader = Engine(self.engine_path, self.read_db, size=int(os.environ.get("ONTO_ENGINES", "3")), args=["--read-only"], options=opts, tag="ro-")
+        await self.reader.start()
+        lib, schema = self.lib, self.schema
+
+        async def configure(c):
+            await c.execute(f"set search_path = {schema}, {lib}, public")
+            await c.execute("begin read write; select sp_ro_session(); commit")
+
+        self.rpool = AsyncConnectionPool(enginemod.with_params(self.read_db, options=opts), min_size=1, max_size=8,
+                                         kwargs={"row_factory": dict_row, "autocommit": True}, configure=configure, open=False)
+        await self.rpool.open()
+
+    async def whoami(self):
+        out = {}
+        for name, e in (("writer", self.engine), ("reader", self.reader)):
+            out[name] = await e.call("whoami", schema=self.schema)
+        async with self.rpool.connection() as c:
+            r = await (await c.execute("select current_user as user, current_setting('transaction_read_only') = 'on' as read_only, sp_ro() as ro")).fetchone()
+        out["stream"] = {k: r[k] for k in ("user", "read_only", "ro")}
+        out["role"] = self.reader_role
+        return out
 
     def publish(self):
         if self.catalog.on and self.register:
@@ -121,6 +176,10 @@ class App:
         for t in self.tasks:
             t.cancel()
         await self.engine.stop()
+        if self.reader:
+            await self.reader.stop()
+        if self.rpool:
+            await self.rpool.close()
         if self.pool:
             await self.pool.close()
 
@@ -152,15 +211,16 @@ class App:
                            (name, v, json.dumps(data, default=str), self.clock.now()))
         return v
 
-    async def prepare(self, text):
+    async def settings(self, text):
         try:
-            await self.vectors.prepare(text)
+            pairs = await self.vectors.settings(text)
         except Exception as e:
             raise EngineError({"error": f"embeddings: {type(e).__name__}: {e}"[:500]})
+        return [x for kv in pairs for x in kv], len(pairs) or None
 
     async def sparql_rows(self, text, version=None):
-        await self.prepare(text)
-        r = await self.engine.call("query", [text], schema=self.schema, union_default="1", as_of=version)
+        sp, n = await self.settings(text)
+        r = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", as_of=version, settings=n)
         return [{v: row[i] for i, v in enumerate(r["vars"]) if row[i] is not None} for row in r["rows"]]
 
     async def query(self, text, person, version=None, limit=None, run=None):
@@ -180,9 +240,9 @@ class App:
         key = hashlib.sha256(f"{text}\0{version}\0{acl}\0{limit}".encode()).hexdigest()
         if version is not None and version_cache and key in self.cache:
             return self.cache[key]
-        await self.prepare(text)
+        sp, n = await self.settings(text)
         t0 = time.perf_counter()
-        r = await self.engine.call("query", [text], run=run, schema=self.schema, union_default="1", acl=acl, as_of=version,
+        r = await self.reader.call("query", [text] + sp, run=run, schema=self.schema, union_default="1", acl=acl, as_of=version, settings=n,
                                    limit=limit or lim["page_rows"], timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"],
                                    max_cost=lim.get("max_cost") or None, base=self.cfg.instance.get("base_iri", ""))
         r["ms"] = round((time.perf_counter() - t0) * 1000)
@@ -206,14 +266,15 @@ class App:
         lim = self.cfg.limits_for(person)
         text, _ = await self.rewrite(text, lim)
         acl = " ".join(["default"] + self.store.readable_graphs(person))
-        await self.prepare(text)
-        plan = await self.engine.call("query", [text], schema=self.schema, union_default="1", acl=acl, as_of=version, plan="1",
+        sp, n = await self.settings(text)
+        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", acl=acl, as_of=version, plan="1", settings=n,
                                       timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], max_cost=lim.get("max_cost") or None,
                                       base=self.cfg.instance.get("base_iri", ""))
 
         async def rows():
-            async with self.pool.connection() as c:
+            async with self.rpool.connection() as c:
                 async with c.transaction():
+                    await self.session_for(c, plan, sp)
                     await c.execute("set local join_collapse_limit = 1")
                     await c.execute(f"set local statement_timeout = {int(lim['timeout_ms'])}")
                     async with c.cursor(name="sparql_stream", row_factory=tuple_row) as cur:
@@ -225,6 +286,36 @@ class App:
                                 break
                             yield part
         return plan, rows()
+
+
+    async def session_for(self, c, plan, sp):
+        await c.execute("delete from pg_temp.sp_qterm")
+        qt = plan.get("qterms") or []
+        if qt:
+            await c.execute("""insert into pg_temp.sp_qterm (id, kind, lex, dt, lang, h)
+                               select z.id::bigint, z.k::smallint, z.lex, z.dt, z.lang, sp_hash(z.k::int, z.lex, z.dt, z.lang)
+                               from unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::text[]) z(id, k, lex, dt, lang)""",
+                            [[r[i] for r in qt] for i in range(5)])
+            await c.execute("select setval('pg_temp.sp_qterm_seq', %s)", (max(int(r[0]) for r in qt) - vectors_mod.RO_BASE,))
+        for i in range(0, len(sp), 2):
+            await c.execute("select set_config(%s, %s, true)", (sp[i], sp[i + 1]))
+
+    async def explain(self, text, person, version=None, analyze=False):
+        lim = self.cfg.limits_for(person)
+        text, _ = await self.rewrite(text, lim)
+        acl = " ".join(["default"] + self.store.readable_graphs(person))
+        sp, n = await self.settings(text)
+        plan = await self.reader.call("query", [text] + sp, schema=self.schema, union_default="1", acl=acl, as_of=version, plan="1", settings=n,
+                                      timeout_ms=lim["timeout_ms"], max_patterns=lim["max_patterns"], base=self.cfg.instance.get("base_iri", ""))
+        async with self.rpool.connection() as c:
+            async with c.transaction():
+                await self.session_for(c, plan, sp)
+                await c.execute("set local join_collapse_limit = 1")
+                await c.execute(f"set local statement_timeout = {int(lim['timeout_ms'])}")
+                cur = await c.execute(("explain (analyze, buffers) " if analyze else "explain ") + plan["sql"])
+                lines = [r["QUERY PLAN"] for r in await cur.fetchall()]
+                who = await (await c.execute("select current_user as user, current_setting('transaction_read_only') = 'on' as read_only")).fetchone()
+        return {"sql": plan["sql"], "plan": lines, "cost": plan.get("cost"), "user": who["user"], "read_only": who["read_only"]}
 
 
 def j(data, status=200, headers=None):
@@ -834,7 +925,7 @@ def make(app: App):
 
     async def ui_query_cancel(req, p):
         b = await body(req)
-        hit = await app.engine.cancel(f"{p['id']}:{b.get('run', '')}", app.pool)
+        hit = await app.reader.cancel(f"{p['id']}:{b.get('run', '')}", app.pool)
         return j({"cancelled": True, "was_running": hit})
 
     async def ui_query(req, p):
@@ -1064,6 +1155,54 @@ def make(app: App):
         res = await app.changes.bulk_load([path], p, graph=qp.get("graph"), replace=qp.get("replace") in ("1", "true"), syntax=syn,
                                           title=qp.get("title"), params={"artifact": h, "filename": os.path.basename(qp.get("filename", ""))})
         return j(res, 201)
+
+    def may_load_vectors(p):
+        return cfg.board in p.get("groups", []) or cfg.can(p, "vectors")
+
+    async def vectors_ep(req, p):
+        if not app.vectors.on:
+            return err("embeddings are off in the config", 404)
+        qp = req.query_params
+        model = qp.get("model") or app.vectors.model
+        if req.method == "GET":
+            if not qp.get("model"):
+                return j({"default": app.vectors.model, "dim": app.vectors.dim, "models": await app.vectors.models()})
+            size = max(1, min(10000, int(qp.get("size", 1000))))
+            items = await app.vectors.hashes(model, qp.get("after"), size)
+            return j({"model": model, "items": items, "next": items[-1]["node"] if len(items) == size else None})
+        if not may_load_vectors(p):
+            raise Rejected("loading vectors needs the ontology board or the vectors permission", 403)
+        if req.method == "DELETE":
+            b = await body(req)
+            return j({"model": model, "deleted": await app.vectors.drop(model, b.get("nodes"))})
+
+        async def lines():
+            rest = b""
+            async for chunk in req.stream():
+                rest += chunk
+                *done, rest = rest.split(b"\n")
+                for x in done:
+                    yield x.decode()
+            if rest:
+                yield rest.decode()
+
+        try:
+            res = await app.vectors.load(model, lines())
+        except ValueError as e:
+            raise Rejected(str(e))
+        return j(res, 201 if not res["rejected"] else 207)
+
+    async def explain_ep(req, p):
+        b = await body(req)
+        if not b.get("query"):
+            return err("query required")
+        v = await resolve_version(b.get("version") if b.get("version") not in ("", "latest", None) else None)
+        return j(await app.explain(b["query"], p, v, analyze=bool(b.get("analyze"))))
+
+    async def admin_engines(req, p):
+        if cfg.board not in p.get("groups", []):
+            raise Rejected("board only", 403)
+        return j(await app.whoami())
 
     async def artifact_get(req, p):
         path = app.changes.artifact_path(req.path_params["sha"])
@@ -1425,7 +1564,8 @@ def make(app: App):
     SNAP = App.SNAP
 
     async def embeddings(req, p):
-        return j(dict(app.vectors.state, on=app.vectors.on, function=vectors_fn))
+        return j(dict(app.vectors.state, on=app.vectors.on, function=vectors_fn, knn=vectors_mod.KNN if app.vectors.on else None,
+                      models=await app.vectors.models() if app.vectors.on else []))
 
     async def admin_embed(req, p):
         if not app.vectors.on:
@@ -1553,6 +1693,9 @@ def make(app: App):
         Route("/sparql", sparql_ep, methods=["GET", "POST"]),
         Route("/api/query", A(ui_query, "sparql"), methods=["POST"]),
         Route("/api/query/cancel", A(ui_query_cancel, "sparql"), methods=["POST"]),
+        Route("/api/query/explain", A(explain_ep), methods=["POST"]),
+        Route("/api/vectors", A(vectors_ep, "vectors"), methods=["GET", "POST", "DELETE"]),
+        Route("/api/admin/engines", A(admin_engines)),
         Route("/api/typed-query", A(typed_query, "query"), methods=["POST"]),
         Route("/api/changesets", A(cs_list)),
         Route("/api/changesets", A(cs_propose, "propose"), methods=["POST"]),

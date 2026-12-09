@@ -2724,9 +2724,298 @@ async def run_bulk(groups, db, port):
         await B.close()
 
 
+VEC = "https://example.org/vec/"
+VOCAB = ["power", "rail", "suspend", "fan", "noise", "thermal", "boot", "hang", "display", "flicker", "audio", "crackle", "usb", "drop", "memory", "leak"]
+TOPICS = [("power", "rail"), ("fan", "noise"), ("thermal", "boot"), ("display", "flicker"), ("audio", "crackle"), ("usb", "drop"), ("memory", "leak"), ("boot", "hang")]
+EXT_MODEL = "pilot-circle-16"
+QV = 'PREFIX quadra: <urn:quadra:>\n'
+
+
+def word_vec(text):
+    v = [0.0] * 16
+    for w in re.findall(r"[a-z]+", text.lower()):
+        if w in VOCAB:
+            v[VOCAB.index(w)] += 1.0
+    v[int(hashlib.md5(text.encode()).hexdigest(), 16) % 16] += 0.05
+    n = sum(x * x for x in v) ** 0.5
+    return [x / n for x in v]
+
+
+def circle_vec(i, n=400):
+    import math
+    a = 2 * math.pi * i / n
+    return [math.cos(a), math.sin(a)] + [0.0] * 14
+
+
+def start_embedder(port):
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            inp = b["input"] if isinstance(b["input"], list) else [b["input"]]
+            out = json.dumps({"data": [{"index": i, "embedding": word_vec(t)} for i, t in enumerate(inp)], "model": b.get("model")}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def vec_data(d):
+    os.makedirs(d, exist_ok=True)
+    lines = [f"@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .", f"@prefix t: <{VEC}ticket/> ."]
+    for i in range(300):
+        w1, w2 = TOPICS[i % 8]
+        extra = VOCAB[(i * 7) % 16]
+        lines.append(f't:T-{i} a t:Ticket ; rdfs:label "Ticket {i} {w1} {w2} {extra}" ; t:opened "2026-{1 + i % 12:02d}-01" .')
+    files = {"tickets.ttl": "\n".join(lines) + "\n"}
+    lines = [f"@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .", f"@prefix sc: <{VEC}sealed/> ."]
+    for i in range(80):
+        lines.append(f'sc:S-{i} a sc:Sealed ; rdfs:label "power rail suspend" .')
+    files["sealed.ttl"] = "\n".join(lines) + "\n"
+    lines = [f"@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .", f"@prefix ch: <{VEC}chunk/> ."]
+    for i in range(400):
+        lines.append(f'ch:C-{i} a ch:Chunk ; rdfs:label "Chunk {i}" .')
+    files["chunks.ttl"] = "\n".join(lines) + "\n"
+    rows = [{"node": f"{VEC}chunk/C-{i}", "hash": f"h{i}", "vector": circle_vec(i)} for i in range(400)]
+    rows += [{"node": f"{VEC}loose/L-{i}", "hash": f"l{i}", "vector": circle_vec(i)} for i in range(5)]
+    files["circle.jsonl"] = "".join(json.dumps(r) + "\n" for r in rows)
+    for n, t in files.items():
+        with open(os.path.join(d, n), "w") as f:
+            f.write(t)
+
+
+class Vec:
+    def __init__(self, db, port):
+        self.db = db
+        self.port = free_port(port)
+        self.eport = free_port(self.port + 1)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.dir = os.path.join(SHOTS, "vec")
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_SCHEMA="pilot_vec", ONTO_CONFIG=os.path.join(ROOT, "pilot/fixture/vectors.yaml"),
+                        PILOT_EMBED_URL=f"http://127.0.0.1:{self.eport}/v1")
+        self.proc = self.emb = None
+
+    async def cli(self, *args):
+        return await asyncio.to_thread(subprocess.run, [PY, "-m", "onto.cli", "--schema", "pilot_vec", *args], cwd=ROOT, env=self.env,
+                                       capture_output=True, text=True)
+
+    async def start(self):
+        await asyncio.to_thread(vec_data, self.dir)
+        self.emb = start_embedder(self.eport)
+        r = await self.cli("init", "--reset")
+        check(r.returncode == 0, f"vec: init scratch schema {r.stderr[-300:]}")
+        self.proc = subprocess.Popen([PY, "-m", "onto.cli", "--schema", "pilot_vec", "serve", "--port", str(self.port)], cwd=ROOT, env=self.env,
+                                     stdout=open(os.path.join(SHOTS, "server-vec.log"), "w"), stderr=subprocess.STDOUT)
+        if not await wait_http(self.base + "/api/login/fixtures", self.proc):
+            raise RuntimeError("vec server did not start " + open(os.path.join(SHOTS, "server-vec.log")).read()[-500:])
+        self.A = Api(self.base)
+        self.lead = self.A.as_("dev-vec-lead")
+        self.reader = self.A.as_("dev-vec-reader")
+        for g, f in (("tickets", "tickets.ttl"), ("sealed", "sealed.ttl"), ("chunks", "chunks.ttl")):
+            with open(os.path.join(self.dir, f), "rb") as fh:
+                r = await self.lead.post(f"/api/load?graph={g}", content=fh.read(), headers={"Content-Type": "text/turtle"})
+            check(r.status_code == 201, f"vec: load {f} {r.status_code} {r.text[:200]}")
+        r = await self.lead.post("/api/admin/embed")
+        e = await j(r)
+        check(r.status_code == 200 and e.get("terms", 0) >= 780 and not e.get("error"), f"vec: index embeddings {r.status_code} {str(e)[:200]}")
+
+    async def close(self):
+        if getattr(self, "A", None):
+            await self.A.close()
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        if self.emb:
+            self.emb.shutdown()
+
+    async def sel(self, c, q, stream=False):
+        hq = {"Content-Type": "application/sparql-query", "Accept": "application/sparql-results+json" if stream else "application/json"}
+        if stream:
+            r = await c.post("/sparql", content=QV + q, headers=hq)
+            return [{k: v["value"] for k, v in b.items()} for b in r.json()["results"]["bindings"]] if r.status_code == 200 else {"error": r.text[:300]}
+        r = await c.post("/api/query", json={"query": QV + q, "size": 1000})
+        b = await j(r)
+        if r.status_code != 200:
+            return {"error": str(b)[:300]}
+        return [{v: (x or {}).get("value", (x or {}).get("iri")) if isinstance(x, dict) else x for v, x in zip(b["vars"], row)} for row in b["rows"]]
+
+    async def explain(self, c, q):
+        r = await c.post("/api/query/explain", json={"query": QV + q})
+        return await j(r)
+
+    def db1(self, sql, args=()):
+        import psycopg
+        with psycopg.connect(self.db, autocommit=True) as d:
+            return d.execute(sql, args).fetchone()
+
+
+def tail(x):
+    return str(x).rsplit("/", 1)[-1]
+
+
+async def g_hnsw(V):
+    q = 'SELECT ?t ?s WHERE { ?t quadra:knn ("power rail suspend" 10) . BIND(quadra:similar(?t, "power rail suspend") AS ?s) } ORDER BY DESC(?s)'
+    rows = await V.sel(V.reader, q, stream=True)
+    ok = isinstance(rows, list)
+    ids = [tail(r["t"]) for r in rows] if ok else []
+    check(ok and len(ids) == 10 and all(i.startswith("T-") for i in ids) and all(int(i[2:]) % 8 == 0 for i in ids),
+          f"hnsw: knn returns the 10 nearest power-rail tickets the reader may see past 80 nearer sealed nodes {ids} {rows if not ok else ''}")
+    sc = [float(r["s"]) for r in rows] if ok else []
+    check(sc == sorted(sc, reverse=True) and sc and 0.5 < sc[0] <= 1.0001, f"hnsw: similar() scores the candidates in order {sc[:4]}")
+    ex = await V.explain(V.reader, q)
+    plan = "\n".join(ex.get("plan", []))
+    check("Index Scan using node_vec_hnsw_" in plan and "Order By" in plan, f"hnsw: the plan ranks through the HNSW index {plan[:600]} {str(ex)[:300]}")
+    rows = await V.sel(V.lead, q, stream=True)
+    lid = [tail(r["t"]) for r in rows] if isinstance(rows, list) else rows
+    check(isinstance(lid, list) and len(lid) == 10 and all(i.startswith("S-") for i in lid), f"hnsw: the lead, who may read sealed nodes, gets them first {lid}")
+    qx = 'SELECT ?t ?s WHERE { ?t quadra:knn ("power rail suspend" 10 "exact") . BIND(quadra:similar(?t, "power rail suspend") AS ?s) } ORDER BY DESC(?s)'
+    ex = await V.explain(V.reader, qx)
+    plan = "\n".join(ex.get("plan", []))
+    check("node_vec_hnsw_" not in plan and "Sort" in plan, f"hnsw: \"exact\" sorts by true distance without the index {plan[:500]}")
+    rx = await V.sel(V.reader, qx)
+    xs = [float(r["s"]) for r in rx] if isinstance(rx, list) else []
+    xid = [tail(r["t"]) for r in rx] if isinstance(rx, list) else rx
+    check(len(xs) == 10 and len(sc) == 10 and all(abs(a - b) <= 0.02 for a, b in zip(sorted(sc, reverse=True), xs)),
+          f"hnsw: index search returns near-exact results on the small set {xid} {xs} {ids} {sc}")
+    rows = await V.sel(V.reader, f'SELECT ?t WHERE {{ ?t quadra:knn (<{VEC}ticket/T-3> 3) }}')
+    nid = [tail(r["t"]) for r in rows] if isinstance(rows, list) else rows
+    check(isinstance(nid, list) and len(nid) == 3 and "T-3" in nid, f"hnsw: knn from a node finds the node and its neighbours {nid}")
+    base = 'SELECT ?t ?d WHERE { ?t quadra:knn ("fan noise" 5) . ?t <https://example.org/vec/ticket/opened> ?d %s }'
+    allr = await V.sel(V.reader, base % "")
+    rows = await V.sel(V.reader, base % 'FILTER(?d >= "2026-06-01")')
+    want = sorted(tail(r["t"]) for r in allr if r["d"] >= "2026-06-01") if isinstance(allr, list) else allr
+    fid = sorted(tail(r["t"]) for r in rows) if isinstance(rows, list) else rows
+    check(isinstance(allr, list) and len(allr) == 5 and all(int(tail(r["t"])[2:]) % 8 == 1 for r in allr) and fid == want,
+          f"hnsw: knn candidates join later patterns and filters {fid} {want}")
+    r = await V.reader.post("/api/query", json={"query": QV + 'SELECT ?t WHERE { ?t quadra:knn ("x" "bogus") }'})
+    check(r.status_code == 400 and "vector search options" in r.text, f"hnsw: a bad option is a query error {r.status_code} {r.text[:200]}")
+
+
+async def g_readonly(V):
+    r = await V.lead.get("/api/admin/engines")
+    w = await j(r)
+    rd, st = w.get("reader") or {}, w.get("stream") or {}
+    check(r.status_code == 200 and w.get("role") == "pilot_vec_reader" and rd.get("user") == "pilot_vec_reader" and rd.get("read_only") and rd.get("engine_read_only")
+          and st.get("user") == "pilot_vec_reader" and st.get("read_only") and st.get("ro") and (w.get("writer") or {}).get("user") != "pilot_vec_reader",
+          f"readonly: query engines and the stream pool run as the read-only role in read-only transactions {w}")
+    r = await V.reader.get("/api/admin/engines")
+    check(r.status_code == 403, f"readonly: engine identities are board-only {r.status_code}")
+    before = V.db1("select (select count(*) from pilot_vec.term), (select count(*) from pilot_vec.node_vec), to_regclass('pilot_vec.text_vec') is null")
+    agg = 'SELECT ?w (COUNT(?t) AS ?n) (CONCAT("topic-", ?w) AS ?k) WHERE { ?t a <https://example.org/vec/ticket/Ticket> ; <http://www.w3.org/2000/01/rdf-schema#label> ?l BIND(REPLACE(?l, "^Ticket [0-9]+ ([a-z]+).*$", "$1") AS ?w) } GROUP BY ?w ORDER BY ?w'
+    a1 = await V.sel(V.reader, agg)
+    a2 = await V.sel(V.reader, agg, stream=True)
+    ok = isinstance(a1, list) and isinstance(a2, list)
+    check(ok and len(a1) == 8 and sum(int(x["n"]) for x in a1) == 300 and [x["k"] for x in a1] == [x["k"] for x in a2] and a1[0]["k"].startswith("topic-"),
+          f"readonly: computed values (COUNT, CONCAT, BIND) answer through the paged and streamed paths {str(a1)[:200]} {str(a2)[:200]}")
+    r = await V.reader.post("/sparql", content='SELECT ?x WHERE { BIND("zz-not-yet-a-term" AS ?x) }', headers={"Content-Type": "application/sparql-query", "Accept": "text/csv"})
+    check(r.status_code == 200 and "zz-not-yet-a-term" in r.text, f"readonly: a streamed constant that is not a stored term decodes on the stream connection {r.status_code} {r.text[:200]}")
+    await V.sel(V.reader, 'SELECT ?t ?s WHERE { ?t quadra:knn ("usb drop memory" 5) BIND(quadra:similar(?t, "a brand new text") AS ?s) }')
+    after = V.db1("select (select count(*) from pilot_vec.term), (select count(*) from pilot_vec.node_vec), to_regclass('pilot_vec.text_vec') is null")
+    check(before == after and after[2], f"readonly: queries with computed values and text similarity write nothing {before} {after}")
+    import psycopg
+    errs = []
+    for sql in ("insert into pilot_vec.cs (title) values ('x')", "delete from pilot_vec.node_vec", "create table pilot_vec.zz (a int)", "insert into pilot_vec.term (id, kind, lex, h) values (-5, 1, 'x', 'x')"):
+        try:
+            with psycopg.connect(V.db, options="-c role=pilot_vec_reader", autocommit=True) as d:
+                d.execute(sql)
+            errs.append("allowed")
+        except psycopg.Error as e:
+            errs.append(type(e).__name__)
+    check(all(e == "InsufficientPrivilege" for e in errs), f"readonly: the reader role cannot write the dataset {errs}")
+    r = await V.reader.post("/api/query", json={"query": "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }"})
+    check(r.status_code == 200, f"readonly: MCP and UI queries (/api/query) answer on the read-only engines {r.status_code} {r.text[:200]}")
+
+
+async def g_extvec(V):
+    L = V.A.as_("dev-vec-loader")
+    with open(os.path.join(V.dir, "circle.jsonl"), "rb") as f:
+        body = f.read()
+    hd = {"Content-Type": "application/x-ndjson"}
+    r = await L.post(f"/api/vectors?model={EXT_MODEL}", content=body, headers=hd)
+    a = await j(r)
+    check(r.status_code == 201 and a.get("received") == 405 and a.get("inserted") == 405 and a.get("rejected") == 0, f"extvec: 405 vectors load for any node {r.status_code} {str(a)[:300]}")
+    r = await L.post(f"/api/vectors?model={EXT_MODEL}", content=body, headers=hd)
+    b = await j(r)
+    check(b.get("unchanged") == 405 and b.get("inserted") == 0 and b.get("updated") == 0, f"extvec: reloading the same hashes changes nothing {str(b)[:200]}")
+    rows = [{"node": f"{VEC}chunk/C-{i}", "hash": f"h{i}-v2", "vector": circle_vec(i)} for i in range(10)]
+    rows += [{"node": f"{VEC}chunk/C-x", "hash": "x", "vector": [1, 2]}, {"node": f"{VEC}chunk/C-y", "vector": circle_vec(1)}, {"node": "not an iri", "hash": "z", "vector": circle_vec(1)}]
+    r = await L.post(f"/api/vectors?model={EXT_MODEL}", content="".join(json.dumps(x) + "\n" for x in rows) + "{broken\n", headers=hd)
+    c = await j(r)
+    check(r.status_code == 207 and c.get("updated") == 10 and c.get("rejected") == 4 and len(c.get("errors", [])) == 4, f"extvec: changed hashes update and bad rows are reported {r.status_code} {str(c)[:400]}")
+    q = f'SELECT ?c ?s WHERE {{ ?c quadra:knn (<{VEC}chunk/C-100> 3 "model={EXT_MODEL}") BIND(quadra:similar(?c, <{VEC}chunk/C-100>, "model={EXT_MODEL}") AS ?s) }} ORDER BY DESC(?s)'
+    got = await V.sel(V.reader, q)
+    ids = [tail(x["c"]) for x in got] if isinstance(got, list) else got
+    check(isinstance(ids, list) and ids[:1] == ["C-100"] and set(ids) == {"C-99", "C-100", "C-101"}, f"extvec: knn over loaded vectors finds the neighbours of a node {ids}")
+    ex = await V.explain(V.reader, q)
+    check(any("node_vec_hnsw_" in x for x in ex.get("plan", [])), f"extvec: the loaded model has its own HNSW index {ex.get('plan')} {ex.get('sql')}")
+    got = await V.sel(V.lead, f'SELECT ?c WHERE {{ ?c quadra:knn (<{VEC}loose/L-2> 400 "model={EXT_MODEL}") }}')
+    ids = [tail(x["c"]) for x in got] if isinstance(got, list) else got
+    check(isinstance(ids, list) and len(ids) == 400 and not any(i.startswith("L-") for i in ids), f"extvec: vectors of nodes outside any readable graph never come back {len(ids) if isinstance(ids, list) else ids}")
+    with open(os.path.join(V.dir, "own.jsonl"), "w") as f:
+        f.write(json.dumps({"node": f"{VEC}ticket/T-5", "hash": "own", "vector": circle_vec(0)}) + "\n")
+    r = await V.cli("vectors", "load", os.path.join(V.dir, "own.jsonl"), "--model", "pilot-words-16")
+    o = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {}
+    check(r.returncode == 0 and o.get("inserted", 0) + o.get("updated", 0) == 1, f"extvec: CLI vectors load {r.returncode} {r.stdout[-200:]} {r.stderr[-200:]}")
+    await V.lead.post("/api/admin/embed")
+    n_ext = V.db1("select count(*) from pilot_vec.node_vec where model = %s", (EXT_MODEL,))[0]
+    own = V.db1("select v.h, v.src from pilot_vec.node_vec v join pilot_vec.term t on t.id = v.term where t.lex = %s and v.model = 'pilot-words-16'", (f"{VEC}ticket/T-5",))
+    check(n_ext == 405 and own == ("own", 1), f"extvec: index embedding keeps loaded vectors of other models and of its own model {n_ext} {own}")
+    m = await j(await V.reader.get("/api/vectors"))
+    mm = {x["model"]: x for x in m.get("models", [])}
+    check(mm.get(EXT_MODEL, {}).get("loaded") == 405 and m.get("default") == "pilot-words-16" and m.get("dim") == 16, f"extvec: models list counts {str(m)[:300]}")
+    p1 = await j(await V.reader.get(f"/api/vectors?model={EXT_MODEL}&size=300"))
+    p2 = await j(await V.reader.get(f"/api/vectors?model={EXT_MODEL}&size=300&after={urllib.parse.quote(p1.get('next') or '')}"))
+    hs = {x["node"]: x["hash"] for x in p1.get("items", []) + p2.get("items", [])}
+    check(len(hs) == 405 and hs.get(f"{VEC}chunk/C-3") == "h3-v2" and p2.get("next") is None, f"extvec: node hashes page so clients load only what changed {len(hs)}")
+    r = await V.reader.post(f"/api/vectors?model={EXT_MODEL}", content=body, headers=hd)
+    check(r.status_code == 403, f"extvec: only the board or the vectors permission loads {r.status_code}")
+    r = await L.request("DELETE", f"/api/vectors?model={EXT_MODEL}", json={"nodes": [f"{VEC}loose/L-0"]})
+    d = await j(r)
+    check(d.get("deleted") == 1, f"extvec: delete by node {d}")
+    r = await L.request("DELETE", f"/api/vectors?model={EXT_MODEL}", json={})
+    d = await j(r)
+    check(d.get("deleted") == 404, f"extvec: delete a model's loaded vectors {d}")
+
+
+VEC_GROUPS = ["hnsw", "readonly", "extvec"]
+
+
+async def run_vec(groups, db, port):
+    V = Vec(db, port)
+    try:
+        t = time.monotonic()
+        await V.start()
+        print(f"vec setup {time.monotonic() - t:.1f}s, server {V.base}", flush=True)
+        for g, fn in (("hnsw", g_hnsw), ("readonly", g_readonly), ("extvec", g_extvec)):
+            if g not in groups:
+                continue
+            t = time.monotonic()
+            try:
+                await fn(V)
+            except Exception as e:
+                import traceback
+                check(False, f"group {g} raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        await V.close()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(GROUPS + BULK_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + BULK_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(GROUPS + BULK_GROUPS + VEC_GROUPS + TEAM_GROUPS), help="comma-separated groups: " + ", ".join(GROUPS + BULK_GROUPS + VEC_GROUPS + TEAM_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -2844,6 +3133,12 @@ async def main():
             await run_bulk(bgroups, a.db, a.port + 200)
         except Exception as e:
             check(False, f"bulk raised {type(e).__name__}: {str(e)[:400]}")
+    vgroups = [g for g in groups if g in VEC_GROUPS]
+    if vgroups:
+        try:
+            await run_vec(vgroups, a.db, a.port + 300)
+        except Exception as e:
+            check(False, f"vec raised {type(e).__name__}: {str(e)[:400]}")
     if tgroups:
         try:
             seeded = await run_teams(tgroups, a.db, a.port + 100) or seeded

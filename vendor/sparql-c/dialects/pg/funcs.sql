@@ -6,8 +6,21 @@ create function sp_hash(k integer, v text, dt text, lang text) returns bytea lan
   select sha256(convert_to(k::text || ':' || length(v) || ':' || v || length(dt) || ':' || dt || '@' || lower(lang), 'UTF8'))
 $$;
 
+create function sp_ro() returns boolean language sql stable parallel safe as $$
+  select coalesce(current_setting('sp.ro', true), '') = 'on'
+$$;
+
+create function sp_qv(bigint) returns rt language plpgsql volatile as $$
+declare r rt;
+begin
+  select q.kind, q.lex, q.dt, q.lang into r from pg_temp.sp_qterm q where q.id = $1;
+  return r;
+end
+$$;
+
 create function sp_v(bigint) returns rt language sql volatile as $$
-  select row(t.kind, t.lex, coalesce(d.lex, ''), t.lang)::rt from term t left join term d on d.id = t.dt where t.id = $1
+  select case when $1 >= 4611686018427387904 then sp_qv($1)
+    else (select row(t.kind, t.lex, coalesce(d.lex, ''), t.lang)::rt from term t left join term d on d.id = t.dt where t.id = $1) end
 $$;
 
 create function sp_lit(v text, dt text) returns rt language sql immutable parallel safe as $$
@@ -743,10 +756,19 @@ create function sp_nt(r rt) returns text language sql immutable parallel safe as
 $$;
 
 create function sp_ntid(bigint) returns text language sql volatile as $$
+  select case when $1 >= 4611686018427387904 then sp_nt(sp_qv($1)) else (
   select case t.kind when 1 then '<' || t.lex || '>' when 2 then '_:' || t.lex
     when 3 then '"' || sp_nt_esc(t.lex) || '"' || case when t.lang <> '' then '@' || t.lang
       when d.lex = 'http://www.w3.org/2001/XMLSchema#string' then '' else '^^<' || d.lex || '>' end end
-  from term t left join term d on d.id = t.dt where t.id = $1
+  from term t left join term d on d.id = t.dt where t.id = $1) end
+$$;
+
+create function sp_ro_session() returns void language plpgsql volatile as $$
+begin
+  create temp table if not exists sp_qterm (id bigint primary key, kind smallint not null, lex text not null, dt text not null, lang text not null, h bytea not null unique);
+  create temp sequence if not exists sp_qterm_seq;
+  perform set_config('sp.ro', 'on', false);
+end
 $$;
 
 create function sp_lookup(r rt) returns bigint language sql stable parallel safe as $$
@@ -760,6 +782,13 @@ begin
   hh := sp_hash(r.k, r.v, r.dt, r.lang);
   select id into i from term where h = hh;
   if found then return i; end if;
+  if sp_ro() then
+    select id into i from pg_temp.sp_qterm where h = hh;
+    if found then return i; end if;
+    i := 4611686018427387904 + nextval('pg_temp.sp_qterm_seq');
+    insert into pg_temp.sp_qterm (id, kind, lex, dt, lang, h) values (i, r.k, r.v, r.dt, r.lang, hh);
+    return i;
+  end if;
   if r.k = 3 then d := sp_intern(row(1, r.dt, '', '')::rt); end if;
   t := sp_ntype(r);
   insert into term (id, kind, lex, dt, lang, h, num, dbl, ts)
