@@ -479,7 +479,7 @@ async function render() {
     else { $('#gvcols').innerHTML = ''; }
     if (S.mode !== 'c') drawRail(V.model);
     $$('[data-hn]').forEach((x) => { x.textContent = '0'; });
-    done();
+    if (V.spend) V.spend.then(done); else done();
     return;
   }
   body.classList.add('loading');
@@ -508,7 +508,11 @@ async function render() {
     if (my !== V.rseq) return;
     body.innerHTML = `<div class="wb-err mono gv-fail">${esc(e.message || String(e))}</div>`;
   } finally {
-    if (my === V.rseq) { body.classList.remove('loading'); if (panel) panel.then(() => { if (my === V.rseq) done(); }); else done(); }
+    if (my === V.rseq) {
+      body.classList.remove('loading');
+      const wait = [panel, V.spend].filter(Boolean);
+      if (wait.length) Promise.all(wait).then(() => { if (my === V.rseq) done(); }); else done();
+    }
   }
 }
 
@@ -563,6 +567,7 @@ function layoutHtml() {
 }
 
 function bindLayout() {
+  V.spend = null;
   const box = $('.gv-sbox');
   if (box) bindSearch(box);
   $$('.gv-zoom [data-z]').forEach((b) => b.addEventListener('click', () => zoom(b.dataset.z)));
@@ -585,7 +590,7 @@ function bindSearch(box) {
   const inp = box.querySelector('input');
   const res = box.querySelector('.gv-res');
   let t = null, ctl = null;
-  const run = async (page, size) => {
+  const run = async (page, size, quiet) => {
     const s = inp.value.trim();
     V.sq = s;
     if (!s) { res.classList.add('hidden'); res.innerHTML = ''; return; }
@@ -603,7 +608,7 @@ function bindSearch(box) {
       res.dataset.size = size;
       res.dataset.page = page;
     } catch (e) { if (e.name !== 'AbortError') { res.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; res.classList.remove('hidden'); } }
-    done();
+    if (!quiet) done();
   };
   inp.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => run(1, SPAGE), 120); });
   inp.addEventListener('focus', () => { if (inp.value.trim() && !res.innerHTML) run(1, SPAGE); else if (inp.value.trim()) res.classList.remove('hidden'); });
@@ -620,7 +625,7 @@ function bindSearch(box) {
     if (g && !g.disabled) run(+g.dataset.spg, 20);
   });
   if (res.classList.contains('drop')) document.addEventListener('click', (e) => { if (!box.contains(e.target)) res.classList.add('hidden'); });
-  if (V.sq && box.classList.contains('inline')) run(1, SPAGE);
+  if (V.sq && box.classList.contains('inline')) V.spend = run(1, SPAGE, true);
   const pick = (u) => { res.classList.add('hidden'); inp.blur(); setFocus(u); };
 }
 
