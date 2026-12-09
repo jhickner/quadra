@@ -42,5 +42,6 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
                      const qj *params);
 qj *quadra_ext_checks(quadra_ctx *x, const qj *c);
 void quadra_publish(quadra_ctx *x);
+void quadra_violation_finish(quadra_ctx *x, qj *v, const qj *edits);
 
 #endif

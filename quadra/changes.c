@@ -694,7 +694,7 @@ static qj *check(quadra_ctx *x, const char *name, int fail, const char *summary,
   return o;
 }
 
-static void violation_lines(quadra_ctx *x, qj *v, const qj *edits) {
+void quadra_violation_finish(quadra_ctx *x, qj *v, const qj *edits) {
   const char *kind = qj_gs(v, "kind"), *pv = qj_gs(v, "param_value"), *path = qj_gs(v, "path"), *val = qj_gs(v, "value");
   const char *pshort = path ? quadra_cfg_short(CFG, A_, path) : 0;
   if (kind && pv && !qj_gs(v, "constraint")) {
@@ -703,7 +703,8 @@ static void violation_lines(quadra_ctx *x, qj *v, const qj *edits) {
     qj_set(v, "constraint", qj_strf(A_, "sh:%s %s", kind, cv));
   }
   const char *m = qj_gs(v, "message");
-  if (kind && pv && (!strcmp(kind, "minCount") || !strcmp(kind, "maxCount"))) {
+  if (qj_gs(v, "shape_message")) m = qj_gs(v, "shape_message");
+  else if (kind && pv && (!strcmp(kind, "minCount") || !strcmp(kind, "maxCount"))) {
     const char *f = qj_gs(v, "focus_iri");
     long long cnt = 0;
     if (f && path && path[0] == '<') {
@@ -728,6 +729,7 @@ static void violation_lines(quadra_ctx *x, qj *v, const qj *edits) {
   qj_del(v, "param");
   qj_del(v, "param_value");
   qj_del(v, "node_shape");
+  qj_del(v, "shape_message");
   if (qj_get(v, "lines")) return;
   const char *f = qj_gs(v, "focus_iri"), *p = qj_gs(v, "path_iri");
   qj *lines = qj_arr(A_), *e;
@@ -765,7 +767,7 @@ quadra_eval quadra_cs_evaluate(quadra_ctx *x, const char *text, const qj *person
       n = (int)qj_gi(h, "shapes", 0);
     }
     qj *v;
-    QJ_EACH(i, v, violations) violation_lines(x, v, qj_get(ev.res, "edits"));
+    QJ_EACH(i, v, violations) quadra_violation_finish(x, v, qj_get(ev.res, "edits"));
   }
   qj *fis = qj_arr(A_), *v;
   QJ_EACH(i, v, violations) if (qj_gs(v, "focus_iri") && !qj_has_str(fis, qj_gs(v, "focus_iri"))) qj_push(fis, qj_get(v, "focus_iri"));
@@ -1849,7 +1851,7 @@ qj *quadra_bulk_load(quadra_ctx *x, const qj *paths, const qj *person, const cha
     }
     int n = (int)qj_gi(chk, "shapes", 0), nv = qj_len(v);
     qj *vx;
-    QJ_EACH(i, vx, v) violation_lines(x, vx, qj_arr(A_));
+    QJ_EACH(i, vx, v) quadra_violation_finish(x, vx, qj_arr(A_));
     qj *keys = qj_arr(A_), *vv;
     QJ_EACH(i, vv, v) {
       const char *k = quadra_printf(A_, "%s\x1f%s\x1f%s", S(vv, "shape"), S(vv, "kind"), S(vv, "path"));

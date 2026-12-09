@@ -108,6 +108,14 @@ static quadra_app *start(const char *config, const char *db, const char *schema,
   return app;
 }
 
+static int finish(quadra_app *app, quadra_ctx *x, int rc) {
+  if (app) {
+    quadra_ctx_free(x);
+    quadra_app_free(app);
+  }
+  return rc;
+}
+
 static void out_json(quadra_ctx *x, const qj *v) {
   char *t = qj_text(&x->a, v);
   puts(t);
@@ -255,9 +263,10 @@ int main(int argc, char **argv) {
   if (!strcmp(cmd, "code")) return quadra_code_main(config, a.argc, a.argv);
   quadra_ctx x;
   jmp_buf jb;
+  quadra_app *volatile app = 0;
   if (setjmp(jb)) {
     fprintf(stderr, "%s\n", x.err.msg);
-    return 1;
+    return finish(app, &x, 1);
   }
   if (!strcmp(cmd, "catalog")) {
     quadra_catalog_server cs = {db, opt(&a, "--catalog-schema") ? opt(&a, "--catalog-schema") : "catalog", 0};
@@ -303,7 +312,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (!strcmp(cmd, "serve")) {
-    quadra_app *app = start(config, db, schema, 1, 1, flag(&a, "--accept-breaking"), &x, &jb);
+    app = start(config, db, schema, 1, 1, flag(&a, "--accept-breaking"), &x, &jb);
     quadra_ctx_free(&x);
     int w = engines();
     quadra_server_opts so = {opt(&a, "--host") ? opt(&a, "--host") : "127.0.0.1", opt(&a, "--port") ? atoi(opt(&a, "--port")) : 7480, w < 16 ? 16 : w,
@@ -311,8 +320,7 @@ int main(int argc, char **argv) {
     quadra_err e = {0};
     int rc = quadra_serve(&so, &e);
     if (rc) fprintf(stderr, "%s\n", e.msg);
-    quadra_app_free(app);
-    return rc ? 1 : 0;
+    return finish(app, &x, rc ? 1 : 0);
   }
   if (!strcmp(cmd, "init")) {
     if (flag(&a, "--reset")) {
@@ -322,11 +330,11 @@ int main(int argc, char **argv) {
       if (!c || !spg_store_create(c->g, schema)) {
         if (c) quadra_conn_fail(c, &e);
         fprintf(stderr, "%s\n", e.msg);
-        return 1;
+        return finish(app, &x, 1);
       }
       quadra_conn_close(c);
     }
-    quadra_app *app = start(config, db, schema, 0, 1, 0, &x, &jb);
+    app = start(config, db, schema, 0, 1, 0, &x, &jb);
     const char *ex = opt(&a, "--example");
     if (ex && flag(&a, "--if-empty") && Q10(&x, "select 1 as x from vmeta where kind <> 'ontology' limit 1")) puts("dataset already holds data; seed skipped");
     else if (ex) {
@@ -343,18 +351,16 @@ int main(int argc, char **argv) {
       printf("seeded %lld versions; %s\n", quadra_head(&x), b.n ? b.p : "no change sets");
       quadra_buf_free(&b);
     } else quadra_ix_rebuild(&x);
-    quadra_ctx_free(&x);
-    quadra_app_free(app);
-    return 0;
+    return finish(app, &x, 0);
   }
   if (!strcmp(cmd, "load")) {
-    quadra_app *app = start(config, db, schema, 0, 0, 0, &x, &jb);
+    app = start(config, db, schema, 0, 0, 0, &x, &jb);
     const char *files[1024];
     static const char *valued[] = {"--graph", "--syntax", "--title", 0};
     int nf = positional(&a, files, 1024, valued);
     if (!nf) {
       fputs("load needs at least one file\n", stderr);
-      return 2;
+      return finish(app, &x, 2);
     }
     qj *paths = qj_arr(&x.a), *person = qj_obj(&x.a), *g = qj_arr(&x.a), *params = qj_obj(&x.a);
     quadra_buf names = {0};
@@ -377,28 +383,26 @@ int main(int argc, char **argv) {
       qj_set(o, "error", qj_str(&x.a, x.err.msg));
       qj_merge(o, x.err.extra);
       out_json(&x, o);
-      return 3;
+      return finish(app, &x, 3);
     }
     out_json(&x, quadra_bulk_load(&x, paths, person, opt(&a, "--graph"), flag(&a, "--replace"), opt(&a, "--syntax"), opt(&a, "--title"), params));
-    quadra_ctx_free(&x);
-    quadra_app_free(app);
-    return 0;
+    return finish(app, &x, 0);
   }
   if (!strcmp(cmd, "ontology")) {
     const char *action = a.argc ? a.argv[0] : "";
-    quadra_app *app = start(config, db, schema, 0, 0, 0, &x, &jb);
+    app = start(config, db, schema, 0, 0, 0, &x, &jb);
     if (!app->cfg->ontology) {
       fputs("the config pins no ontology\n", stderr);
-      return 2;
+      return finish(app, &x, 2);
     }
     if (!strcmp(action, "show")) {
       out_json(&x, quadra_onto_view(&x));
-      return 0;
+      return finish(app, &x, 0);
     }
     if (!strcmp(action, "check")) {
       qj *r = quadra_onto_recheck(&x, quadra_onto_resolve(&x, opt(&a, "--tag")), 200);
       out_json(&x, r);
-      return qj_gb(r, "ok") ? 0 : 3;
+      return finish(app, &x, qj_gb(r, "ok") ? 0 : 3);
     }
     if (!strcmp(action, "apply")) {
       quadra_pinned *want = quadra_onto_resolve(&x, 0);
@@ -408,7 +412,7 @@ int main(int argc, char **argv) {
         qj_set(o, "applied", qj_bool(&x.a, 0));
         qj_set(o, "pinned", quadra_pinned_view(&x, want));
         out_json(&x, o);
-        return 0;
+        return finish(app, &x, 0);
       }
       qj *r;
       if (act) r = quadra_onto_recheck(&x, want, 200);
@@ -420,24 +424,24 @@ int main(int argc, char **argv) {
       }
       if (!qj_gb(r, "ok") && !flag(&a, "--accept-breaking")) {
         out_json(&x, r);
-        return 3;
+        return finish(app, &x, 3);
       }
       long long v = quadra_onto_apply(&x, want, r);
       qj_set(o, "applied", qj_bool(&x.a, 1));
       qj_set(o, "version", qj_int(&x.a, v));
       qj_set(o, "report", r);
       out_json(&x, o);
-      return 0;
+      return finish(app, &x, 0);
     }
     fputs(USAGE, stderr);
-    return 2;
+    return finish(app, &x, 2);
   }
   if (!strcmp(cmd, "sql")) {
     if (!a.argc) {
       fputs("sql needs a SPARQL query\n", stderr);
-      return 2;
+      return finish(app, &x, 2);
     }
-    quadra_app *app = start(config, db, schema, 0, 0, 0, &x, &jb);
+    app = start(config, db, schema, 0, 0, 0, &x, &jb);
     quadra_query_opts o;
     quadra_query_opts_init(&o);
     o.union_default = 1;
@@ -445,7 +449,7 @@ int main(int argc, char **argv) {
       qj *p = quadra_cfg_person(app->cfg, opt(&a, "--person"));
       if (!p) {
         fprintf(stderr, "unknown person %s\n", opt(&a, "--person"));
-        return 2;
+        return finish(app, &x, 2);
       }
       quadra_sync_graph_meta(&x);
       o.allow_sql = quadra_vis_sql(&x, p);
@@ -456,49 +460,47 @@ int main(int argc, char **argv) {
     quadra_conn *c = quadra_ro(&x);
     if (quadra_query_plan(c, q, strlen(q), &o, &x.a, &p, &e)) {
       fprintf(stderr, "%s\n", e.msg);
-      return 1;
+      return finish(app, &x, 1);
     }
     quadra_query_end(c);
     puts(p.sql);
-    return 0;
+    return finish(app, &x, 0);
   }
   if (!strcmp(cmd, "embed")) {
-    quadra_app *app = start(config, db, schema, 0, 1, 0, &x, &jb);
+    app = start(config, db, schema, 0, 1, 0, &x, &jb);
     if (!quadra_vectors_on(app)) {
       fputs("embeddings are off in the config\n", stderr);
-      return 1;
+      return finish(app, &x, 1);
     }
     quadra_vectors_stop(app);
     qj *st = quadra_vectors_sync(&x);
     out_json(&x, st);
     int bad = qj_truthy(qj_get(st, "error"));
-    quadra_ctx_free(&x);
-    quadra_app_free(app);
-    return bad;
+    return finish(app, &x, bad);
   }
   if (!strcmp(cmd, "vectors")) {
     const char *action = a.argc ? a.argv[0] : "";
-    quadra_app *app = start(config, db, schema, 0, 0, 0, &x, &jb);
+    app = start(config, db, schema, 0, 0, 0, &x, &jb);
     quadra_vectors_stop(app);
     if (!quadra_vectors_on(app)) {
       fputs("embeddings are off in the config\n", stderr);
-      return 1;
+      return finish(app, &x, 1);
     }
     const char *model = opt(&a, "--model");
     if (!strcmp(action, "models")) {
       out_json(&x, quadra_vectors_models(&x));
-      return 0;
+      return finish(app, &x, 0);
     }
     if (!model) {
       fputs("--model is required\n", stderr);
-      return 2;
+      return finish(app, &x, 2);
     }
     if (!strcmp(action, "drop")) {
       qj *o = qj_obj(&x.a);
       qj_set(o, "model", qj_str(&x.a, model));
       qj_set(o, "deleted", qj_int(&x.a, quadra_vectors_drop(&x, model, 0)));
       out_json(&x, o);
-      return 0;
+      return finish(app, &x, 0);
     }
     if (!strcmp(action, "load")) {
       const char *files[256];
@@ -510,14 +512,14 @@ int main(int argc, char **argv) {
         qj *o = qj_obj(&x.a);
         qj_set(o, "error", qj_str(&x.a, x.err.msg));
         out_json(&x, o);
-        return 3;
+        return finish(app, &x, 3);
       }
       qj *tot = 0;
       for (int k = 1; k < nf; k++) {
         FILE *f = !strcmp(files[k], "-") ? stdin : fopen(files[k], "rb");
         if (!f) {
           fprintf(stderr, "cannot open %s\n", files[k]);
-          return 1;
+          return finish(app, &x, 1);
         }
         qj *r = quadra_vectors_load_lines(&x, model, file_next, f);
         if (f != stdin) fclose(f);
@@ -529,13 +531,13 @@ int main(int argc, char **argv) {
           QJ_EACH(j, er, qj_get(r, "errors")) qj_push(qj_get(tot, "errors"), er);
         }
       }
-      if (!tot) return 2;
+      if (!tot) return finish(app, &x, 2);
       out_json(&x, tot);
-      return qj_gi(tot, "rejected", 0) ? 3 : 0;
+      return finish(app, &x, qj_gi(tot, "rejected", 0) ? 3 : 0);
     }
     fputs(USAGE, stderr);
-    return 2;
+    return finish(app, &x, 2);
   }
   fputs(USAGE, stderr);
-  return 2;
+  return finish(app, &x, 2);
 }

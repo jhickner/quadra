@@ -44,20 +44,46 @@ static int qs_check(void *self, PGconn *db, const quadra_validate_req *r, quadra
   (void)self;
   *viol = qj_arr(a);
   *nshapes = 0;
-  PGresult *res = PQexec(db, SHAPE_TRIPLES);
-  if (PQresultStatus(res) != PGRES_TUPLES_OK) {
-    quadra_fail(e, 500, "shapes: %s", PQresultErrorMessage(res));
+  qshacl_triple *t = 0;
+  int n = 0;
+  if (r->shapes_ttl) {
+    const char *p = r->shapes_ttl;
+    int cap = 1024;
+    t = quadra_alloc(a, sizeof *t * (size_t)cap);
+    while (*p) {
+      const char *e = strchr(p, '\n');
+      size_t len = e ? (size_t)(e - p) : strlen(p);
+      const char *s1 = memchr(p, ' ', len);
+      const char *s2 = s1 ? memchr(s1 + 1, ' ', len - (size_t)(s1 + 1 - p)) : 0;
+      if (s2 && len >= 2 && p[len - 1] == '.') {
+        size_t ol = len - (size_t)(s2 + 1 - p) - 1;
+        while (ol && s2[1 + ol - 1] == ' ') ol--;
+        if (n == cap) {
+          qshacl_triple *nt = quadra_alloc(a, sizeof *nt * (size_t)cap * 2);
+          memcpy(nt, t, sizeof *t * (size_t)cap);
+          t = nt;
+          cap *= 2;
+        }
+        t[n++] = (qshacl_triple){quadra_strndup(a, p, (size_t)(s1 - p)), quadra_strndup(a, s1 + 1, (size_t)(s2 - s1 - 1)), quadra_strndup(a, s2 + 1, ol)};
+      }
+      p = e ? e + 1 : p + len;
+    }
+  } else {
+    PGresult *res = PQexec(db, SHAPE_TRIPLES);
+    if (PQresultStatus(res) != PGRES_TUPLES_OK) {
+      quadra_fail(e, 500, "shapes: %s", PQresultErrorMessage(res));
+      PQclear(res);
+      return -1;
+    }
+    n = PQntuples(res);
+    t = quadra_alloc(a, sizeof *t * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) t[i] = (qshacl_triple){quadra_strdup(a, PQgetvalue(res, i, 0)), quadra_strdup(a, PQgetvalue(res, i, 1)), quadra_strdup(a, PQgetvalue(res, i, 2))};
     PQclear(res);
-    return -1;
   }
-  int n = PQntuples(res);
-  if (!n) {
-    PQclear(res);
-    return 0;
-  }
-  qshacl_triple *t = quadra_alloc(a, sizeof *t * (size_t)n);
-  for (int i = 0; i < n; i++) t[i] = (qshacl_triple){quadra_strdup(a, PQgetvalue(res, i, 0)), quadra_strdup(a, PQgetvalue(res, i, 1)), quadra_strdup(a, PQgetvalue(res, i, 2))};
-  PQclear(res);
+  int has_shape = 0;
+  for (int i = 0; i < n && !has_shape; i++)
+    if (quadra_starts(t[i].p, "<" Q_SH) || quadra_starts(t[i].o, "<" Q_SH)) has_shape = 1;
+  if (!n || !has_shape) return 0;
   qshacl_shapes_opts so = {0};
   so.triples = t;
   so.ntriples = n;
@@ -97,6 +123,8 @@ static int qs_check(void *self, PGconn *db, const quadra_validate_req *r, quadra
     const char *lab = node ? find_obj(t, n, node, "<" Q_RDFS "label>") : 0;
     if (!lab && x->shape) lab = find_obj(t, n, x->shape, "<" Q_RDFS "label>");
     qj_set(v, "node_shape", qj_sorn(a, node));
+    const char *sm = x->shape ? find_obj(t, n, x->shape, "<" Q_SH "message>") : 0;
+    qj_set(v, "shape_message", sm ? qj_str(a, quadra_term_value(a, sm)) : qj_null(a));
     qj_set(v, "shape_label", lab ? qj_str(a, quadra_term_value(a, lab)) : qj_null(a));
     qj_push(*viol, v);
   }

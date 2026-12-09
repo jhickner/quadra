@@ -765,7 +765,11 @@ qj *quadra_onto_recheck(quadra_ctx *x, quadra_pinned *p, int limit) {
       qj_set(o, "kind", qj_str(A_, "shacl"));
       qj_set(o, "error", qj_str(A_, e.msg));
       qj_push(shacl, o);
-    } else shacl = viol;
+    } else {
+      shacl = viol;
+      qj *vv;
+      QJ_EACH(i, vv, shacl) quadra_violation_finish(x, vv, qj_arr(A_));
+    }
   }
   qj_sort(und, und_cmp);
   qj *out = qj_obj(A_);
