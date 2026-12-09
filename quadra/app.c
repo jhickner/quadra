@@ -414,6 +414,9 @@ quadra_app *quadra_app_new(const quadra_app_opts *o, quadra_err *e) {
   app->do_register = o->do_register;
   app->pin_sync = o->pin_sync;
   app->force_pin = o->force_pin;
+  app->ix.bg = o->ix_bg;
+  app->ix.dirty = o->ix_bg;
+  app->ix.hold = o->ix_bg && getenv("QUADRA_IX_HOLD") && *getenv("QUADRA_IX_HOLD") == '1';
   pthread_mutex_init(&app->mu, 0);
   pthread_mutex_init(&app->apply_mu, 0);
   pthread_cond_init(&app->cv, 0);
@@ -476,9 +479,17 @@ int quadra_app_start(quadra_app *app, quadra_ctx *x) {
     quadra_raise(x, 500, "%s", e.msg);
   }
   const quadra_asset *sch = quadra_asset_get("schema.sql");
-  if (quadra_exec_cmd(c->pg, (const char *)sch->data, 0, 0, 0, &e)) {
-    quadra_conn_close(c);
-    quadra_raise(x, 500, "%s", e.msg);
+  char sh[65];
+  quadra_sha256_hex(sch->data, sch->len, sh);
+  const char *shp[] = {sh};
+  quadra_err he = {0};
+  qj *same = quadra_exec(A_, c->pg, "select 1 as ok from meta where key = 'app_schema' and val = $1", 1, shp, &he);
+  if (!qj_len(same)) {
+    if (quadra_exec_cmd(c->pg, (const char *)sch->data, 0, 0, 0, &e)) {
+      quadra_conn_close(c);
+      quadra_raise(x, 500, "%s", e.msg);
+    }
+    quadra_exec_cmd(c->pg, "insert into meta (key, val) values ('app_schema', $1) on conflict (key) do update set val = excluded.val", 1, shp, 0, &he);
   }
   quadra_conn_close(c);
   qj *have = Q10(x, "select hash from app_config order by id desc limit 1");
@@ -486,12 +497,13 @@ int quadra_app_start(quadra_app *app, quadra_ctx *x) {
     X(x, "insert into app_config (yaml, hash, by, at) values ($1, $2, 'onto-api', $3::timestamptz)", cfg->text, cfg->hash, quadra_now(x));
   start_reader(x);
   if (!Q10(x, "select 1 as x from approval_rule limit 1")) quadra_rules_seed(x);
-  quadra_ix_catch_up(x);
   quadra_vectors_start(x);
   quadra_onto_start(x);
+  quadra_ix_catch_up(x);
   app->graphs_v = quadra_head(x);
   quadra_catalog_start(x);
   quadra_auth_start(x);
+  quadra_ix_start(app);
   return 0;
 }
 
@@ -502,6 +514,7 @@ void quadra_app_free(quadra_app *app) {
   pthread_cond_broadcast(&app->cv);
   pthread_mutex_unlock(&app->mu);
   quadra_catalog_stop(app);
+  quadra_ix_stop(app);
   quadra_vectors_stop(app);
   quadra_embedder_free(app->embedder);
   if (app->validator.free) app->validator.free(app->validator.self);

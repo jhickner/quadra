@@ -44,6 +44,12 @@ struct quadra_app {
     int secure, pinned, listen_port;
     const char *dummy, *listen_host;
   } auth;
+  struct {
+    pthread_t th;
+    int bg, running, dirty, full, hold, held, failed, passes;
+    long long started_us, finished_us, version, terms;
+    char reason[32], error[256];
+  } ix;
   quadra_arena perm;
 };
 
@@ -63,7 +69,7 @@ typedef struct quadra_ctx {
 
 typedef struct {
   const char *config, *db, *read_db, *schema, *root;
-  int do_register, pin_sync, force_pin;
+  int do_register, pin_sync, force_pin, ix_bg;
 } quadra_app_opts;
 
 quadra_app *quadra_app_new(const quadra_app_opts *o, quadra_err *e);

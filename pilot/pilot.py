@@ -83,7 +83,8 @@ async def j(r):
 
 FIXTURE_CONFIG = "pilot/fixture/config.yaml"
 SEEDS = {"pilot": (FIXTURE_CONFIG, "pilot/fixture"), "dgs_fw": ("examples/two-teams/firmware.yaml", "examples/two-teams/firmware"),
-         "dgs_ce": ("examples/two-teams/ce.yaml", "examples/two-teams/ce")}
+         "dgs_ce": ("examples/two-teams/ce.yaml", "examples/two-teams/ce"), "pilot_ixboot": (FIXTURE_CONFIG, "pilot/fixture"),
+         "pilot_ixfw": ("examples/two-teams/firmware.yaml", "examples/two-teams/firmware")}
 TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "wb", "teammcp", "pin", "deploy", "vector"]
 BULK_GROUPS = ["bulk", "stream"]
 QUERY_GROUPS = ["qvalid", "qacl", "qfilter"]
@@ -6574,9 +6575,201 @@ async def run_empty(groups, db, port):
         await E.close()
 
 
+IX_GROUPS = ["ixboot"]
+IXQ = "Core array clock gating"
+
+
+class IxSrv:
+    def __init__(self, db, port):
+        self.db, self.port, self.procs = db, port, {}
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_SCHEMA="pilot_ixboot", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
+        self.env.pop("QUADRA_IX_HOLD", None)
+
+    def sql(self, q, args=()):
+        import psycopg
+        with psycopg.connect(self.db, autocommit=True) as d:
+            cur = d.execute(q, args)
+            return cur.fetchone() if cur.description else None
+
+    async def serve(self, name, hold, schema="pilot_ixboot", env=None):
+        self.port = free_port(self.port + 1)
+        env = env or self.env
+        env = dict(env, QUADRA_IX_HOLD="1") if hold else env
+        log = os.path.join(SHOTS, f"server-ix-{name}.log")
+        p = subprocess.Popen(cli_cmd("--schema", schema, "serve", "--port", str(self.port)), cwd=ROOT, env=env, stdout=open(log, "w"), stderr=subprocess.STDOUT)
+        self.procs[name] = (p, log)
+        base = f"http://127.0.0.1:{self.port}"
+        t = time.monotonic()
+        if not await wait_http(base + "/api/login/fixtures", p):
+            raise RuntimeError(f"ixboot {name} server did not start " + open(log).read()[-600:])
+        return base, time.monotonic() - t
+
+    def stop(self, name):
+        p, _ = self.procs.pop(name, (None, None))
+        if p and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    def log(self, name):
+        return open(os.path.join(SHOTS, f"server-ix-{name}.log")).read()
+
+    def close(self):
+        for n in list(self.procs):
+            self.stop(n)
+
+
+async def ix_wait(c, wh, timeout=20):
+    r = await c.get("/api/index/status", params={"while": wh, "timeout": timeout}, timeout=timeout + 10)
+    return await j(r)
+
+
+async def ix_badge(browser, base, theme, w, h):
+    tag = f"ixboot {w} {theme}"
+    ctx = await browser.new_context(viewport={"width": w, "height": h})
+    ctx.set_default_timeout(8000)
+    await ctx.add_init_script(f"try {{ localStorage.setItem('quadra.theme', '{theme}') }} catch (_) {{}}")
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": base}])
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    await nav(pg, base, "/search", "search")
+    b = pg.locator("#ixbadge")
+    shown = await b.count() == 1 and (await b.inner_text()).strip() == "Index rebuilding"
+    box = await b.bounding_box() if shown else None
+    check(shown and box and box["x"] >= 0 and box["x"] + box["width"] <= w and box["height"] <= 24, f"{tag}: Terms header shows the Index rebuilding badge in view {box}")
+    head = await pg.locator(".rhead").bounding_box()
+    lst = await pg.locator("#results").bounding_box()
+    await pg.screenshot(path=os.path.join(SHOTS, f"ixboot-{w}-{theme}.png"))
+    return ctx, pg, errs, head, lst
+
+
+async def ix_badge_after(pg, errs, head, lst, tag, want):
+    await pg.wait_for_selector("#ixbadge", state="detached", timeout=20000)
+    await pg.wait_for_function("() => (document.documentElement.dataset.ready || '').startsWith('search:')")
+    h2 = await pg.locator(".rhead").bounding_box()
+    l2 = await pg.locator("#results").bounding_box()
+    check(abs(h2["height"] - head["height"]) < 0.5 and abs(l2["y"] - lst["y"]) < 0.5, f"{tag}: badge clears with no layout shift ({head['height']}->{h2['height']}, list {lst['y']}->{l2['y']})")
+    tot = int((await pg.inner_text("#total")).replace(",", "").rstrip("+"))
+    check(tot == want, f"{tag}: Terms list refreshes after the rebuild ({tot} terms, want {want})")
+    check(not errs, f"{tag}: no page errors {errs[:2]}")
+
+
+async def g_ixboot(X):
+    from playwright.async_api import async_playwright
+    n0 = X.sql("select count(*) from pilot_ixboot.ix")[0]
+    X.sql("update pilot_ixboot.ix_state set config = 'pilot-stale' where id = 1")
+    base, up = await X.serve("a", hold=True)
+    A = Api(base)
+    try:
+        c = A.as_("dev-admin")
+        st = await ix_wait(c, "starting")
+        check(st.get("state") == "rebuilding" and st.get("reason") == "config", f"ixboot: server answers while the stale index rebuilds ({up:.2f}s to listen) {st}")
+        st = await ix_wait(c, "rebuilding:")
+        check(st.get("held") is True, f"ixboot: rebuild reaches the hold point {st}")
+        t = time.monotonic()
+        r = await j(await c.get("/api/search", params={"q": IXQ}, timeout=5))
+        dt = time.monotonic() - t
+        check(dt < 2 and r.get("index") == "rebuilding" and any(i["label"].startswith(IXQ) for i in r.get("items", [])),
+              f"ixboot: search reads the previous index during the rebuild ({dt:.2f}s, {r.get('total')} hits, index={r.get('index')})")
+        uniq = hashlib.sha256(str(time.time_ns()).encode()).hexdigest()[:10]
+        lab = f"Ixboot fresh term {uniq}"
+        t = time.monotonic()
+        ld = await c.post("/api/load?graph=hw/power", content=f'<urn:pilot:ixboot:{uniq}> <http://www.w3.org/2000/01/rdf-schema#label> "{lab}" .\n'.encode(),
+                          headers={"Content-Type": "application/n-triples"}, timeout=10)
+        dt = time.monotonic() - t
+        check(ld.status_code < 300 and dt < 3, f"ixboot: a write during the rebuild returns without waiting on it ({ld.status_code}, {dt:.2f}s) {ld.text[:200]}")
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            views = await asyncio.gather(*[ix_badge(browser, base, th, w, h) for th, w, h in (("dark", 1440, 700), ("light", 1440, 700), ("light", 390, 800), ("dark", 390, 800))])
+            await c.post("/api/admin/ix", json={"release": True})
+            st = await ix_wait(c, "rebuilding")
+            check(st.get("state") == "ready" and st.get("finished"), f"ixboot: rebuild finishes {st}")
+            await asyncio.gather(*[ix_badge_after(pg, errs, head, lst, f"ixboot {w} {th}", n0 + 1)
+                                   for (th, w, _), (_, pg, errs, head, lst) in zip((("dark", 1440, 0), ("light", 1440, 0), ("light", 390, 0), ("dark", 390, 0)), views)])
+            for v in views:
+                await v[0].close()
+            await browser.close()
+        r = await j(await c.get("/api/search", params={"q": lab}))
+        check(any(i["label"] == lab for i in r.get("items", [])) and "index" not in r, f"ixboot: the write made during the rebuild is indexed after it ({r.get('total')})")
+        n1, cfgv = X.sql("select (select count(*) from pilot_ixboot.ix), (select config from pilot_ixboot.ix_state where id = 1)")
+        check(n1 == n0 + 1 and cfgv != "pilot-stale", f"ixboot: index holds every term after the rebuild ({n0} -> {n1})")
+        check(X.log("a").count("ix rebuild config") == 1, "ixboot: one full rebuild logged on start")
+        X.stop("a")
+        base_b, _ = await X.serve("b", hold=False)
+        ab = Api(base_b)
+        st = await ix_wait(ab.as_("dev-admin"), "starting")
+        await ab.close()
+        check(st.get("state") == "ready" and "ix rebuild" not in X.log("b"), f"ixboot: restart with a current index skips the rebuild {st}")
+        X.stop("b")
+        X.sql("delete from pilot_ixboot.ix_state")
+        X.sql("delete from pilot_ixboot.ix")
+        base_c, _ = await X.serve("c", hold=True)
+        cc = Api(base_c)
+        c3 = cc.as_("dev-admin")
+        await ix_wait(c3, "starting")
+        st = await ix_wait(c3, "rebuilding:")
+        t = time.monotonic()
+        r = await j(await c3.get("/api/search", params={"q": IXQ}, timeout=5))
+        dt = time.monotonic() - t
+        check(st.get("reason") == "new" and dt < 2 and r.get("total") == 0 and r.get("index") == "rebuilding",
+              f"ixboot: with no index, search answers at once and reports the rebuild ({dt:.2f}s, {r.get('total')}, {st})")
+        base_d, _ = await X.serve("d", hold=False)
+        cd = Api(base_d)
+        c4 = cd.as_("dev-admin")
+        st4 = await ix_wait(c4, "starting", timeout=10)
+        check(st4.get("state") == "rebuilding", f"ixboot: a second server on the same DB waits on the first one's rebuild {st4}")
+        await c3.post("/api/admin/ix", json={"release": True})
+        st = await ix_wait(c3, "rebuilding")
+        st4 = await ix_wait(c4, "rebuilding")
+        check(st.get("state") == "ready" and st4.get("state") == "ready", f"ixboot: both servers report ready ({st.get('state')}, {st4.get('state')})")
+        logs = X.log("c") + X.log("d")
+        check(logs.count("ix rebuild new") == 1 and "ix rebuild config" not in X.log("d"), f"ixboot: two servers starting together rebuild once ({logs.count('ix rebuild')})")
+        r = await j(await c4.get("/api/search", params={"q": IXQ}))
+        n2 = X.sql("select count(*) from pilot_ixboot.ix")[0]
+        check(n2 == n1 and any(i["label"].startswith(IXQ) for i in r.get("items", [])), f"ixboot: Terms results match after a rebuild from nothing ({n2} vs {n1})")
+        await cc.close()
+        await cd.close()
+    finally:
+        await A.close()
+
+
+async def g_ixrestart(X):
+    repos = os.path.join(SHOTS, "ix-ontologies")
+    env = dict(X.env, ONTO_SCHEMA="pilot_ixfw", ONTO_CONFIG=os.path.join(ROOT, "examples/two-teams/firmware.yaml"), DGS_ONTOLOGY_REPOS=repos,
+               DGS_ONTOLOGY_CACHE=os.path.join(SHOTS, "ix-ontology-cache"), DGS_CATALOG_URL=f"http://127.0.0.1:{free_port(X.port + 50)}", DGS_CATALOG_TOKEN="pilot-catalog")
+    if not os.path.isdir(os.path.join(repos, "firmware")):
+        r = await asyncio.to_thread(subprocess.run, cli_cmd("example-repos", "--out", repos), cwd=ROOT, env=env, capture_output=True, text=True)
+        check(r.returncode == 0, f"ixrestart: example-repos {r.stderr[-300:]}")
+    await ensure_seed(env, X.db, "pilot_ixfw")
+    for name in ("e", "f"):
+        base, up = await X.serve(name, False, "pilot_ixfw", env)
+        a = Api(base)
+        st = await ix_wait(a.as_("dev-fw-lead"), "starting")
+        await a.close()
+        X.stop(name)
+        if name == "f":
+            check(st.get("state") == "ready" and "ix rebuild" not in X.log("f") and "insert into ix" not in X.log("f"),
+                  f"ixrestart: restart of an ontology-pinned server with unchanged data does no index work ({up:.2f}s to listen) {st} {[l for l in X.log('f').splitlines() if 'ix' in l][:3]}")
+
+
+async def run_ix(db, port):
+    X = IxSrv(db, port)
+    try:
+        t = time.monotonic()
+        await ensure_seed(X.env, db, "pilot_ixboot")
+        await g_ixboot(X)
+        await g_ixrestart(X)
+        print(f"group ixboot {time.monotonic() - t:.1f}s", flush=True)
+    finally:
+        X.close()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -6666,7 +6859,7 @@ async def main():
     if subprocess.run(["pg_isready", "-d", a.db], capture_output=True).returncode != 0:
         subprocess.run(cli_cmd("db", "start"), cwd=ROOT, env=env, check=True)
     tgroups = [g for g in groups if g in TEAM_GROUPS]
-    seeded = await ensure_seed(env, a.db) if any(g not in EMPTY_GROUPS for g in groups) else False
+    seeded = await ensure_seed(env, a.db) if any(g not in EMPTY_GROUPS + IX_GROUPS for g in groups) else False
     async def run_main():
         port = a.port
         while not port_free(port):
@@ -6796,6 +6989,8 @@ async def main():
         runners.append(guard("srv", run_srv(sgroups, a.db, a.port + 500)))
     if "empty" in groups:
         runners.append(guard("empty", run_empty(groups, a.db, a.port + 600)))
+    if "ixboot" in groups:
+        runners.append(guard("ixboot", run_ix(a.db, a.port + 1000)))
     if tgroups:
         runners.append(guard("teams", run_teams(tgroups, a.db, a.port + 100)))
     res = await asyncio.gather(*runners)
