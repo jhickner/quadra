@@ -73,21 +73,38 @@ const DEF = { mode: 'a', focus: null, sel: null, hops: 1, dir: 'both', pred: {},
 function loadS() { return Object.assign({}, DEF, readJ(KEY) || {}); }
 function save() { writeJ(KEY, V.S); }
 
-function memo(key, fn) {
-  const k = key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.gr]);
+function put(k, fn) {
   if (!V.cache.has(k)) {
-    const p = fn().catch((e) => { V.cache.delete(k); throw e; });
+    const ac = V.ac;
+    V.pend.set(k, ac);
+    const p = fn().catch((e) => { if (V.cache.get(k) === p) V.cache.delete(k); throw e; });
+    p.then(() => {}, () => {}).then(() => { if (V.pend.get(k) === ac) V.pend.delete(k); });
     V.cache.set(k, p);
   }
   return V.cache.get(k);
 }
-function memo0(key, fn) {
-  const k = key + '|' + (ver() || '');
-  if (!V.cache.has(k)) {
-    const p = fn().catch((e) => { V.cache.delete(k); throw e; });
-    V.cache.set(k, p);
-  }
-  return V.cache.get(k);
+function memo(key, fn) { return put(key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.gr]), fn); }
+function memo0(key, fn) { return put(key + '|' + (ver() || ''), fn); }
+function newGen() {
+  const old = V.ac;
+  for (const [k, ac] of V.pend) if (ac === old) { V.pend.delete(k); V.cache.delete(k); }
+  V.ac = new AbortController();
+  if (old) old.abort();
+  return V.ac;
+}
+function track(p) {
+  V.busy++;
+  busyUi();
+  const end = () => { V.busy--; busyUi(); };
+  p.then(end, end);
+  return p;
+}
+function busyUi() {
+  const el = V.el && V.el.querySelector('#gvbusy');
+  if (!el) return;
+  const on = V.busy > 0;
+  el.classList.toggle('on', on);
+  V.el.querySelector('.gv').setAttribute('aria-busy', String(on));
 }
 
 const offCls = () => Object.keys(V.S.cls).filter((k) => V.S.cls[k] === false);
@@ -102,7 +119,7 @@ function gq(path, params, signal) {
   }
   const v = ver();
   if (v) u.set('version', v);
-  return C.api('/api/graph/' + path + '?' + u, { signal });
+  return track(C.api('/api/graph/' + path + '?' + u, { signal: signal || (V.ac ? V.ac.signal : undefined) }));
 }
 
 function shapeNode(r) {
@@ -259,13 +276,14 @@ function shellHtml() {
     </div>
   </header>
   <div class="gv-body" id="gvbody"></div>
+  <div class="gv-busy" id="gvbusy" role="status" aria-label="Loading"><i class="gv-spin"></i><span>Loading</span></div>
 </div>`;
 }
 
 function mount(el, ctx) {
   C = ctx;
   const p = new URLSearchParams(location.search);
-  V = { el, S: loadS(), cache: new Map(), graphs: [], seq: 0, gq: null, hops: {}, menu: null };
+  V = { el, S: loadS(), cache: new Map(), pend: new Map(), ac: new AbortController(), busy: 0, graphs: [], seq: 0, gq: null, hops: {}, menu: null };
   const want = p.get('iri');
   if (p.get('mode') && MODES.some((m) => m[0] === p.get('mode'))) V.S.mode = p.get('mode');
   if (want && want !== V.S.focus) setFocus(want, true);
@@ -336,7 +354,7 @@ async function versionMenu(anchor) {
   m.style.top = r.bottom + 6 + 'px';
   V.menu = m;
   let items = [];
-  try { items = (await C.api('/api/versions?size=50')).items || []; } catch (_) {}
+  try { items = (await track(C.api('/api/versions?size=50'))).items || []; } catch (_) {}
   const cur = ver();
   m.querySelector('[data-vl]').innerHTML = [`<button data-ver="" class="${!cur ? 'on' : ''}"><span class="mono">Latest</span><span class="wb-ms mono">v${C.head}</span></button>`]
     .concat(items.map((v) => `<button data-ver="${v.version}" class="${+cur === v.version ? 'on' : ''}"><span class="mono">v${v.version}</span><span class="t">${esc(v.title || '')}</span></button>`)).join('');
@@ -470,6 +488,7 @@ async function render() {
   const body = $('#gvbody');
   if (!body) return;
   const my = (V.rseq = (V.rseq || 0) + 1);
+  newGen();
   if (!S.focus) {
     const E = { iri: null, name: '', qname: '', sub: '', cls: [], props: [], groups: [], graphs: [], classes: [], total: 0, home: '' };
     V.model = { f: E, groups: [], vis: [], nodes: new Map(), edges: [], extra: [] };
@@ -601,7 +620,7 @@ function bindSearch(box) {
     const mine = ctl = new AbortController();
     res.dataset.pend = '';
     try {
-      const r = await C.api('/api/search?' + new URLSearchParams({ q: s, size: String(size), page: String(page) }), { signal: mine.signal });
+      const r = await track(C.api('/api/search?' + new URLSearchParams({ q: s, size: String(size), page: String(page) }), { signal: mine.signal }));
       if (mine !== ctl) return;
       const items = r.items || [];
       const total = r.total || 0;
@@ -838,13 +857,17 @@ async function hopChips() {
   const u = S.focus;
   if (!u) return;
   const need = S.hops === 1 ? [1] : [1, S.hops];
+  const gen = V.ac;
   await Promise.all(need.map(async (h) => {
-    try { V.hops[u + ' ' + h] = await hopCount(u, h); } catch (_) { V.hops[u + ' ' + h] = null; }
+    let r = null;
+    try { r = await hopCount(u, h); } catch (_) {}
+    if (gen !== V.ac) return;
+    V.hops[u + ' ' + h] = r;
     if (u !== V.S.focus) return;
     const el = V.el.querySelector(`[data-hn="${h}"]`);
     if (el) el.textContent = hopText(h);
   }));
-  if (u === V.S.focus) { countText(); done(); }
+  if (gen === V.ac && u === V.S.focus) { countText(); done(); }
 }
 
 function svgShape(shape, r, cls) {
@@ -1147,7 +1170,7 @@ function pathQuery() {
 async function savePath() {
   const b = $('#gvsave');
   try {
-    await C.api('/api/queries', { body: { name: 'Path from ' + local(qname(V.S.focus)), body: pathQuery() } });
+    await track(C.api('/api/queries', { body: { name: 'Path from ' + local(qname(V.S.focus)), body: pathQuery() } }));
     b.textContent = 'Saved';
   } catch (e) { b.textContent = e.message; }
   done();
