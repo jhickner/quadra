@@ -47,7 +47,7 @@ static const char *edges(quadra_ctx *x, const char *src, const char *at, const c
 
 static const char *ckey(quadra_ctx *x, const char *kind, const char *g, long long v, const char *args) {
   quadra_buf k = {0};
-  quadra_buf_printf(&k, "gv:%s%c%s%c%lld%c%s", kind, 0, g, 0, v, 0, args);
+  quadra_buf_printf(&k, "gv:%s%c%s%c%lld%c%lld%c%s", kind, 0, g, 0, v, 0, quadra_head(x), 0, args);
   char h[65];
   quadra_sha256_hex(k.p, k.n, h);
   quadra_buf_free(&k);
@@ -99,6 +99,7 @@ static qj *empty_node(quadra_ctx *x, const char *iri) {
   qj_set(o, "classes", qj_arr(A_));
   qj_set(o, "graphs", qj_arr(A_));
   qj_set(o, "home", qj_str(A_, ""));
+  qj_set(o, "home_key", qj_null(A_));
   qj_set(o, "hop1", qj_int(A_, 0));
   qj_set(o, "capped", qj_bool(A_, 0));
   return o;
@@ -149,7 +150,7 @@ qj *quadra_gv_node(quadra_ctx *x, const char *iri, const qj *person, long long v
   quadra_params p3 = {.a = A_};
   qj *home = quadra_qp(x,
                        quadra_printf(A_,
-                                     "select sp_ntid(q.g) as g from %s q where q.s = %s and q.g = any(%s::bigint[]) and q.g <> 0 group by q.g order by count(*) desc, q.g limit 1",
+                                     "select sp_ntid(q.g) as g, (select m.key from graph_meta m where m.gid = q.g limit 1) as gk from %s q where q.s = %s and q.g = any(%s::bigint[]) and q.g <> 0 group by q.g order by count(*) desc, q.g limit 1",
                                      src, quadra_param(&p3, quadra_i(x, t)), quadra_param(&p3, g)),
                        &p3);
   int nr = qj_len(rows), ng = 0, nk = 0, ngr = 0;
@@ -222,6 +223,8 @@ qj *quadra_gv_node(quadra_ctx *x, const char *iri, const qj *person, long long v
   }
   const char *hg = qj_len(home) ? qj_gs(qj_at(home, 0), "g") : 0;
   qj_set(o, "home", qj_str(A_, hg ? quadra_iri_of(A_, hg) : ""));
+  const char *hk = qj_len(home) ? qj_gs(qj_at(home, 0), "gk") : 0;
+  qj_set(o, "home_key", hk ? qj_str(A_, hk) : qj_null(A_));
   qj_set(o, "hop1", qj_int(A_, hop1));
   qj_set(o, "capped", qj_bool(A_, raw > GV_RAW));
   quadra_qcache_put(x->app, key, o);

@@ -1653,10 +1653,24 @@ static qj *h_graphs(call *c) {
     }
   }
   qj *r;
-  if (ids->n) QJ_EACH(i, r, Q(x, "select g, count(*) as n from quad_head where g = any($1::bigint[]) group by g", quadra_pg_int_array(A_, ids))) qj_set(n, S(idk, quadra_i(x, qj_gi(r, "g", 0))), qj_get(r, "n"));
-  QJ_EACH(i, g, gs) if (qj_gs(g, "prefix")) {
-    qj_set(ng, S(g, "key"), qj_get(Q1(x, "select count(*) as n from data_graph where kind = $1", S(g, "module")), "n"));
-    qj_set(n, S(g, "key"), qj_get(Q1(x, "select count(*) as n from quad_head q join term t on t.id = q.g where t.kind = 1 and starts_with(t.lex, $1)", S(g, "prefix")), "n"));
+  quadra_buf ck = {0};
+  quadra_buf_printf(&ck, "graphs:%lld:", quadra_head(x));
+  QJ_EACH(i, g, gs) quadra_buf_printf(&ck, "%s\x1f", S(g, "key"));
+  const char *gkey = quadra_buf_take(&ck, A_);
+  qj *hit = quadra_qcache_get(x->app, gkey, A_);
+  if (hit) {
+    n = qj_get(hit, "n");
+    ng = qj_get(hit, "ng");
+  } else {
+    if (ids->n) QJ_EACH(i, r, Q(x, "select g, count(*) as n from quad_head where g = any($1::bigint[]) group by g", quadra_pg_int_array(A_, ids))) qj_set(n, S(idk, quadra_i(x, qj_gi(r, "g", 0))), qj_get(r, "n"));
+    QJ_EACH(i, g, gs) if (qj_gs(g, "prefix")) {
+      qj_set(ng, S(g, "key"), qj_get(Q1(x, "select count(*) as n from data_graph where kind = $1", S(g, "module")), "n"));
+      qj_set(n, S(g, "key"), qj_get(Q1(x, "select count(*) as n from quad_head q join term t on t.id = q.g where t.kind = 1 and starts_with(t.lex, $1)", S(g, "prefix")), "n"));
+    }
+    qj *keep = obj(x);
+    qj_set(keep, "n", n);
+    qj_set(keep, "ng", ng);
+    quadra_qcache_put(x->app, gkey, keep);
   }
   qj_sort(gs, cmp_key);
   const char *kind = qp(c, "kind");

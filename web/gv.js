@@ -11,7 +11,6 @@ const DENSE = 24;
 const CAP_A = 8;
 const CAP_B = 10;
 const MORE_MAX = 40;
-const HOP_CAP = 100000;
 const BIG = 5000;
 const SPAGE = 5;
 
@@ -33,7 +32,8 @@ const n = (x) => (x ?? 0).toLocaleString('en-US');
 const iri = (u) => '<' + u + '>';
 const lit = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n') + '"';
 const local = (s) => String(s || '').replace(/[/#:]+$/, '').split(/[/#:]/).pop();
-const compact = (x) => x >= HOP_CAP ? Math.floor(x / 1000) + 'k+' : x >= 100000 ? Math.round(x / 1000) + 'k' : n(x);
+const compact = (x, cap) => (x >= 100000 ? Math.round(x / 1000) + 'k' : n(x)) + (cap ? '+' : '');
+const hopText = (h) => { const c = V.S.focus ? V.hops[V.S.focus + ' ' + h] : { n: 0 }; return c === undefined ? (h === V.S.hops || h === 1 ? '…' : '') : c === null ? '—' : compact(c.n, c.capped); };
 
 function readJ(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (_) { return null; } }
 function writeJ(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} }
@@ -110,73 +110,54 @@ const edgePat = (u, g, x) => g.dir === 'out' ? `${iri(u)} ${iri(g.p)} ${x} FILTE
 const filtered = () => offCls().length > 0 || offGr().length > 0;
 const notIn = (x, ex) => ex && ex.length ? `FILTER(${ex.map((u) => `${x} != ${iri(u)}`).join(' && ')})` : '';
 
+function gq(path, params, signal) {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v == null || v === '') continue;
+    if (Array.isArray(v)) v.forEach((x) => u.append(k, x)); else u.set(k, String(v));
+  }
+  const v = ver();
+  if (v) u.set('version', v);
+  return C.api('/api/graph/' + path + '?' + u, { signal });
+}
+
+function shapeNode(r) {
+  const u = r.iri;
+  const cls = [], props = [];
+  let sub = '';
+  for (const { p, o } of r.props || []) {
+    if (p.iri === TYPE) { if (o.kind === 'iri') cls.push({ iri: o.iri, name: nameOf(o) }); continue; }
+    if (p.iri === RDFS + 'label') continue;
+    if (p.iri === RDFS + 'comment' && !sub && String(o.value).length <= 60) sub = o.value;
+    props.push([p.qname || qname(p.iri), o.value]);
+  }
+  const groups = (r.groups || []).map((g) => ({ key: g.dir + ' ' + g.p.iri, p: g.p.iri, pq: g.p.qname || qname(g.p.iri), dir: g.dir, n: g.n, cls: g.cls ? g.cls.iri : null, clsName: g.cls ? nameOf(g.cls) : '' }));
+  const gl = new Map(V.graphs.map((g) => [g.iri, g]));
+  const gkey = (i, k) => k || (gl.get(i) || {}).key || local(i);
+  const graphs = (r.graphs || []).map((g) => ({ iri: g.iri, key: gkey(g.iri, g.key), n: g.n }));
+  const classes = (r.classes || []).map((c) => ({ iri: c.c.iri, name: nameOf(c.c), n: c.n }));
+  cls.forEach((c) => clsIdx(c.iri));
+  classes.forEach((c) => clsIdx(c.iri));
+  return {
+    iri: u, name: r.label || local(qname(u)), label: r.label, qname: qname(u), sub, cls, props, groups, graphs, classes,
+    home: r.home ? gkey(r.home, r.home_key) : '', total: groups.reduce((a, g) => a + g.n, 0), hop1: r.hop1 || 0, capped: !!r.capped,
+  };
+}
+
 function pathInfo(u, ex) {
-  return memo0('pinfo ' + u + ' ' + ex.slice().sort().join(' '), async () => {
-    const f = await info(u);
-    const r = await q(`SELECT ?p ?d (COUNT(DISTINCT ?x) AS ?n) WHERE { ${hood(u, '?x')} ${notIn('?x', ex)} } GROUP BY ?p ?d`, 300);
-    const cnt = new Map((r.rows || []).map(([p, d, k]) => [d.value + ' ' + p.iri, +k.value]));
-    const groups = f.groups.map((g) => Object.assign({}, g, { n: cnt.get(g.key) || 0 })).filter((g) => g.n > 0);
-    return Object.assign({}, f, { groups, total: groups.reduce((a, g) => a + g.n, 0) });
-  });
+  if (!ex || !ex.length) return info(u);
+  return memo0('pinfo ' + u + ' ' + ex.slice().sort().join(' '), async () => shapeNode(await gq('node', { iri: u, ex })));
 }
 
 function info(u) {
-  return memo0('info ' + u, async () => {
-    const T = iri(TYPE);
-    const [pr, gs, gc, gg, cc, home] = await Promise.all([
-      q(`SELECT ?s ?p ?o WHERE { VALUES ?s { ${iri(u)} } ?s ?p ?o FILTER(isLiteral(?o) || ?p = ${T}) } ORDER BY ?p`, 60),
-      q(`SELECT ?p ?d (COUNT(DISTINCT ?x) AS ?n) WHERE { ${hood(u, '?x')} } GROUP BY ?p ?d ORDER BY DESC(?n) ?p`, 300),
-      q(`SELECT ?p ?d ?c (COUNT(DISTINCT ?x) AS ?n) WHERE { ${hood(u, '?x')} OPTIONAL { ?x ${T} ?c } } GROUP BY ?p ?d ?c ORDER BY DESC(?n)`, 600),
-      q(`SELECT ?g (COUNT(*) AS ?n) WHERE { GRAPH ?g { { ${iri(u)} ?p ?x FILTER(isIRI(?x) && ${NOTYPE}) } UNION { ?x ?p ${iri(u)} } } } GROUP BY ?g ORDER BY DESC(?n)`, 200),
-      q(`SELECT ?c (COUNT(DISTINCT ?x) AS ?n) WHERE { ${hood(u, '?x')} OPTIONAL { ?x ${T} ?c } } GROUP BY ?c ORDER BY DESC(?n)`, 200),
-      q(`SELECT DISTINCT ?g WHERE { GRAPH ?g { ${iri(u)} ?p ?o } } LIMIT 3`, 3),
-    ]);
-    const rows = pr.rows || [];
-    const subj = rows[0] && rows[0][0];
-    const cls = [], props = [];
-    let sub = '';
-    for (const [, p, o] of rows) {
-      if (p.iri === TYPE) { if (o.kind === 'iri') cls.push({ iri: o.iri, name: nameOf(o) }); continue; }
-      if (p.iri === RDFS + 'label') continue;
-      if (p.iri === RDFS + 'comment' && !sub && String(o.value).length <= 60) sub = o.value;
-      props.push([p.qname || qname(p.iri), o.value]);
-    }
-    const dom = {};
-    for (const [p, d, c, k] of gc.rows || []) {
-      const key = d.value + ' ' + p.iri;
-      if (c && !dom[key]) dom[key] = { iri: c.iri, name: nameOf(c), n: +k.value };
-    }
-    const groups = (gs.rows || []).map(([p, d, k]) => {
-      const key = d.value + ' ' + p.iri;
-      return { key, p: p.iri, pq: p.qname || qname(p.iri), dir: d.value, n: +k.value, cls: dom[key] ? dom[key].iri : null, clsName: dom[key] ? dom[key].name : '' };
-    });
-    const gl = new Map(V.graphs.map((g) => [g.iri, g]));
-    const graphs = (gg.rows || []).map(([g, k]) => ({ iri: g.iri, key: (gl.get(g.iri) || {}).key || local(g.iri), n: +k.value }));
-    const classes = (cc.rows || []).filter((r) => r[0]).map(([c, k]) => ({ iri: c.iri, name: nameOf(c), n: +k.value }));
-    const hg = (home.rows || [])[0];
-    cls.forEach((c) => clsIdx(c.iri));
-    classes.forEach((c) => clsIdx(c.iri));
-    return {
-      iri: u, name: subj ? nameOf(subj) : local(qname(u)), label: subj ? subj.label : null, qname: qname(u), sub, cls, props,
-      groups, graphs, classes, home: hg ? ((gl.get(hg[0].iri) || {}).key || local(hg[0].iri)) : '',
-      total: groups.reduce((a, g) => a + g.n, 0),
-    };
-  });
+  return memo0('info ' + u, async () => shapeNode(await gq('node', { iri: u })));
 }
 
 function hopCount(u, h) {
   return memo0('hop ' + h + ' ' + u, async () => {
-    if (h === 1) {
-      const r = await q(`SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ${hood(u, '?x')} }`, 1);
-      return +(r.rows[0][0].value);
-    }
-    const step = (a, b, i) => `{ ${a} ?p${i} ${b} FILTER(isIRI(${b}) && ?p${i} != ${iri(TYPE)}) } UNION { ${b} ?p${i} ${a} }`;
-    const pats = [step(iri(u), '?x1', 1)];
-    for (let i = 2; i <= h; i++) pats.push(step('?x' + (i - 1), '?x' + i, i));
-    const prev = (i) => [iri(u)].concat(Array.from({ length: i - 1 }, (_, j) => '?x' + (j + 1)));
-    const simple = Array.from({ length: h }, (_, i) => `FILTER(${prev(i + 1).map((v) => `?x${i + 1} != ${v}`).join(' && ')})`).join(' ');
-    const r = await q(`SELECT (COUNT(*) AS ?n) WHERE { SELECT DISTINCT ?x${h} WHERE { ${pats.join(' ')} ${simple} } LIMIT ${HOP_CAP} }`, 1);
-    return +(r.rows[0][0].value);
+    if (h === 1) { const f = await info(u); return { n: f.hop1, capped: f.capped }; }
+    const r = await gq('reach', { iri: u, hops: h });
+    return { n: r.n, capped: !!r.capped };
   });
 }
 
@@ -185,35 +166,26 @@ function rowNode(c, cls, extra) {
 }
 
 function nb(u, g, off, size, opt = {}) {
-  const T = iri(TYPE);
   const text = (opt.text || '').toLowerCase();
   const sort = g.n > BIG ? 'name' : (opt.sort || 'deg');
   const ex = opt.excl || [];
   return memo(`nb ${u} ${g.key} ${off} ${size} ${sort} ${text} ${ex.join(' ')}`, async () => {
-    const tf = text ? `OPTIONAL { ?x ${iri(RDFS + 'label')} ?l_ } FILTER(CONTAINS(LCASE(STR(?x)), ${lit(text)}) || (BOUND(?l_) && CONTAINS(LCASE(STR(?l_)), ${lit(text)})))` : '';
-    const core = `${inG(edgePat(u, g, '?x'))} ${notIn('?x', ex)} ${clsF('?x')} ${tf}`;
-    const list = sort === 'deg'
-      ? `SELECT ?x (SAMPLE(?c) AS ?cls) (COUNT(DISTINCT ?y) AS ?deg) WHERE { { SELECT DISTINCT ?x WHERE { ${core} } } OPTIONAL { ?x ${T} ?c } OPTIONAL { { ?x ?q ?y } UNION { ?y ?q ?x } } } GROUP BY ?x ORDER BY DESC(?deg) ?x LIMIT ${size} OFFSET ${off}`
-      : `SELECT ?x (SAMPLE(?c) AS ?cls) WHERE { { SELECT DISTINCT ?x WHERE { ${core} } } OPTIONAL { ?x ${T} ?c } } GROUP BY ?x ORDER BY ?x LIMIT ${size} OFFSET ${off}`;
-    const jobs = [q(list, size)];
-    if (filtered() || text) jobs.push(q(`SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ${core} }`, 1));
-    const [r, c] = await Promise.all(jobs);
-    const rows = (r.rows || []).map((row) => rowNode(row[0], row[1], { deg: row[2] ? +row[2].value : null, key: g.key, pq: g.pq, dir: g.dir }));
-    return { rows, total: c ? +c.rows[0][0].value : g.n, sort };
+    const r = await gq('nb', { iri: u, p: g.p, dir: g.dir, off, size, sort, text, ex, cls_off: offCls(), gr_off: offGr() });
+    const rows = (r.rows || []).map((row) => rowNode(row.x, row.cls, { deg: row.deg != null ? +row.deg : null, key: g.key, pq: g.pq, dir: g.dir }));
+    return { rows, total: filtered() || text ? r.total : g.n, sort };
   });
 }
 
 function nb2(u, limit, ex) {
-  const T = iri(TYPE);
-  const off = Object.entries(V.S.pred).filter(([, v]) => v === 'off').map(([k]) => k.split(' ')[1]);
-  const pf = off.length ? `FILTER(${off.map((p) => `?p != ${iri(p)}`).join(' && ')})` : '';
+  const off = Object.entries(V.S.pred).filter(([, v]) => v === 'off').map(([k]) => k.slice(k.indexOf(' ') + 1));
   const d = V.S.dir;
-  const pat = d === 'out' ? `${iri(u)} ?p ?x FILTER(isIRI(?x) && ${NOTYPE}) BIND("out" AS ?d)` : d === 'in' ? `?x ?p ${iri(u)} BIND("in" AS ?d)` : hood(u, '?x');
-  return memo(`nb2 ${u} ${limit} ${d} ${pf} ${(ex || []).join(' ')}`, async () => {
-    const r = await q(`SELECT ?x ?p ?d (SAMPLE(?c) AS ?cls) WHERE { ${inG(`{ ${pat} }`)} ${pf} ${notIn('?x', ex)} ${clsF('?x')} OPTIONAL { ?x ${T} ?c } } GROUP BY ?x ?p ?d ORDER BY ?p ?x LIMIT ${limit}`, limit);
-    return (r.rows || []).map(([x, p, dd, c]) => rowNode(x, c, { key: dd.value + ' ' + p.iri, pq: p.qname || qname(p.iri), dir: dd.value }));
+  return memo(`nb2 ${u} ${limit} ${d} ${off.join(' ')} ${(ex || []).join(' ')}`, async () => {
+    const r = await gq('nb', { iri: u, dir: d, size: limit, ex: ex || [], pred_off: off, cls_off: offCls(), gr_off: offGr() });
+    return (r.rows || []).map((row) => rowNode(row.x, row.cls, { key: row.dir + ' ' + row.p.iri, pq: row.p.qname || qname(row.p.iri), dir: row.dir }));
   });
 }
+
+const settled = (ps, fb) => Promise.allSettled(ps).then((rs) => rs.map((r, i) => r.status === 'fulfilled' ? r.value : fb(i, r.reason)));
 
 function gstate(g) {
   if (V.S.dir !== 'both' && g.dir !== V.S.dir) return 'off';
@@ -223,11 +195,12 @@ function gstate(g) {
 async function model() {
   const S = V.S;
   const f = await info(S.focus);
+  V.hops[S.focus + ' 1'] = { n: f.hop1, capped: f.capped };
   const cap = S.mode === 'b' ? CAP_B : CAP_A;
   const hidden = new Set(S.hidden);
   const groups = f.groups.map((g) => Object.assign({}, g, { state: gstate(g) }));
   const vis = groups.filter((g) => g.state !== 'off');
-  const lists = await Promise.all(vis.map((g) => g.state === 'show' ? nb(S.focus, g, 0, Math.min(g.n, S.more[g.key] || cap), { sort: 'deg' }) : (filtered() ? nb(S.focus, g, 0, 1) : Promise.resolve({ rows: [], total: g.n }))));
+  const lists = await settled(vis.map((g) => g.state === 'show' ? nb(S.focus, g, 0, Math.min(g.n, S.more[g.key] || cap), { sort: 'deg' }) : (filtered() ? nb(S.focus, g, 0, 1) : Promise.resolve({ rows: [], total: g.n }))), (i) => ({ rows: [], total: vis[i].n, failed: true }));
   const nodes = new Map();
   const edges = [];
   nodes.set(S.focus, { iri: S.focus, name: f.name, qname: f.qname, cls: f.cls[0] ? f.cls[0].iri : null, clsName: f.cls[0] ? f.cls[0].name : '', hop: 0 });
@@ -239,6 +212,7 @@ async function model() {
       if (!nodes.has(r.iri)) { nodes.set(r.iri, Object.assign({ hop: 1, parent: S.focus }, r)); g.nodes.push(nodes.get(r.iri)); }
       edges.push({ s: g.dir === 'out' ? S.focus : r.iri, t: g.dir === 'out' ? r.iri : S.focus, key: g.key, pq: g.pq });
     }
+    if (lists[i].failed) g.state = 'count';
     g.rest = g.state === 'show' ? Math.max(0, g.total - lists[i].rows.length) : g.total;
   });
   const extra = [];
@@ -256,11 +230,11 @@ async function model() {
   };
   if (S.hops >= 2) {
     const h1 = [...nodes.values()].filter((x) => x.hop === 1).slice(0, 16);
-    const res = await Promise.all(h1.map((x) => nb2(x.iri, 6, anc(x.iri))));
+    const res = await settled(h1.map((x) => nb2(x.iri, 6, anc(x.iri))), () => []);
     h1.forEach((x, i) => addKids(x.iri, res[i], 2));
     if (S.hops >= 3) {
       const h2 = [...nodes.values()].filter((x) => x.hop === 2).slice(0, 16);
-      const r3 = await Promise.all(h2.map((x) => nb2(x.iri, 3, anc(x.iri))));
+      const r3 = await settled(h2.map((x) => nb2(x.iri, 3, anc(x.iri))), () => []);
       h2.forEach((x, i) => addKids(x.iri, r3[i], 3));
     }
   }
@@ -269,18 +243,18 @@ async function model() {
     const exps = pend.filter((e) => nodes.has(e.iri));
     if (!exps.length) break;
     pend = pend.filter((e) => !exps.includes(e));
-    const er = await Promise.all(exps.map(async (e) => {
+    const er = await settled(exps.map(async (e) => {
       const ex = anc(e.iri);
       const fi = await pathInfo(e.iri, ex);
       if (!e.key) {
         const gs = fi.groups.filter((g) => gstate(g) !== 'off');
         const per = Math.max(2, Math.ceil(12 / Math.max(1, gs.length)));
-        const rs = await Promise.all(gs.map((g) => nb(e.iri, g, 0, Math.min(g.n, per), { sort: 'deg', excl: ex })));
+        const rs = await settled(gs.map((g) => nb(e.iri, g, 0, Math.min(g.n, per), { sort: 'deg', excl: ex })), () => ({ rows: [] }));
         return rs.flatMap((r, i) => r.rows.map((x) => Object.assign({ key: gs[i].key, pq: gs[i].pq, dir: gs[i].dir }, x)));
       }
       const g = fi.groups.find((x) => x.key === e.key);
       return g ? (await nb(e.iri, g, 0, Math.min(g.n, 12), { sort: 'deg', excl: ex })).rows : [];
-    }));
+    }), () => []);
     exps.forEach((e, i) => addKids(e.iri, er[i], (nodes.get(e.iri).hop || 1) + 1, e.key || null));
   }
   return { f, groups, vis, nodes, edges, extra };
@@ -318,17 +292,23 @@ function mount(el, ctx) {
 }
 
 async function start() {
-  try {
-    const g = await C.api('/api/graphs');
+  const mine = V;
+  C.api('/api/graphs').then((g) => {
+    if (V !== mine) return;
     V.graphs = g.items || [];
     const t = V.graphs.reduce((a, x) => a + (x.triples || 0), 0);
-    $('#gvstats').textContent = `${n(t)} triples · ${n(V.graphs.length)} graphs`;
-  } catch (_) {}
+    const st = $('#gvstats');
+    if (st) st.textContent = `${n(t)} triples · ${n(V.graphs.length)} graphs`;
+    $$('[data-gtot]').forEach((e) => { e.textContent = n(V.graphs.length); });
+  }, () => {});
   $('#gvat').textContent = '@ ' + (ver() ? 'v' + ver() : 'v' + C.head);
   if (!V.S.focus) {
     try {
-      const r = await C.api('/api/search?' + new URLSearchParams({ q: '', size: '1' }));
-      if (r.items && r.items[0]) setFocus(r.items[0].iri, true);
+      const r = await gq('node', {});
+      if (r.iri) {
+        V.cache.set('info ' + r.iri + '|' + (ver() || ''), Promise.resolve(shapeNode(r)));
+        setFocus(r.iri, true);
+      }
     } catch (_) {}
   }
   await render();
@@ -522,6 +502,7 @@ async function render() {
     return;
   }
   body.classList.add('loading');
+  let panel = null;
   try {
     if (S.mode === 'c') {
       V.model = null;
@@ -539,14 +520,14 @@ async function render() {
       if (S.mode === 'a') drawA(m); else drawB(m);
       drawRail(m);
     }
-    await drawPanel();
     if (my !== V.rseq) return;
+    panel = drawPanel();
     hopChips();
   } catch (e) {
     if (my !== V.rseq) return;
     body.innerHTML = `<div class="wb-err mono gv-fail">${esc(e.message || String(e))}</div>`;
   } finally {
-    if (my === V.rseq) { body.classList.remove('loading'); done(); }
+    if (my === V.rseq) { body.classList.remove('loading'); if (panel) panel.then(() => { if (my === V.rseq) done(); }); else done(); }
   }
 }
 
@@ -585,7 +566,7 @@ function layoutHtml() {
   if (S.mode === 'b') {
     return `<div class="gv-b${nw ? '' : ' wb-panel'}">
       <div class="gv-stage" id="gvstage">${nw ? '<span class="gv-cnt float mono" id="gvcnt"></span>' : ''}</div>
-      <div class="gv-card gv-bs">${searchHtml(false)}${nw ? '' : crumbs()}<div class="gv-hops" id="gvhops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on' : ''}"><span>${h === 1 ? '1 hop' : nw ? h : h + ' hops'}</span><b class="mono" data-hn="${h}">…</b></button>`).join('')}</div></div>
+      <div class="gv-card gv-bs">${searchHtml(false)}${nw ? '' : crumbs()}<div class="gv-hops" id="gvhops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on' : ''}"><span>${h === 1 ? '1 hop' : nw ? h : h + ' hops'}</span><b class="mono" data-hn="${h}">${hopText(h)}</b></button>`).join('')}</div></div>
       <div class="gv-card gv-sectors${nw ? ' gv-sht' : ''}" id="gvrail"></div>
       <aside class="gv-card gv-panel${nw ? ' gv-sht' : ''}" id="gvpanel" hidden></aside>
       ${nw ? '' : '<div class="gv-card gv-zbar"><span class="mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div>'}
@@ -671,7 +652,7 @@ function railSections(m) {
   const predHtml = `<div class="gv-sec"><div class="gv-sh"><span>Predicates</span><span class="mono">${n(g.length)}</span></div>${g.map((x) => `<button class="gv-row ${x.state}" data-pred="${esc(x.key)}" aria-pressed="${x.state === 'show'}" title="${esc(x.dir + ' ' + x.pq)}"><i class="gv-box${x.state === 'show' ? ' on' : ''}"></i><span class="nm mono">${x.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(x.pq)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
   const clsHtml = `<div class="gv-sec"><div class="gv-sh"><span>Classes</span><span class="mono">${n(f.classes.length)}</span></div>${f.classes.map((c) => `<button class="gv-row${S.cls[c.iri] === false ? ' off' : ''}" data-cls="${esc(c.iri)}" aria-pressed="${S.cls[c.iri] !== false}">${swatch(c.iri)}<span class="nm">${esc(c.name)}</span><span class="n mono">${n(c.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
   const on = f.graphs.filter((x) => S.gr[x.iri] !== false).length;
-  const grHtml = `<div class="gv-sec"><div class="gv-sh"><span>Named graphs</span><span class="mono">${n(f.graphs.length)} of ${n(V.graphs.length)}</span></div>${f.graphs.map((x) => `<button class="gv-row${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}"><i class="gv-box${S.gr[x.iri] !== false ? ' on' : ''}"></i><span class="nm mono">${esc(x.key)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
+  const grHtml = `<div class="gv-sec"><div class="gv-sh"><span>Named graphs</span><span class="mono">${n(f.graphs.length)} of <span data-gtot>${n(V.graphs.length)}</span></span></div>${f.graphs.map((x) => `<button class="gv-row${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}"><i class="gv-box${S.gr[x.iri] !== false ? ' on' : ''}"></i><span class="nm mono">${esc(x.key)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
   return { hopsHtml, predHtml, clsHtml, grHtml, vis, on };
 }
 
@@ -852,21 +833,20 @@ function drawA(m) {
 function countText() {
   const el = $('#gvcnt');
   if (!el) return;
-  const tot = V.S.focus ? V.hops[V.S.focus + ' ' + V.S.hops] : 0;
   const word = V.S.mode === 'b' ? 'drawn' : 'nodes';
-  el.innerHTML = `<b>${n(V.drawn)}</b> of ${tot == null ? '…' : compact(tot)} ${word}`;
+  el.innerHTML = `<b>${n(V.drawn)}</b> of ${hopText(V.S.hops)} ${word}`;
 }
 
 async function hopChips() {
   const S = V.S;
   const u = S.focus;
   if (!u) return;
-  const need = S.mode === 'b' ? [1, 2, 3] : [S.hops];
+  const need = S.hops === 1 ? [1] : [1, S.hops];
   await Promise.all(need.map(async (h) => {
     try { V.hops[u + ' ' + h] = await hopCount(u, h); } catch (_) { V.hops[u + ' ' + h] = null; }
     if (u !== V.S.focus) return;
     const el = V.el.querySelector(`[data-hn="${h}"]`);
-    if (el) el.textContent = V.hops[u + ' ' + h] == null ? '—' : compact(V.hops[u + ' ' + h]);
+    if (el) el.textContent = hopText(h);
   }));
   if (u === V.S.focus) { countText(); done(); }
 }
@@ -1020,6 +1000,13 @@ async function colData() {
   const out = [];
   const seen = [];
   const cut = (i) => { S.cols = S.cols.slice(0, i); if (!S.cols.some((c) => c.iri === S.sel)) S.sel = S.cols[S.cols.length - 1].iri; save(); };
+  const pre = [];
+  for (const c of S.cols) {
+    if (c.key) continue;
+    if (pre.includes(c.iri)) break;
+    pre.push(c.iri);
+    pathInfo(c.iri, pre.slice()).catch(() => {});
+  }
   for (let i = 0; i < S.cols.length; i++) {
     const c = S.cols[i];
     if (!c.key) {
@@ -1194,8 +1181,10 @@ async function drawPanel() {
   if (!u) { host.hidden = true; host.innerHTML = ''; return; }
   const my = (V.pseq = (V.pseq || 0) + 1);
   let f;
-  try { f = S.mode === 'c' ? await pathInfo(u, colEx(u)) : await info(u); } catch (e) { host.hidden = false; host.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; return; }
+  host.dataset.pend = '1';
+  try { f = S.mode === 'c' ? await pathInfo(u, colEx(u)) : await info(u); } catch (e) { if (my === V.pseq) { delete host.dataset.pend; host.hidden = false; host.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; } return; }
   if (my !== V.pseq) return;
+  delete host.dataset.pend;
   const nw = narrow();
   const ty = f.cls[0];
   const isF = u === S.focus;

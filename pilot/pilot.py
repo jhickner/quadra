@@ -3951,7 +3951,7 @@ GV_F = GV_M + "feature-a"
 GV_STEP = GV_C + "clk_ramp_step"
 GV_HOOD = {"in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
            "out https://example.org/fw/implementedBy": len(GV_FNS), "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1}
-GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
+GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvpanel[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
 GV_K = lambda d, p: f"{d} {p}"
 
 
@@ -4095,7 +4095,12 @@ async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
                 chip = await pg.text_content(f".gv-ring [data-chip='{GV_K('in', GV_FW + 'affects')}']") or ""
                 hops = await pg.eval_on_selector_all("[data-hn]", "els => els.map((e) => e.textContent)")
                 check(n == len(st["drawn"]) and "1,206" in chip, f"{tag}: rings draw every node and a 1,206 ticket band {n} {chip!r}")
-                check(hops[0] == f"{hood:,}" and all(x not in ("…", "—") for x in hops), f"{tag}: hop chips count 1, 2 and 3 hops {hops}")
+                check(hops[0] == f"{hood:,}" and hops[1:] == ["", ""], f"{tag}: hop chips count 1 hop and leave 2 and 3 hops until opened {hops}")
+                await gv_do(pg, lambda: pg.click("#gvhops [data-hop='3']"))
+                hops = await pg.eval_on_selector_all("[data-hn]", "els => els.map((e) => e.textContent)")
+                n3 = int(hops[2].replace(",", "").rstrip("+") or 0)
+                check(hops[0] == f"{hood:,}" and hops[1] == "" and n3 > hood, f"{tag}: opening 3 hops counts the 3-hop ball {hops}")
+                await gv_do(pg, lambda: pg.click("#gvhops [data-hop='1']"))
         await gv_select(pg, mode, GV_STEP)
         st = await gv_st(pg)
         title = (await pg.inner_text("#gvpanel .gv-dt")) if mode != "c" or w >= 820 else (await pg.inner_text(".gv-nhead .gv-dt"))
@@ -4423,6 +4428,199 @@ def gvs_data(d, n):
         with open(files[v], "w") as f:
             f.write("\n".join(base + tickets(v)) + "\n")
     return files
+
+
+GVS_GROUPS = ["gvscale"]
+GVS_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+GVS_FIRST_S = float(os.environ.get("PILOT_GVS_FIRST_S") or 3.0)
+GVS_STEP_S = float(os.environ.get("PILOT_GVS_STEP_S") or 2.0)
+GVS_REQ_MS = float(os.environ.get("PILOT_GVS_REQ_MS") or 1500)
+
+
+class GvScale:
+    def __init__(self, db, port):
+        self.db, self.port = db, free_port(port)
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.dir = os.path.join(SHOTS, "gvs")
+        self.env = dict(os.environ, ONTO_PG_URL=db, ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG), QUADRA_SLOW_MS="500")
+        self.proc = None
+        self.reqs = []
+
+    async def cli(self, *args):
+        return await asyncio.to_thread(subprocess.run, cli_cmd("--schema", "pilot_gvs", *args), cwd=ROOT, env=self.env, capture_output=True, text=True)
+
+    async def start(self):
+        import inspect
+        stamp = hashlib.sha256((inspect.getsource(gvs_data) + str(GS_N) + MODE["server"]).encode()).hexdigest()[:16]
+        sf = os.path.join(self.dir, "stamp")
+        seeded = False
+        if not (os.path.exists(sf) and open(sf).read() == stamp and (await self.cli("ontology", "show")).returncode == 0):
+            files = await asyncio.to_thread(gvs_data, self.dir, GS_N)
+            r = await self.cli("init", "--reset")
+            check(r.returncode == 0, f"gvscale: init {r.stderr[-300:]}")
+            for f, g in [(files["code"], "source/moda-code")] + [(files[v], "feature/moda") for v in range(3)]:
+                r = await self.cli("load", f, "--graph", g, "--replace")
+                check(r.returncode == 0 and '"applied": true' in r.stdout, f"gvscale: load {os.path.basename(f)} {r.stdout[-200:]} {r.stderr[-300:]}")
+            with open(sf, "w") as fh:
+                fh.write(stamp)
+            seeded = True
+        self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_gvs", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
+                                     stdout=open(os.path.join(SHOTS, "server-gvs.log"), "w"), stderr=subprocess.STDOUT)
+        if not await wait_http(self.base + "/api/login/fixtures", self.proc):
+            raise RuntimeError("gvscale server did not start " + open(os.path.join(SHOTS, "server-gvs.log")).read()[-500:])
+        return seeded
+
+    async def close(self):
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+async def gvs_page(browser, G, ver=None, w=1440, h=900):
+    ctx = await browser.new_context(viewport={"width": w, "height": h})
+    ctx.set_default_timeout(30000)
+    await ctx.add_cookies([{"name": "onto_token", "value": "dev-admin", "url": G.base}])
+    wb = json.dumps({"ver": ver}) if ver else "{}"
+    await ctx.add_init_script(f"if (!sessionStorage.getItem('pilot-init')) {{ sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.wb', '{wb}'); }}")
+    pg = await ctx.new_page()
+    errs, live = [], {}
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+
+    def on_req(r):
+        if "/api/" in r.url:
+            live[r] = time.monotonic()
+
+    def on_done(r):
+        if r in live:
+            G.reqs.append((r.url.split("/api/")[1].split("?")[0], (time.monotonic() - live.pop(r)) * 1000))
+    pg.on("request", on_req)
+    pg.on("requestfinished", on_done)
+    pg.on("requestfailed", on_done)
+    return ctx, pg, errs
+
+
+async def gvs_timed(pg, fn, fresh=False):
+    s = -1 if fresh else await seq(pg)
+    t = time.monotonic()
+    await fn()
+    await wait_ready(pg, "gv", s)
+    await pg.wait_for_function(GV_IDLE, timeout=30000)
+    return time.monotonic() - t
+
+
+async def gvs_go(pg, G, path):
+    return await gvs_timed(pg, lambda: pg.goto(G.base + path), True)
+
+
+async def g_gvscale(G):
+    from playwright.async_api import async_playwright
+    T = lambda k: f"{GS_T}T-{k:05d}"
+    hub, st1, person, tk = GS_HUB, GS_STATUS + "s1", GV_M + "person/p001", T(30)
+    want = await j(await httpx.AsyncClient(base_url=G.base, headers={"Authorization": "Bearer dev-admin"}, timeout=60).post("/api/query", json={
+        "query": f"SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE {{ ?x {RDF_T} <{hub}> }}", "size": 1}))
+    want_hub = int(want["rows"][0][0]["value"])
+    times = {}
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+
+        async def first():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                times["first load, no focus"] = await gvs_go(pg, G, "/graph")
+                st = await gv_st(pg)
+                check(st["focus"] and st["groups"], f"gvscale: first load picks a focus and draws its groups {st['focus']}")
+                for name, u in (("open class hub", hub), ("open status hub", st1), ("open person", person), ("open ticket", tk)):
+                    times[name] = await gvs_go(pg, G, "/graph?iri=" + urllib.parse.quote(u, safe=""))
+                    st = await gv_st(pg)
+                    if u == hub:
+                        g = {x["key"]: x["n"] for x in st["groups"]}
+                        check(g.get("in " + GVS_TYPE) == want_hub, f"gvscale: the class hub counts {want_hub:,} instances {g}")
+                st = await gv_st(pg)
+                nb = [u for u in st["drawn"] if u != st["focus"]]
+                if nb:
+                    await gv_do(pg, lambda: gv_click_node(pg, nb[0]))
+                    times["focus change from panel"] = await gvs_timed(pg, lambda: pg.click("#gvpanel [data-act=focus]"))
+                    st = await gv_st(pg)
+                    check(st["focus"] == nb[0], f"gvscale: Focus in the panel moves the focus {st['focus']} {nb[0]}")
+                check(not errs, f"gvscale: no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def rings():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                times["rings person"] = await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": person, "mode": "b"}))
+                hops = await pg.eval_on_selector_all("[data-hn]", "els => els.map((e) => e.textContent)")
+                check(hops[0] != "" and hops[1:] == ["", ""], f"gvscale: rings count 1 hop up front {hops}")
+                times["rings open 2 hops"] = await gvs_timed(pg, lambda: pg.click("#gvhops [data-hop='2']"))
+                times["rings open 3 hops"] = await gvs_timed(pg, lambda: pg.click("#gvhops [data-hop='3']"))
+                hops = await pg.eval_on_selector_all("[data-hn]", "els => els.map((e) => e.textContent)")
+                check(hops[2] not in ("", "…", "—"), f"gvscale: 3 hops counted once opened {hops}")
+                times["rings class hub, 3 hops"] = await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": hub, "mode": "b"}))
+                check(not errs, f"gvscale: rings no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def cols():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                times["columns class hub"] = await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": hub, "mode": "c"}))
+                times["columns open 30k-member group"] = await gvs_timed(pg, lambda: pg.click(f".gv-cg[data-key='in {GVS_TYPE}']"))
+                foot = await pg.inner_text(".gv-col.gv-lst .gv-colf .mono")
+                check(foot.endswith(f"of {want_hub:,}"), f"gvscale: the member list pages all {want_hub:,} {foot!r}")
+                times["columns next page"] = await gvs_timed(pg, lambda: pg.click(".gv-col.gv-lst [data-cpg][data-to='1']"))
+                times["columns filter"] = await gvs_timed(pg, lambda: pg.fill(".gv-col.gv-lst [data-cfilter]", "t-0299"))
+                foot = await pg.inner_text(".gv-col.gv-lst .gv-colf .mono")
+                check(foot.endswith("of 10"), f"gvscale: the member filter narrows to 10 {foot!r}")
+                check(not errs, f"gvscale: columns no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def asof():
+            ctx, pg, errs = await gvs_page(browser, G, ver=2)
+            try:
+                times["as of v2, feature hub"] = await gvs_go(pg, G, "/graph?iri=" + urllib.parse.quote(GS_FA, safe=""))
+                times["as of v2, status hub"] = await gvs_go(pg, G, "/graph?iri=" + urllib.parse.quote(st1, safe=""))
+                st = await gv_st(pg)
+                check(st["groups"], f"gvscale: as-of view draws groups {st['groups'][:2]}")
+                check(not errs, f"gvscale: as-of no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        res = await asyncio.gather(first(), rings(), cols(), asof(), return_exceptions=True)
+        for r in res:
+            if isinstance(r, Exception):
+                import traceback
+                check(False, f"gvscale raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-3:]}")
+        await browser.close()
+    for k, v in times.items():
+        print(f"  gvscale: {k} {v * 1000:.0f} ms", flush=True)
+        check(v <= (GVS_FIRST_S if k.startswith("first") else GVS_STEP_S), f"gvscale: {k} under {GVS_FIRST_S if k.startswith('first') else GVS_STEP_S:.1f}s ({v:.2f}s)")
+    by = {}
+    for path, ms in G.reqs:
+        by.setdefault(path, []).append(ms)
+    for path, v in sorted(by.items()):
+        v.sort()
+        print(f"  gvscale: {path} x{len(v)} median {v[len(v) // 2]:.0f} ms, max {v[-1]:.0f} ms", flush=True)
+    slow = [(p, round(ms)) for p, ms in G.reqs if ms > GVS_REQ_MS]
+    check(not slow, f"gvscale: every API request under {GVS_REQ_MS:.0f} ms {slow[:5]}")
+
+
+async def run_gvscale(groups, db, port):
+    G = GvScale(db, port)
+    try:
+        t = time.monotonic()
+        seeded = await G.start()
+        print(f"gvscale setup {time.monotonic() - t:.1f}s{' (seeded)' if seeded else ''}, server {G.base}", flush=True)
+        t = time.monotonic()
+        await g_gvscale(G)
+        print(f"group gvscale {time.monotonic() - t:.1f}s", flush=True)
+        return seeded
+    finally:
+        await G.close()
 
 
 VEC = "https://example.org/vec/"
@@ -6213,7 +6411,7 @@ async def run_empty(groups, db, port):
 
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + TEAM_GROUPS + EMPTY_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + TEAM_GROUPS + EMPTY_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -6422,6 +6620,9 @@ async def main():
     ggroups = [g for g in groups if g in GV_GROUPS]
     if ggroups:
         runners.append(guard("gview", run_gview(ggroups, a.db, a.port + 800)))
+    vsgroups = [g for g in groups if g in GVS_GROUPS]
+    if vsgroups:
+        runners.append(guard("gvscale", run_gvscale(vsgroups, a.db, a.port + 900)))
     sgroups = [g for g in groups if g in SRV_GROUPS]
     if sgroups:
         runners.append(guard("srv", run_srv(sgroups, a.db, a.port + 500)))
