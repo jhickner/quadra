@@ -256,7 +256,7 @@ static int load_repo(cl *c, repo *r, const char *config, const char *name, const
   r->c = c;
   quadra_err e = {0};
   size_t n;
-  char *t = quadra_read_file(c->a, config, &n);
+  char *t = config && *config ? quadra_read_file(c->a, config, &n) : quadra_strdup(c->a, "");
   if (!t) FAIL(c, "cannot read config %s", config);
   qj *raw = quadra_yaml_parse(c->a, quadra_env_expand(c->a, t), strlen(quadra_env_expand(c->a, t)), &e);
   if (!raw) FAIL(c, "%s", e.msg);

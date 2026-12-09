@@ -1013,11 +1013,9 @@ function openNode(u, el) {
 
 async function vecInit() {
   drawVChips();
-  try {
-    const e = await C.api('/api/embeddings');
-    W.vec.emb = e;
-    $('#wbmodel').textContent = e.on ? `${e.model} · ${e.dim}d` : 'off';
-  } catch (_) { $('#wbmodel').textContent = ''; }
+  W.vec.embP = C.api('/api/embeddings').then((e) => { W.vec.emb = e; return e; }, () => null);
+  const e = await W.vec.embP;
+  $('#wbmodel').textContent = e ? (e.on ? `${e.model} · ${e.dim}d` : 'off') : '';
   if (W.vec.text) await vecSearch();
   else { drawMatches(null); bump('vector'); }
 }
@@ -1093,7 +1091,9 @@ async function vecSearch() {
   W.vec.ctl = ctl;
   $('#wbmatches').classList.add('loading');
   try {
-    const r = await q(vecQuery(), { page: W.vec.page, size: VPAGE, signal: ctl.signal });
+    const emb = W.vec.emb || (W.vec.embP && await W.vec.embP);
+    if (ctl.signal.aborted) return;
+    const r = emb && !emb.on ? { rows: [], total: 0 } : await q(vecQuery(), { page: W.vec.page, size: VPAGE, signal: ctl.signal });
     if (ctl.signal.aborted) return;
     drawMatches(r);
   } catch (e) {
