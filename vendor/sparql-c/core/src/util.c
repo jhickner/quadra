@@ -139,6 +139,8 @@ void spc_clear(spc *c) {
   spc_free(c->err);
   spc_free(c->gfree);
   spc_free(c->gfreen);
+  spc_free(c->alias);
+  c->alias = 0, c->nalias = 0;
   c->params = 0, c->paramn = 0, c->np = 0, c->vn = 0, c->nvn = 0, c->tmp = 0, c->ntmp = 0;
   c->from = c->named = 0, c->deferr = 0, c->err = 0, c->gfree = 0, c->gfreen = 0;
 }
@@ -224,6 +226,41 @@ int spc_has_call(const sp_node *n, int what) {
   for (int i = 0; i < n->nkids; i++)
     if (spc_has_call(n->kids[i], what)) return 1;
   return 0;
+}
+
+int spc_alias_add(spc *c, const char *fn, const sp_node *const *a, int na, int var) {
+  if (na < 1 || na > 3) return 1;
+  spc_alias *n = spc_realloc(c->alias, sizeof *n * (size_t)(c->nalias + 1));
+  if (!n) return spc_oom(c);
+  c->alias = n;
+  spc_alias *x = &n[c->nalias++];
+  memset(x, 0, sizeof *x);
+  x->fn = fn, x->na = na, x->var = var;
+  for (int i = 0; i < na; i++) x->a[i] = a[i];
+  return 1;
+}
+
+static const char *nz(const char *s) { return s ? s : ""; }
+
+static int same_arg(spc *c, const sp_node *a, const sp_node *b) {
+  if (a->type == SP_N_VAR && b->type == SP_N_VAR) return spc_var_id(c, a) == spc_var_id(c, b);
+  if (a->type != b->type || (a->type != SP_N_IRI && a->type != SP_N_LIT)) return 0;
+  return !strcmp(nz(a->s), nz(b->s)) && !strcmp(nz(a->lang), nz(b->lang)) && !strcmp(nz(a->dt), nz(b->dt));
+}
+
+int spc_alias_find(spc *c, const sp_node *call, const spc_scope *s, int *maybe) {
+  int hit = -1;
+  for (int i = 0; i < c->nalias; i++) {
+    const spc_alias *x = &c->alias[i];
+    if (x->na != call->nkids || strcmp(x->fn, nz(call->s)) || spc_scope_form(s, x->var, 0) != 1) continue;
+    int ok = 1;
+    for (int k = 0; k < x->na && ok; k++) ok = same_arg(c, x->a[k], call->kids[k]);
+    if (!ok) continue;
+    if (!spc_scope_maybe(s, x->var)) return *maybe = 0, x->var;
+    if (hit < 0) hit = x->var;
+  }
+  if (hit >= 0) *maybe = 1;
+  return hit;
 }
 
 int spc_tmp_own(spc *c, void *p) {

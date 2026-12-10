@@ -13,6 +13,7 @@ extern const char pgc_funcs_sql[];
 typedef struct {
   char *iri, *sql;
   int nargs;
+  char *score;
 } spg_fn;
 
 struct spg {
@@ -38,10 +39,18 @@ static const char *knn_fn(void *ctx, const char *iri) {
   return 0;
 }
 
+static const char *knn_score_fn(void *ctx, const char *iri) {
+  spg *g = ctx;
+  for (int i = 0; i < g->nknns; i++)
+    if (!strcmp(g->knns[i].iri, iri)) return g->knns[i].score;
+  return 0;
+}
+
 static void hook(spg *g) {
   g->c.dh.ext = ext_fn;
   g->c.dh.ectx = g;
   g->c.qh.knn = knn_fn;
+  g->c.qh.knn_score = knn_score_fn;
 }
 
 const char *spg_schema_sql(void) { return pgc_schema_sql; }
@@ -67,6 +76,7 @@ void spg_close(spg *g) {
   for (int i = 0; i < g->nknns; i++) {
     free(g->knns[i].iri);
     free(g->knns[i].sql);
+    free(g->knns[i].score);
   }
   free(g->knns);
   free(g);
@@ -186,7 +196,7 @@ int spg_register_function(spg *g, const char *iri, const char *sql_name, int nar
   spg_fn *f = realloc(g->fns, sizeof *f * (size_t)(g->nfns + 1));
   if (!f) return cerr(&g->c, "out of memory");
   g->fns = f;
-  f[g->nfns] = (spg_fn){strdup(iri), strdup(sql_name), nargs};
+  f[g->nfns] = (spg_fn){strdup(iri), strdup(sql_name), nargs, 0};
   if (!f[g->nfns].iri || !f[g->nfns].sql) return cerr(&g->c, "out of memory");
   g->nfns++;
   return 1;
@@ -205,10 +215,22 @@ int spg_register_knn(spg *g, const char *iri, const char *sql_template) {
   spg_fn *f = realloc(g->knns, sizeof *f * (size_t)(g->nknns + 1));
   if (!f) return cerr(&g->c, "out of memory");
   g->knns = f;
-  f[g->nknns] = (spg_fn){strdup(iri), strdup(sql_template), 0};
+  f[g->nknns] = (spg_fn){strdup(iri), strdup(sql_template), 0, 0};
   if (!f[g->nknns].iri || !f[g->nknns].sql) return cerr(&g->c, "out of memory");
   g->nknns++;
   return 1;
+}
+
+int spg_register_knn_score(spg *g, const char *iri, const char *fn_iri) {
+  for (int i = 0; i < g->nknns; i++)
+    if (!strcmp(g->knns[i].iri, iri)) {
+      char *f = fn_iri && *fn_iri ? strdup(fn_iri) : 0;
+      if (fn_iri && *fn_iri && !f) return cerr(&g->c, "out of memory");
+      free(g->knns[i].score);
+      g->knns[i].score = f;
+      return 1;
+    }
+  return cerr(&g->c, "vector search IRI is not registered");
 }
 
 long long spg_iri_id(spg *g, const char *iri, int intern) { return term_lookup(&g->c, 1, iri, "", "", intern); }
