@@ -612,7 +612,7 @@ static void *qix_loop(void *arg) {
   return 0;
 }
 
-static void qix_start(quadra_app *app, quadra_ctx *x) {
+void quadra_qix_start(quadra_app *app, quadra_ctx *x) {
   if (!app->ix.bg || app->qix.running) return;
   qj *r = Q10(x, "select (to_regclass('quad_head_spo') is not null or to_regclass('quad_head_pos') is not null or to_regclass('quad_head_osp') is not null "
                  "or (select count(*) from pg_index where indisvalid and indexrelid in (to_regclass('quad_head_spog'), to_regclass('quad_head_posg'), to_regclass('quad_head_ospg'))) < 3) as go");
@@ -674,7 +674,6 @@ int quadra_app_start(quadra_app *app, quadra_ctx *x) {
   quadra_auth_start(x);
   quadra_ix_start(app);
   quadra_counts_start(app);
-  qix_start(app, x);
   return 0;
 }
 

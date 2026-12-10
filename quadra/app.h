@@ -101,6 +101,7 @@ typedef struct {
 
 quadra_app *quadra_app_new(const quadra_app_opts *o, quadra_err *e);
 int quadra_app_start(quadra_app *app, quadra_ctx *x);
+void quadra_qix_start(quadra_app *app, quadra_ctx *x);
 void quadra_app_free(quadra_app *app);
 void quadra_ctx_init(quadra_ctx *x, quadra_app *app);
 void quadra_ctx_reset(quadra_ctx *x);

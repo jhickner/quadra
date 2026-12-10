@@ -24,6 +24,10 @@ static void *build_loop(void *arg) {
     quadra_log(QUADRA_INFO, "count tables built %lld rows %.0fms", qj_gi(r, "n", 0), quadra_now_ms() - t0);
     quadra_qcache_clear(app);
   }
+  jmp_buf qb;
+  x->jb = &qb;
+  if (setjmp(qb)) quadra_log(QUADRA_WARN, "quad index migration failed: %s", x->err.msg);
+  else quadra_qix_start(app, x);
   quadra_ctx_free(x);
   return 0;
 }
