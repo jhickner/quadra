@@ -142,7 +142,7 @@ function instQuery(iri) { return `SELECT ?instance ?g WHERE {\n  GRAPH ?g { ?ins
 function instHref(iri, label) { return '/query?' + new URLSearchParams({ text: instQuery(iri), name: 'Instances of ' + (label || iri.split(/[#/:]/).pop()), run: '1' }); }
 function redirHref(iri, label) { return '/query?' + new URLSearchParams({ text: `SELECT ?alias ?g WHERE {\n  GRAPH ?g { ?alias <http://purl.org/dc/terms/isReplacedBy> <${iri}> }\n}\nLIMIT 100`, name: 'Redirects to ' + (label || iri.split(/[#/:]/).pop()), run: '1' }); }
 function termHref(iri) { return '/term?iri=' + enc(iri) + vparam('&'); }
-function graphHref(iri) { return '/graph?iri=' + enc(iri) + vparam('&'); }
+function graphHref(iri) { return '/graph?iri=' + enc(iri) + '&sel=1' + vparam('&'); }
 function vparam(sep = '?') { const v = new URLSearchParams(location.search).get('v'); return v ? sep + 'v=' + enc(v) : ''; }
 function curV() { return new URLSearchParams(location.search).get('v') || ''; }
 function personName(id) { return id; }

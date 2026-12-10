@@ -389,6 +389,7 @@ function mount(el, ctx) {
   if (want) { const w = wbState(), pv = /^\d+$/.test(p.get('v') || '') ? +p.get('v') : null; if ((w.ver || null) !== pv) { w.ver = pv; writeJ(WBKEY, w); } }
   if (p.get('mode') && MODES.some((m) => m[0] === p.get('mode'))) V.S.mode = p.get('mode');
   if (want && want !== V.S.focus) setFocus(want, true);
+  if (want && p.has('sel')) { V.S.sel = want; save(); }
   el.innerHTML = shellHtml();
   document.title = 'Quadra · Graph';
   applyW();
@@ -1370,7 +1371,7 @@ function drawNarrowC(f, u) {
   const cols = $('#gvcols');
   let bar = $('.gv-cbar');
   if (!bar) { bar = document.createElement('div'); bar.className = 'gv-cbar'; cols.parentNode.appendChild(bar); }
-  bar.innerHTML = `<button class="gv-btn" data-act="focus" ${u === V.S.focus ? 'disabled' : ''}>Focus</button><button class="gv-btn" data-act="expand">Expand</button><button class="gv-btn" data-act="query">Query</button>`;
+  bar.innerHTML = `<button class="gv-btn" data-act="focus" ${u === V.S.focus ? 'disabled' : ''}>Focus</button><button class="gv-btn" data-act="expand">Expand</button><button class="gv-btn" data-act="query">Query</button><a class="gv-btn" data-term href="${esc(C.termHref(u))}" data-nav>Open term</a>`;
   bar.onclick = (e) => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'focus') setFocus(u); else if (a.dataset.act === 'query') queryNode(u); else { const last = V.S.cols[V.S.cols.length - 1]; if (!last.key && f.groups[0]) openCol(u, f.groups[0].key); } };
 }
 

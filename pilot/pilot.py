@@ -4306,7 +4306,7 @@ async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
             tot = await pg.inner_text("#gvpanel .gv-edges .gv-sh .mono")
             check(tot == f"{step_edges:,}", f"{tag}: the panel counts the node's edges {tot} want {step_edges}")
         acts = await pg.eval_on_selector_all("#gvpanel .gv-acts .gv-btn, .gv-cbar .gv-btn", "els => els.filter((e) => e.offsetParent).map((e) => e.textContent)")
-        check(acts[-3:] == ["Focus", "Expand", "Query"], f"{tag}: Focus, Expand and Query in the panel {acts}")
+        check(acts[-4:] == ["Focus", "Expand", "Query", "Open term"], f"{tag}: Focus, Expand, Query and Open term in the panel {acts}")
         fit = await pg.evaluate(GV_FIT_JS)
         check(fit["sw"] <= fit["w"] and not fit["over"], f"{tag}: nothing overflows with the panel open {fit}")
         await pg.screenshot(path=os.path.join(SHOTS, "gv", f"{mode}-{w}-{theme}.png"))
@@ -5082,7 +5082,7 @@ async def g_gvterm(G):
 
     async def to_term(pg):
         s = await seq(pg)
-        await pg.click("#gvpanel [data-term]")
+        await pg.locator("[data-term]:visible").first.click(timeout=8000)
         await wait_ready(pg, "term", s)
 
     async with async_playwright() as pw:
@@ -5101,7 +5101,7 @@ async def g_gvterm(G):
                     await wait_ready(pg, "gv", -1)
                     await pg.wait_for_function(GV_IDLE, timeout=30000)
                     check((await gv_st(pg))["focus"] == u, f"gvterm: {kind} graph link survives reload")
-                    await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": u, "mode": m}))
+                    await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": u, "mode": m, "sel": "1"}))
                     await to_term(pg)
                     check(urllib.parse.urlparse(pg.url).path == "/term" and qs(pg.url).get("iri") == [u] and await pg.locator(".th h1").count() == 1, f"gvterm: {kind} graph Open term opens its term page in mode {m} {pg.url}")
                 await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"focus": GS_RC}))
