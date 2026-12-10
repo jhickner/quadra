@@ -6,7 +6,6 @@ COPY vendor vendor
 COPY embed embed
 COPY quadra quadra
 COPY web web
-COPY onto/schema.sql onto/schema.sql
 RUN make quadra NATIVE=OFF
 
 FROM debian:bookworm-slim

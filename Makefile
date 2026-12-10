@@ -56,15 +56,13 @@ WB ?= $(B)/win
 WEMBED_LIB := $(WB)/embed/libqembed.a
 WTOOLS := $(WB)/tools/cc
 
-.PHONY: all quadra engine pgvector embed vendor vendor-shacl fuzz clean win FORCE
+.PHONY: all quadra pgvector embed vendor vendor-shacl fuzz clean win FORCE
 
-all: quadra engine $(if $(EXE),,pgvector)
+all: quadra $(if $(EXE),,pgvector)
 
 quadra: $(B)/bin/quadra$(EXE)
 
-engine: $(B)/bin/onto-engine$(EXE)
-
-win: $(WB)/bin/onto-engine.exe $(WB)/bin/quadra.exe
+win: $(WB)/bin/quadra.exe
 
 pgvector: $(PG_SHARE)/extension/vector.control
 
@@ -99,9 +97,9 @@ $(B)/bin/embed-assets$(EXE): quadra/tools/embed.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -o $@ $<
 
-$(B)/gen/assets.c: $(B)/bin/embed-assets$(EXE) $(WEB) onto/schema.sql onto/compact.sql
+$(B)/gen/assets.c: $(B)/bin/embed-assets$(EXE) $(WEB) quadra/sql/schema.sql quadra/sql/compact.sql
 	@mkdir -p $(dir $@)
-	$(B)/bin/embed-assets$(EXE) $@ schema.sql=onto/schema.sql compact.sql=onto/compact.sql $(foreach f,$(WEB),$(f)=$(f))
+	$(B)/bin/embed-assets$(EXE) $@ schema.sql=quadra/sql/schema.sql compact.sql=quadra/sql/compact.sql $(foreach f,$(WEB),$(f)=$(f))
 
 $(B)/gen/embed.flag: FORCE
 	@mkdir -p $(dir $@)
@@ -169,16 +167,6 @@ $(WEMBED_LIB): $(WTOOLS) FORCE
 $(B)/bin/quadra$(EXE): $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) -o $@ $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) -L$(PG_LIB) -lpq -lm -lpthread $(if $(EXE),-lws2_32 -lbcrypt -lcrypt32) $(EMBED_LIBS) $(LDOPT)
-
-$(B)/bin/onto-engine$(EXE): engine/onto-engine.c $(B)/lib/libsparql_pg.a
-	@mkdir -p $(dir $@)
-	$(CC) -O2 -g -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(B)/lib/libsparql_pg.a -L$(PG_LIB) -lpq -lm
-
-$(WB)/bin/onto-engine.exe: engine/onto-engine.c FORCE
-	@mkdir -p $(WB)/tools $(dir $@)
-	@printf '#!/bin/sh\nexec $(WIN_AR) "$$@"\n' > $(WB)/tools/ar && chmod +x $(WB)/tools/ar
-	PATH="$(WB)/tools:$$PATH" $(MAKE) -C $(SRC) B=$(WB)/sparql-c CC="$(WCC)" $(WB)/sparql-c/lib/libsparql_pg.a
-	$(WCC) -O2 -std=c11 -Wall -Wextra -Werror -I$(SRC)/lib/include -I$(SRC)/mappings/quad/pg -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -o $@ $< $(WB)/sparql-c/lib/libsparql_pg.a -L$(WIN_PQ) -lpq
 
 FUZZ_CC ?= xcrun clang
 FUZZ_CXX ?= xcrun clang++
