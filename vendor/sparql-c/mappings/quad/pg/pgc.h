@@ -48,6 +48,9 @@ typedef struct pgc {
   int nps, cps;
   double ps_total;
   int ps_loaded;
+  long long *pd_p;
+  unsigned char *pd_f;
+  int npd, pd_loaded, pd_any;
   char salt[40];
   spm_quad_host qh;
   spd_pg_host dh;

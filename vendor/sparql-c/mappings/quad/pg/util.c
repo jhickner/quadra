@@ -171,13 +171,14 @@ static long long h_lookup(void *ctx, int k, const char *v, const char *dt, const
 static long long h_intern(void *ctx, int k, const char *v, const char *dt, const char *lang);
 static int h_pstat(void *ctx, long long p, double *n, double *ns, double *no);
 static int h_closure(void *ctx, long long p);
+static int h_pdup(void *ctx, long long p);
 
 void pgc_init(pgc *c, PGconn *db) {
   memset(c, 0, sizeof *c);
   c->db = db;
   snprintf(c->salt, sizeof c->salt, "%lx%lx", (unsigned long)rand(), (unsigned long)rand());
-  c->qh = (spm_quad_host){c, h_lookup, h_pstat, h_closure, 0, 0};
-  c->dh = (spd_pg_host){c, h_intern, c->salt, 0, 0};
+  c->qh = (spm_quad_host){c, h_lookup, h_pstat, h_closure, 0, 0, h_pdup};
+  c->dh = (spd_pg_host){c, h_intern, c->salt, 0, 0, h_lookup};
   spm_quad_init(&c->q, &c->qh);
 }
 
@@ -217,6 +218,32 @@ static int pstat(pgc *c, long long p, double *n, double *ns, double *no) {
   return 1;
 }
 
+static int pred_dup(pgc *c, long long p) {
+  if (!c->pd_loaded) {
+    c->pd_loaded = 1;
+    c->pd_any = 1;
+    PGresult *r = dbq(c, "select exists (select 1 from pg_attribute where attrelid = to_regclass('pred_stats') and attname = 'nd' and not attisdropped)");
+    if (!r) return 1;
+    int have = PQntuples(r) && PQgetvalue(r, 0, 0)[0] == 't';
+    PQclear(r);
+    if (!have || !(r = dbq(c, "select p, bool_or(nd is null or nd > 0) from pred_stats group by p"))) return 1;
+    c->npd = PQntuples(r);
+    c->pd_p = pa(c, sizeof *c->pd_p * (size_t)(c->npd + 1));
+    c->pd_f = pa(c, (size_t)c->npd + 1);
+    c->pd_any = c->npd == 0;
+    for (int i = 0; i < c->npd; i++) {
+      c->pd_p[i] = atoll(PQgetvalue(r, i, 0));
+      c->pd_f[i] = PQgetvalue(r, i, 1)[0] == 't';
+      c->pd_any |= c->pd_f[i];
+    }
+    PQclear(r);
+  }
+  if (p < 0) return c->pd_any;
+  for (int i = 0; i < c->npd; i++)
+    if (c->pd_p[i] == p) return c->pd_f[i];
+  return 1;
+}
+
 static int closure_pred(pgc *c, long long p) {
   if (!c->cpreds_loaded) {
     PGresult *r = dbq(c, "select p from closure_pred");
@@ -233,6 +260,7 @@ static int closure_pred(pgc *c, long long p) {
 }
 
 static long long h_lookup(void *ctx, int k, const char *v, const char *dt, const char *lang) { return term_lookup(ctx, k, v, dt, lang, 0); }
+static int h_pdup(void *ctx, long long p) { return pred_dup(ctx, p); }
 static long long h_intern(void *ctx, int k, const char *v, const char *dt, const char *lang) { return term_lookup(ctx, k, v, dt, lang, 1); }
 static int h_pstat(void *ctx, long long p, double *n, double *ns, double *no) { return pstat(ctx, p, n, ns, no); }
 static int h_closure(void *ctx, long long p) { return closure_pred(ctx, p); }
@@ -267,6 +295,9 @@ void pgc_reset(pgc *c) {
   c->ps_p = 0;
   c->ps_n = c->ps_s = c->ps_o = 0;
   c->nps = c->cps = c->ps_loaded = 0;
+  c->pd_p = 0;
+  c->pd_f = 0;
+  c->npd = c->pd_loaded = c->pd_any = 0;
   spm_quad_clear(&c->q);
   c->err[0] = 0;
 }

@@ -129,7 +129,7 @@ static int op_modify(pgc *c, long long v, const sp_op *op, int opn) {
   } else if (!spm_quad_dataset_ids(&c->q, &wg, 1, 0, 0, 0)) {
     return cerr(c, "out of memory");
   }
-  spc_rel *r = spc_compile(&k, op->algebra, 0);
+  spc_rel *r = spc_rel_ids(&k, spc_compile(&k, op->algebra, 0), 0);
   int ok = 0;
   if (!r) {
     pgc_spc_err(c, &k);
