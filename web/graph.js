@@ -112,7 +112,7 @@
     function fit() {
       if (!G.nodes.some((p) => !p.ghost)) { draw(); return; }
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const p of G.nodes) { if (p.ghost) continue; const hw = p.chip ? (p.cw || 120) / 2 : 0; x0 = Math.min(x0, p.x - hw); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + hw); y1 = Math.max(y1, p.y); }
+      for (const p of G.nodes) { if (p.ghost && !p.near) continue; const hw = p.chip ? (p.cw || 120) / 2 : 0; x0 = Math.min(x0, p.x - hw); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + hw); y1 = Math.max(y1, p.y); }
       const lw = G.nodes.length <= 300 ? Math.min(120, S.W * 0.15) : 0;
       const bw = Math.max(x1 - x0, 1), bh = Math.max(y1 - y0, 1);
       const k = Math.max(KMIN, Math.min(2.5, (S.W - PAD * 2 - lw) / bw, (S.H - PAD * 2 - 24) / bh));

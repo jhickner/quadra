@@ -1309,7 +1309,7 @@ function drawA(m) {
   for (const p of d.nodes) if (!p.ghost) p.gen = V.gstep;
   const at = new Map(d.nodes.filter((x) => !x.chip).map((x) => [x.id, x]));
   const tr = V.S.trail.concat([V.S.focus]).filter((u) => at.has(u));
-  for (const u of tr) if (u !== V.S.focus) at.get(u).trail = true;
+  tr.forEach((u, i) => { if (u === V.S.focus) return; const x = at.get(u); x.trail = true; x.near = i >= tr.length - 3; });
   for (let i = 1; i < tr.length; i++) d.edges.push({ s: tr[i - 1], t: tr[i], trail: true });
   const box = document.createElement('div');
   box.className = 'gv-qg';
