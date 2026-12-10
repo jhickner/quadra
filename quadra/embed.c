@@ -3,6 +3,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef QUADRA_EMBED_MODEL_PATH
+#define QUADRA_EMBED_MODEL_PATH ""
+#endif
+
+const char *quadra_embed_default_model(void) {
+  const char *p = getenv("QUADRA_EMBED_MODEL");
+  return p && *p ? p : QUADRA_EMBED_MODEL_PATH;
+}
+
 #ifdef QUADRA_EMBED
 #include "qembed.h"
 

@@ -9852,7 +9852,6 @@ options:
   }
   process.env.PGGSSENCMODE ??= "disable";
   process.env.ONTO_ENGINES ??= "2";
-  process.env.QUADRA_EMBED_MODEL ??= path.join(ROOT, "build", "models", "nomic-embed-text.gguf");
   if (MODE.san) {
     await run(["make", "-s", "SAN=1", "quadra"], { cwd: ROOT, check: true });
     const sdir = path.join(SHOTS, "san");

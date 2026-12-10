@@ -78,7 +78,7 @@ mcp:
     sparql_update: true
 
 embeddings:
-  url: ${DGS_EMBED_URL:-http://127.0.0.1:11434/v1}
+  model_path: ${QUADRA_EMBED_MODEL:-}
   model: ${DGS_EMBED_MODEL:-nomic-embed-text}
   dim: 768
   document_prefix: "search_document: "
