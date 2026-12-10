@@ -160,9 +160,27 @@ function clsOn(u) { const S = V.S; return S.clsAll === false ? S.cls[u] === true
 function toggleCls(u) {
   const S = V.S, on = clsOn(u);
   if (S.clsAll === false) { if (on) delete S.cls[u]; else S.cls[u] = true; } else if (on) S.cls[u] = false; else delete S.cls[u];
-  save(); render();
+  keepPos(); save(); render();
 }
-function allCls(on) { V.S.cls = {}; V.S.clsAll = on; save(); render(); }
+function allCls(on) { keepPos(); V.S.cls = {}; V.S.clsAll = on; save(); render(); }
+function keepPos() {
+  const S = V.S;
+  V.tcarry = null;
+  if (!S.focus) return;
+  const base = { mode: S.mode, focus: S.focus, hops: S.hops };
+  if (S.mode === 'a' && V.qg && V.el.querySelector('#gvstage .gv-qg')) V.tcarry = Object.assign(base, { view: V.qg.view(), pos: V.qg.world(true), snap: V.qg.snap() });
+  else if (S.mode === 'b' && V.rl && V.rl.svg && V.rl.svg.isConnected && V.ring) {
+    V.bview = V.ring.state();
+    const old = new Map();
+    for (const el of V.rl.svg.querySelectorAll('.gv-n:not(.focus):not(.gv-die), .gv-sp:not(.gv-die), .gv-chip:not(.gv-die), .gv-band:not(.gv-die)')) old.set(rkey(el), el.outerHTML);
+    V.tcarry = Object.assign(base, { old });
+  } else if (S.mode === 'c') {
+    const h = $('#gvcols');
+    if (h) V.tcarry = Object.assign(base, { left: h.scrollLeft, tops: Object.fromEntries([...h.querySelectorAll('.gv-col[data-ci]')].map((c) => { const b = c.querySelector('.gv-colb'); return [c.dataset.ci, b ? b.scrollTop : 0]; })) });
+  }
+}
+const rkey = (el) => el.tagName + ' ' + (el.dataset.id || el.dataset.e || el.dataset.chip || '');
+const motion = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450);
 
 function gq(path, params, signal) {
   const u = new URLSearchParams();
@@ -777,6 +795,8 @@ async function render() {
   const S = V.S;
   const body = $('#gvbody');
   if (!body) return;
+  const tc = V.tcarry && V.tcarry.focus === S.focus && V.tcarry.mode === S.mode && V.tcarry.hops === S.hops ? V.tcarry : null;
+  V.tcarry = null;
   const my = (V.rseq = (V.rseq || 0) + 1);
   newGen();
   if (!S.focus) {
@@ -805,6 +825,7 @@ async function render() {
       body.innerHTML = layoutHtml();
       bindLayout();
       drawCols(cols);
+      if (tc) holdCols(tc);
       drawLegend(cols[0] && cols[0].f);
     } else {
       const m = await model();
@@ -813,7 +834,8 @@ async function render() {
       body.innerHTML = layoutHtml();
       bindLayout();
       drawLegend(m.f);
-      if (S.mode === 'a') drawA(m); else drawB(m);
+      V.hold = tc;
+      try { if (S.mode === 'a') drawA(m); else drawB(m); } finally { V.hold = null; }
       drawRail(m);
     }
     if (my !== V.rseq) return;
@@ -1233,7 +1255,7 @@ function layoutA(m) {
       const x = Math.cos(th) * r, y = Math.sin(th) * r;
       if (s.node) {
         const l = look(s.node.cls);
-        nodes.push({ id: s.node.iri, label: disp(s.node).t, tag: s.node.clsName, x, y, r: 9, color: l.color, shape: l.shape });
+        nodes.push({ id: s.node.iri, label: disp(s.node).t, tag: s.node.clsName, cls: s.node.cls, x, y, r: 9, color: l.color, shape: l.shape });
         pos.set(s.node.iri, [x, y, th]);
       } else {
         const g = s.chip;
@@ -1260,7 +1282,7 @@ function layoutA(m) {
       const a = th + (kids.length === 1 ? 0 : -spread / 2 + spread * (i / (kids.length - 1)));
       const x = px + Math.cos(a) * r, y = py + Math.sin(a) * r;
       const l = look(k.cls);
-      nodes.push({ id: k.iri, label: disp(k).t, tag: k.clsName, x, y, r: 7, color: l.color, shape: l.shape });
+      nodes.push({ id: k.iri, label: disp(k).t, tag: k.clsName, cls: k.cls, x, y, r: 7, color: l.color, shape: l.shape });
       pos.set(k.iri, [x, y, a]);
     });
     kids.forEach((k) => place(k.iri));
@@ -1282,10 +1304,13 @@ function layoutA(m) {
 function drawA(m) {
   const host = $('#gvstage');
   const d = layoutA(m);
-  const cy = V.carry;
+  const cy = V.carry, hd = V.hold;
   V.carry = null;
   let anim = null, view = V.view;
-  if (cy && cy.to === V.S.focus && cy.pos[cy.to] && !V.view) {
+  if (hd && hd.pos[V.S.focus]) {
+    anim = holdA(d, hd);
+    view = hd.view;
+  } else if (cy && cy.to === V.S.focus && cy.pos[cy.to] && !V.view) {
     const U = cy.pos[cy.to], O = cy.pos[cy.from], pf = d.nodes.find((x) => x.id === cy.from);
     const rot = O && pf && (pf.x || pf.y) ? Math.atan2(O[1] - U[1], O[0] - U[0]) - Math.atan2(pf.y, pf.x) : 0;
     const c = Math.cos(rot), s = Math.sin(rot);
@@ -1301,13 +1326,15 @@ function drawA(m) {
     view = cy.view;
     V.gstep = (V.gstep || 0) + 1;
     const have = new Set(d.nodes.map((x) => x.id));
-    const gh = (cy.nodes || []).filter((x) => !have.has(x.id) && (x.gen == null ? V.gstep - 1 : x.gen) > V.gstep - 6).sort((a, b) => (b.gen || 0) - (a.gen || 0)).slice(0, 400);
+    const gh = (cy.nodes || []).filter((x) => !have.has(x.id) && (!x.cls || clsOn(x.cls)) && (x.gen == null ? V.gstep - 1 : x.gen) > V.gstep - 6).sort((a, b) => (b.gen || 0) - (a.gen || 0)).slice(0, 400);
     for (const x of gh) { const g = Object.assign({}, x, { ghost: true, gen: x.gen == null ? V.gstep - 1 : x.gen }); from[g.id] = [g.x, g.y]; d.nodes.push(g); have.add(g.id); }
     const ghs = new Set(gh.map((x) => x.id)), seen = new Set(d.edges.map((e) => e.s + ' ' + e.t));
     for (const e of cy.edges || []) if (have.has(e.s) && have.has(e.t) && (ghs.has(e.s) || ghs.has(e.t)) && !seen.has(e.s + ' ' + e.t)) { seen.add(e.s + ' ' + e.t); d.edges.push({ s: e.s, t: e.t, ghost: true }); }
   } else V.gstep = 0;
-  for (const p of d.nodes) if (!p.ghost) p.gen = V.gstep;
-  const at = new Map(d.nodes.filter((x) => !x.chip).map((x) => [x.id, x]));
+  for (const p of d.nodes) if (!p.ghost && !p.die) p.gen = V.gstep;
+  const fin = Object.fromEntries(d.nodes.filter((x) => !x.ghost && !x.die).map((x) => [x.id, [x.x, x.y]]));
+  V.amem = anim && anim.hold && V.amem && V.amem.focus === V.S.focus ? { focus: V.S.focus, pos: Object.assign(V.amem.pos, fin) } : { focus: V.S.focus, pos: fin };
+  const at = new Map(d.nodes.filter((x) => !x.chip && !x.die).map((x) => [x.id, x]));
   const tr = V.S.trail.concat([V.S.focus]).filter((u) => at.has(u));
   tr.forEach((u, i) => { if (u === V.S.focus) return; const x = at.get(u); x.trail = true; x.near = i >= tr.length - 3; });
   for (let i = 1; i < tr.length; i++) d.edges.push({ s: tr[i - 1], t: tr[i], trail: true });
@@ -1322,9 +1349,67 @@ function drawA(m) {
   V.view = null;
   V.animP = null;
   if (V.qg.anim) { host.dataset.anim = ''; V.animP = V.qg.anim.then(() => { V.animP = null; delete host.dataset.anim; }); }
-  const drawn = d.nodes.filter((x) => !x.chip && !x.ghost && x.id !== V.S.focus).length;
+  const drawn = d.nodes.filter((x) => !x.chip && !x.ghost && !x.die && x.id !== V.S.focus).length;
   V.drawn = drawn;
   countText();
+}
+
+function holdA(d, hd) {
+  const S = V.S, cur = hd.pos, mem = V.amem && V.amem.focus === S.focus ? V.amem.pos : {};
+  const F = cur[S.focus], f0 = d.nodes.find((x) => x.id === S.focus) || { x: 0, y: 0 };
+  const at = new Map(), from = {}, born = {};
+  const ids = new Set(d.nodes.map((x) => x.id));
+  const old = hd.snap.nodes.filter((x) => !ids.has(x.id));
+  for (const x of old) if (x.ghost && (!x.cls || clsOn(x.cls))) at.set(x.id, [x.x, x.y]);
+  for (const p of d.nodes) { const o = cur[p.id]; if (o) { p.x = o[0]; p.y = o[1]; at.set(p.id, o); from[p.id] = o; } }
+  const nb = new Map();
+  const link = (a, b) => { if (!nb.has(a)) nb.set(a, []); nb.get(a).push(b); };
+  for (const e of d.edges) { link(e.s, e.t); link(e.t, e.s); }
+  const free = (x, y, r) => { for (const [a, b] of at.values()) if ((a - x) ** 2 + (b - y) ** 2 < r * r) return false; return true; };
+  for (const p of d.nodes) {
+    if (cur[p.id]) continue;
+    const fx = p.x - f0.x, fy = p.y - f0.y, m = mem[p.id], R0 = p.chip ? 40 : 26;
+    if (m && free(m[0], m[1], 14)) { p.x = m[0]; p.y = m[1]; }
+    else {
+      const q = (nb.get(p.id) || []).find((u) => at.has(u)) || S.focus;
+      const Q = at.get(q) || F;
+      let a, r;
+      if (q === S.focus) { a = Math.atan2(fy, fx); r = Math.hypot(fx, fy) || 230; }
+      else { a = Math.atan2(Q[1] - F[1], Q[0] - F[0]); r = 120; }
+      let x = Q[0] + Math.cos(a) * r, y = Q[1] + Math.sin(a) * r;
+      search: for (let ring = 0; ring < 6; ring++) for (let i = 0; i < 24; i++) {
+        const t = a + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 0.13, rr = r + ring * 34;
+        const xx = Q[0] + Math.cos(t) * rr, yy = Q[1] + Math.sin(t) * rr;
+        if (free(xx, yy, R0)) { x = xx; y = yy; break search; }
+      }
+      p.x = x; p.y = y;
+    }
+    at.set(p.id, [p.x, p.y]);
+    from[p.id] = [p.x, p.y];
+    born[p.id] = 1;
+  }
+  const keep = new Set(at.keys());
+  for (const x of old) {
+    const g = Object.assign({}, x);
+    if (!(x.ghost && keep.has(x.id))) { g.die = true; g.trail = false; g.near = false; }
+    from[g.id] = [g.x, g.y];
+    d.nodes.push(g);
+  }
+  const all = new Set(d.nodes.map((x) => x.id)), dead = new Set(d.nodes.filter((x) => x.die).map((x) => x.id));
+  const seen = new Set(d.edges.map((e) => e.s + ' ' + e.t));
+  for (const e of hd.snap.edges) {
+    if (e.trail || seen.has(e.s + ' ' + e.t) || !all.has(e.s) || !all.has(e.t)) continue;
+    seen.add(e.s + ' ' + e.t);
+    d.edges.push({ s: e.s, t: e.t, label: e.label, dash: e.dash, ghost: e.ghost, die: !(e.ghost && !dead.has(e.s) && !dead.has(e.t)) });
+  }
+  return { from, born, hold: true, dur: motion() };
+}
+
+function holdCols(tc) {
+  const h = $('#gvcols');
+  if (!h) return;
+  for (const c of h.querySelectorAll('.gv-col[data-ci]')) { const b = c.querySelector('.gv-colb'), t = tc.tops[c.dataset.ci]; if (b && t) b.scrollTop = t; }
+  h.scrollLeft = tc.left;
 }
 
 function countText() {
@@ -1384,10 +1469,15 @@ function drawB(m) {
   const S = V.S;
   const items = m.vis.map((g) => ({ g, k: g.state === 'show' ? g.nodes.length + (g.rest > 0 ? 1 : 0) : 2 })).filter((it) => it.k > 0 && (it.g.state === 'show' ? it.g.nodes.length || it.g.rest : it.g.total));
   const T = items.reduce((a, it) => a + it.k, 0) || 1;
-  const r1 = T > 60 ? 6 : 8;
+  const hd = V.hold;
   const gap = items.length > 1 ? Math.min(0.06, 1.2 / items.length) : 0;
   const A = Math.PI * 2 - gap * items.length;
-  const R1 = Math.max(190, Math.ceil((T * (r1 * 2.4 + 6)) / A));
+  const alH = hd && V.rmem && V.rmem.focus === S.focus ? ringAlloc(items, T, A, gap, V.rmem) : null;
+  const mem = alH ? V.rmem : null;
+  const r1 = mem ? mem.r1 : T > 60 ? 6 : 8;
+  const R1 = mem ? mem.R1 : Math.max(190, Math.ceil((T * (r1 * 2.4 + 6)) / A));
+  const al = alH || ringAlloc(items, T, A, gap, null);
+  const nm = { focus: S.focus, R1, r1, g: {}, n: {}, c: {} };
   const RG = 170;
   const maxHop = m.extra.reduce((a, e) => (e.nodes.length ? Math.max(a, e.hop) : a), 1);
   const ringR = (h) => R1 + (h - 1) * RG;
@@ -1395,21 +1485,22 @@ function drawB(m) {
   const L = { nodes: [], arcs: [], chips: [], R1, r1, RG, maxHop, Rh: 118, lpx: 210 };
   const pos = new Map();
   pos.set(S.focus, [0, 0, 0]);
-  let a = -Math.PI / 2 - (items[0] ? ((items[0].k / T) * A) / 2 : 0);
   const rings = [`<circle class="gv-r1" r="${R1}"/>`];
   for (let h = 2; h <= maxHop; h++) rings.push(`<circle class="gv-r2" r="${ringR(h)}"/>`);
   let drawn = 0;
-  for (const it of items) {
+  for (const [ii, it] of items.entries()) {
     const g = it.g;
-    const span = Math.min(Math.PI * 2 - 0.04, (it.k / T) * A);
-    const a0 = a + gap / 2, a1 = a0 + span;
+    const [a0, a1] = al[ii], span = a1 - a0;
+    nm.g[g.key] = [a0, a1];
     const l = look(g.cls);
     const mid = (a0 + a1) / 2;
     if (g.state === 'show') {
       arcs.push(`<path class="gv-arc" style="--c:var(${l.color})" d="${arc(R1, a0, a1)}"/>`);
       const slots = g.nodes.length + (g.rest > 0 ? 1 : 0);
+      const ths = ringSlots(g, a0, span, slots, mem, Math.min(span / slots, (r1 * 2.4 + 6) / R1) * 0.8);
       g.nodes.forEach((x, i) => {
-        const th = a0 + span * ((i + 0.5) / slots);
+        const th = ths.n[i];
+        nm.n[x.iri] = th;
         const [px, py] = pt(R1, th);
         pos.set(x.iri, [px, py, th]);
         spokes.push(`<line class="gv-sp${V.S.trail[V.S.trail.length - 1] === x.iri ? ' tr' : ''}" data-e="${esc(x.iri)}" x1="0" y1="0" x2="${f1(px)}" y2="${f1(py)}"/>`);
@@ -1418,7 +1509,8 @@ function drawB(m) {
         drawn++;
       });
       if (g.rest > 0) {
-        const th = a0 + span * ((slots - 0.5) / slots);
+        const th = ths.rest;
+        nm.c[g.key] = th;
         const t = '+' + compact(g.rest);
         chips.push(`<g class="gv-chip" data-chip="${esc(g.key)}"><rect y="-10" height="20" rx="10"/><text class="b" text-anchor="middle" dy="4"></text></g>`);
         L.chips.push({ rest: true, th, hh: 10, v: { h: esc(t), w: Math.max(34, tw(t, fnt(600, 12)) + 18) } });
@@ -1432,7 +1524,6 @@ function drawB(m) {
       chips.push(`<g class="gv-chip wide" data-chip="${esc(g.key)}"><rect y="-12" height="24" rx="12"/><text text-anchor="middle" dy="4"></text></g>`);
       L.chips.push({ rest: false, th: mid, hh: 12, lim: span / 2 + gap / 2, cnt: compact(g.total), name: g.clsName ? `${local(g.pq)} · ${g.clsName}` : local(g.pq), alt: local(g.pq) });
     }
-    a += span + gap;
   }
   const byParent = new Map();
   for (const ex of m.extra) { if (!byParent.has(ex.parent)) byParent.set(ex.parent, []); byParent.get(ex.parent).push(ex); }
@@ -1447,9 +1538,12 @@ function drawB(m) {
     const step = Math.min(0.12, 1.4 / kids.length);
     const k0 = th - step * (kids.length - 1) / 2;
     const l = look(kids[0].cls);
-    arcs.push(`<path class="gv-arc o" style="--c:var(${l.color})" d="${arc(ring, k0 - step / 2, k0 + step * (kids.length - 0.5))}"/>`);
+    const kt = kids.map((x, i) => (mem && mem.n[x.iri] != null ? mem.n[x.iri] : k0 + step * i));
+    const ka = Math.min(...kt) - step / 2, kb = Math.max(...kt) + step / 2;
+    arcs.push(`<path class="gv-arc o" style="--c:var(${l.color})" d="${arc(ring, ka, kb)}"/>`);
     kids.forEach((x, i) => {
-      const t2 = k0 + step * i;
+      const t2 = kt[i];
+      nm.n[x.iri] = t2;
       const [px, py] = pt(ring, t2);
       pos.set(x.iri, [px, py, t2]);
       spokes.push(`<line class="gv-sp o" data-e="${esc(parent)} ${esc(x.iri)}" x1="${f1(pp[0])}" y1="${f1(pp[1])}" x2="${f1(px)}" y2="${f1(py)}"/>`);
@@ -1458,7 +1552,7 @@ function drawB(m) {
       drawn++;
     });
     const lab = exs[0].key ? (kids[0].pq || '') : kids.map((k) => local(k.pq)).filter((v, i, s) => s.indexOf(v) === i).slice(0, 2).join(', ');
-    L.arcs.push({ a0: k0 - step / 2, a1: k0 + step * (kids.length - 0.5), R: ring, r: 7, pq: lab, cnt: n(kids.length), color: l.color });
+    L.arcs.push({ a0: ka, a1: kb, R: ring, r: 7, pq: lab, cnt: n(kids.length), color: l.color });
   }
   const f = m.nodes.get(S.focus);
   const fl = look(f.cls);
@@ -1473,12 +1567,14 @@ function drawB(m) {
   countText();
   const svg = host.querySelector('svg');
   L.svg = svg;
+  V.rmem = mem ? { focus: S.focus, R1, r1, g: Object.assign(mem.g, nm.g), n: Object.assign(mem.n, nm.n), c: Object.assign(mem.c, nm.c) } : nm;
   L.els = new Map([...svg.querySelectorAll('.gv-n:not(.focus)')].map((g) => [g.dataset.id, g.querySelector('.nl')]));
   L.slabs = [...svg.querySelectorAll('.gv-slab textPath')];
   L.paths = [...svg.querySelectorAll('defs path')];
   L.chipEls = [...svg.querySelectorAll('.gv-chip')];
   L.hubEl = svg.querySelector('.gv-hub');
   V.rl = L;
+  if (hd && hd.old) ringFade(host, svg, hd.old);
   const outer = ringR(maxHop) + (maxHop > 1 ? 7 : r1) * 1.25 + 8;
   V.ring = ringPan(svg, (av) => { L.lpx = av >= 600 ? 210 : Math.max(76, Math.round(av * 0.24)); return (av / 2 - 0.85 * (L.lpx + 12) - 8) / outer; }, (u) => ringFix(L, u));
   svg.addEventListener('click', (e) => {
@@ -1507,6 +1603,61 @@ function drawB(m) {
   svg.addEventListener('pointerout', (e) => { const nd = e.target.closest('.gv-n'); if (nd && !nd.contains(e.relatedTarget)) tip.hidden = true; });
   svg.addEventListener('pointerdown', () => { tip.hidden = true; });
   if (S.sel) $$('.gv-ring [data-id]').forEach((g) => g.classList.toggle('sel', g.dataset.id === S.sel));
+}
+
+function ringAlloc(items, T, A, gap, mem) {
+  const TAU = Math.PI * 2;
+  let a = -Math.PI / 2 - (items[0] ? ((items[0].k / T) * A) / 2 : 0);
+  const out = items.map((it) => { const span = Math.min(TAU - 0.04, (it.k / T) * A); const a0 = a + gap / 2; a += span + gap; return [a0, a0 + span]; });
+  if (!mem) return out;
+  const norm = (x) => x - TAU * Math.floor((x + Math.PI) / TAU);
+  const taken = [];
+  items.forEach((it, i) => { const m = mem.g[it.g.key]; if (m) { out[i] = m.slice(); taken.push([norm(m[0]), norm(m[0]) + m[1] - m[0]]); } });
+  items.forEach((it, i) => {
+    if (mem.g[it.g.key]) return;
+    const want = out[i][1] - out[i][0];
+    let best = null;
+    const t = taken.slice().sort((x, y) => x[0] - y[0]);
+    if (!t.length) best = [out[i][0], out[i][0] + TAU];
+    else for (let j = 0; j < t.length; j++) { const s0 = t[j][1], e0 = j + 1 < t.length ? t[j + 1][0] : t[0][0] + TAU; if (!best || e0 - s0 > best[1] - best[0]) best = [s0, e0]; }
+    const room = best[1] - best[0] - gap;
+    if (room < want * 0.6) { out.fail = true; return; }
+    const span = Math.min(want, room);
+    const a0 = (best[0] + best[1]) / 2 - span / 2;
+    out[i] = [a0, a0 + span];
+    taken.push([norm(a0), norm(a0) + span]);
+  });
+  return out.fail ? null : out;
+}
+function ringSlots(g, a0, span, slots, mem, sep) {
+  const nat = Array.from({ length: slots }, (_, i) => a0 + span * ((i + 0.5) / slots));
+  if (!mem) return { n: g.nodes.map((_, i) => nat[i]), rest: nat[slots - 1] };
+  const d = (x, y) => Math.abs(Math.atan2(Math.sin(x - y), Math.cos(x - y)));
+  const n = g.nodes.map((x) => (mem.n[x.iri] != null ? mem.n[x.iri] : null));
+  const used = n.filter((x) => x != null);
+  const rest = g.rest > 0 && mem.c[g.key] != null ? mem.c[g.key] : null;
+  if (rest != null) used.push(rest);
+  const open = nat.filter((t) => used.every((u) => d(t, u) >= sep));
+  n.forEach((x, i) => { if (x == null) { n[i] = open.length ? open.shift() : nat[i]; used.push(n[i]); } });
+  return { n, rest: rest != null ? rest : open.length ? open.pop() : nat[slots - 1] };
+}
+function ringFade(host, svg, old) {
+  const dur = motion(), vp = svg.querySelector('.vp'), now = new Set();
+  const els = [...svg.querySelectorAll('.gv-n:not(.focus), .gv-sp, .gv-chip, .gv-band')];
+  for (const el of els) now.add(rkey(el));
+  const run = [];
+  for (const [k, html] of old) {
+    if (now.has(k)) continue;
+    vp.insertAdjacentHTML(k.startsWith('line') || k.startsWith('path') ? 'afterbegin' : 'beforeend', html);
+    const el = k.startsWith('line') || k.startsWith('path') ? vp.firstElementChild : vp.lastElementChild;
+    el.classList.add('gv-die');
+    el.classList.remove('sel');
+    run.push(el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: dur, fill: 'forwards' }).finished.then(() => el.remove()));
+  }
+  for (const el of els) if (!old.has(rkey(el))) run.push(el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: dur }).finished);
+  if (!run.length) return;
+  host.dataset.anim = '';
+  V.animP = Promise.all(run).catch(() => {}).then(() => { V.animP = null; if (svg.isConnected) delete host.dataset.anim; });
 }
 
 function hubLayout(title, ty, sub, Rh) {

@@ -491,3 +491,4 @@ button.gv-us:hover .nm { color: var(--accent); }
 .gv-ring .gv-sp.tr { stroke: var(--accent); stroke-width: 2.4; }
 .gv-ci.tr { box-shadow: inset 2px 0 0 var(--accent); }
 .gv-ci.tr .nm { color: var(--text); font-weight: 600; }
+.gv-ring .gv-die { pointer-events: none; }
