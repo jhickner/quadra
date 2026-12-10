@@ -56,6 +56,18 @@ struct quadra_app {
     pthread_t th;
     int running;
   } cnt;
+  struct {
+    long long gen, pres_head, pres_gen, tick;
+    int ready, nmk;
+    char *mk[64];
+    int mid[64];
+    char pres[256];
+    struct {
+      char key[17];
+      char *arr;
+      long long n, tick;
+    } e[8];
+  } vis;
   quadra_arena perm;
 };
 
@@ -73,6 +85,7 @@ typedef struct quadra_ctx {
   qj *gids;
   const char *gids_who;
   const char *vis_in, *vis_in_who;
+  long long vis_head;
   quadra_auth_set au;
 } quadra_ctx;
 

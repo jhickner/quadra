@@ -1,5 +1,6 @@
 #include "query.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,21 @@ static void abort_txn(quadra_conn *c) {
 
 void quadra_query_end(quadra_conn *c) { abort_txn(c); }
 
+static char *acl_strip(quadra_arena *a, const char *sql) {
+  static const char pat[] = " in (select id from sp_acl)";
+  quadra_buf b = {0};
+  const char *p = sql, *h;
+  while ((h = strstr(p, pat))) {
+    const char *t = h;
+    while (t > p && (isalnum((unsigned char)t[-1]) || t[-1] == '_' || t[-1] == '.')) t--;
+    quadra_buf_putn(&b, p, (size_t)(t - p));
+    quadra_buf_put(&b, t < h ? "true" : pat);
+    p = h + sizeof pat - 1;
+  }
+  quadra_buf_put(&b, p);
+  return quadra_buf_take(&b, a);
+}
+
 int quadra_plan_compile(quadra_conn *c, const void *qv, const quadra_query_opts *o, quadra_arena *a, quadra_plan *p, quadra_err *e) {
   const sp_query *q = qv;
   memset(p, 0, sizeof *p);
@@ -49,8 +65,8 @@ int quadra_plan_compile(quadra_conn *c, const void *qv, const quadra_query_opts 
   spg_plan sp;
   if (!spg_compile(c->g, q, &so, &sp)) return quadra_conn_fail(c, e);
   p->form = sp.form;
-  p->sql = quadra_strdup(a, sp.decode_sql);
-  p->ids_sql = quadra_strdup(a, sp.ids_sql);
+  p->sql = o->acl_all ? acl_strip(a, sp.decode_sql) : quadra_strdup(a, sp.decode_sql);
+  p->ids_sql = o->acl_all ? acl_strip(a, sp.ids_sql) : quadra_strdup(a, sp.ids_sql);
   p->ncols = sp.ncols;
   p->decoded = quadra_alloc(a, (size_t)sp.ncols + 1);
   if (sp.ncols) memcpy(p->decoded, sp.decoded, (size_t)sp.ncols);

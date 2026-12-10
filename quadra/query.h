@@ -8,6 +8,7 @@ typedef struct {
   const char *const *acl;
   int nacl, acl_on;
   const char *allow_sql;
+  int acl_all;
   int union_default;
   const char *base;
   long long limit;

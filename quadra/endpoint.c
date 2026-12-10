@@ -134,19 +134,105 @@ static void settings(quadra_ctx *x, const char *text, quadra_query_opts *o, cons
   o->nsettings = pairs->n;
 }
 
-const char *quadra_vis_sql(quadra_ctx *x, const qj *person) {
-  if (x->vis_bad) quadra_raise(x, x->vis_err.status ? x->vis_err.status : 400, "%s", x->vis_err.msg);
-  qj *rm = quadra_cfg_readable_markings(CFG, A_, person), *m;
-  quadra_buf b = {0};
-  quadra_buf_put(&b, "select gr.id from graph gr where gr.id = 0 or exists (select 1 from graph_meta m where m.gid = gr.id and m.marking in (''");
-  qj *ms = qj_arr(A_);
-  QJ_EACH(i, m, rm) if (*qj_s(m)) qj_push(ms, m);
-  qj_sort(ms, qj_cmp_str);
-  QJ_EACH(i, m, ms) {
-    quadra_buf_put(&b, ", ");
-    quadra_buf_sqlstr(&b, qj_s(m));
+void quadra_vis_sync(quadra_ctx *x) {
+  quadra_config *c = CFG;
+  qj *ms = qj_arr(A_), *pres = qj_arr(A_), *pmarks = qj_arr(A_), *gp;
+  for (int i = 0; i < qj_len(c->markings); i++) qj_push(ms, qj_str(A_, c->markings->k[i]));
+  QJ_EACH(i, gp, c->graph_prefixes) {
+    const char *mk = qj_gs(qj_get(c->modules, qj_s(qj_at(gp, 1))), "marking");
+    qj_push(pres, qj_at(gp, 0));
+    qj_push(pmarks, qj_str(A_, mk ? mk : ""));
   }
-  quadra_buf_put(&b, ")");
+  quadra_begin(x);
+  X0(x, "select pg_advisory_xact_lock(hashtext('quadra_mclass'))");
+  long long n = X(x, "insert into quadra_mclass (id, marking) select (select max(id) from quadra_mclass) + row_number() over (order by m), m from unnest($1::text[]) m "
+                     "where not exists (select 1 from quadra_mclass c where c.marking = m) on conflict do nothing",
+                  quadra_pg_array(A_, ms));
+  n += X(x, "delete from quadra_gprefix p where not exists (select 1 from unnest($1::text[], $2::text[]) z(p, m) where z.p = p.prefix and z.m = p.marking)", quadra_pg_array(A_, pres),
+         quadra_pg_array(A_, pmarks));
+  n += X(x, "insert into quadra_gprefix (prefix, marking) select p, m from unnest($1::text[], $2::text[]) z(p, m) on conflict (prefix) do nothing", quadra_pg_array(A_, pres),
+         quadra_pg_array(A_, pmarks));
+  if (n || Q10(x, "select 1 as x from graph where mc = -2 limit 1")) X0(x, "select quadra_mc_refresh()");
+  qj *rows = Q0(x, "select id, marking from quadra_mclass order by id"), *r;
+  quadra_commit(x);
+  pthread_mutex_lock(&x->app->mu);
+  for (int i = 0; i < x->app->vis.nmk; i++) free(x->app->vis.mk[i]);
+  x->app->vis.nmk = 0;
+  QJ_EACH(i, r, rows) {
+    if (x->app->vis.nmk >= 64) break;
+    x->app->vis.mk[x->app->vis.nmk] = strdup(qj_gs(r, "marking"));
+    x->app->vis.mid[x->app->vis.nmk++] = (int)qj_gi(r, "id", -1);
+  }
+  x->app->vis.ready = 1;
+  pthread_mutex_unlock(&x->app->mu);
+  if (n) quadra_qcache_clear(x->app);
+}
+
+static int vis_excl(void) {
+  const char *e = getenv("QUADRA_VIS_EXCL");
+  return e && *e ? atoi(e) : 1000;
+}
+
+static long long vis_head(quadra_ctx *x) {
+  if (!x->vis_head) x->vis_head = quadra_head(x) + 1;
+  return x->vis_head - 1;
+}
+
+static const char *vis_cls(quadra_ctx *x, const qj *person, int *all) {
+  if (!x->app->vis.ready) quadra_vis_sync(x);
+  qj *rm = quadra_cfg_readable_markings(CFG, A_, person), *m;
+  int ids[64], n = 0;
+  long long head = vis_head(x);
+  pthread_mutex_lock(&x->app->mu);
+  QJ_EACH(i, m, rm) for (int k = 0; k < x->app->vis.nmk && n < 64; k++) if (!strcmp(x->app->vis.mk[k], qj_s(m))) ids[n++] = x->app->vis.mid[k];
+  long long gen = x->app->vis.gen;
+  int fresh = x->app->vis.pres_head == head + 1 && x->app->vis.pres_gen == gen;
+  char pres[256];
+  snprintf(pres, sizeof pres, "%s", x->app->vis.pres);
+  pthread_mutex_unlock(&x->app->mu);
+  for (int i = 1; i < n; i++)
+    for (int k = i; k > 0 && ids[k - 1] > ids[k]; k--) {
+      int t = ids[k];
+      ids[k] = ids[k - 1];
+      ids[k - 1] = t;
+    }
+  quadra_buf b = {0};
+  quadra_buf_put(&b, "{");
+  for (int i = 0; i < n; i++)
+    if (!i || ids[i] != ids[i - 1]) quadra_buf_printf(&b, "%s%d", b.n > 1 ? "," : "", ids[i]);
+  quadra_buf_put(&b, "}");
+  const char *cls = quadra_buf_take(&b, A_);
+  if (!fresh) {
+    qj *r = Q10(x, "with recursive r(mc) as (select min(mc) from graph union all select (select min(g.mc) from graph g where g.mc > r.mc) from r where r.mc is not null) "
+                   "select coalesce(array_agg(mc order by mc), '{}')::text as p from r where mc is not null");
+    snprintf(pres, sizeof pres, "%s", qj_gs(r, "p") ? qj_gs(r, "p") : "{-1}");
+    pthread_mutex_lock(&x->app->mu);
+    if (x->app->vis.gen == gen) {
+      snprintf(x->app->vis.pres, sizeof x->app->vis.pres, "%s", pres);
+      x->app->vis.pres_head = head + 1;
+      x->app->vis.pres_gen = gen;
+    }
+    pthread_mutex_unlock(&x->app->mu);
+  }
+  *all = strlen(pres) < sizeof pres - 1;
+  for (char *p = pres + 1, *e; *all && *p && *p != '}'; p = *e == ',' ? e + 1 : e) {
+    long v = strtol(p, &e, 10);
+    if (e == p) break;
+    int in = 0;
+    for (int i = 0; i < n; i++) in |= ids[i] == v;
+    *all = in;
+  }
+  return cls;
+}
+
+static int vis_cut(quadra_ctx *x) {
+  if (x->vis_bad) quadra_raise(x, x->vis_err.status ? x->vis_err.status : 400, "%s", x->vis_err.msg);
+  return x->vis_asof || qj_len(x->vis_hide);
+}
+
+static const char *cut_cond(quadra_ctx *x) {
+  quadra_buf b = {0};
+  quadra_buf_put(&b, "true");
   if (x->vis_asof) {
     quadra_buf_put(&b, " and (m.valid_from is null or m.valid_from <= ");
     quadra_buf_sqlstr(&b, x->vis_asof);
@@ -155,36 +241,130 @@ const char *quadra_vis_sql(quadra_ctx *x, const qj *person) {
     quadra_buf_put(&b, "::timestamptz)");
   }
   if (qj_len(x->vis_hide)) {
-    quadra_buf_put(&b, " and m.gid not in (select unnest(quadra_hidden_gids(array[''");
+    qj *m;
+    quadra_buf_put(&b, " and not (m.keys && array[''");
     QJ_EACH(i, m, x->vis_hide) {
       quadra_buf_put(&b, ", ");
       quadra_buf_sqlstr(&b, qj_s(m));
     }
-    quadra_buf_put(&b, "]::text[])))");
+    quadra_buf_put(&b, "]::text[])");
   }
-  quadra_buf_put(&b, ")");
-  qj *gp;
-  int npre = 0;
-  quadra_buf pb = {0};
-  QJ_EACH(i, gp, CFG->graph_prefixes) {
-    const char *mk = qj_gs(qj_get(CFG->modules, qj_s(qj_at(gp, 1))), "marking");
-    if (!qj_has_str(rm, mk ? mk : "")) continue;
-    quadra_buf_put(&pb, " or starts_with(t.lex, ");
-    quadra_buf_sqlstr(&pb, qj_s(qj_at(gp, 0)));
-    quadra_buf_put(&pb, ")");
-    npre++;
-  }
-  if (npre)
-    quadra_buf_printf(&b, " or (not exists (select 1 from graph_meta m where m.gid = gr.id) and exists (select 1 from term t where t.id = gr.id and t.kind = 1 and (false%s)))",
-                      pb.p);
-  quadra_buf_free(&pb);
   return quadra_buf_take(&b, A_);
+}
+
+static const char *cut_sql(quadra_ctx *x, const char *cls) {
+  return quadra_printf(A_, "select g.id from graph g left join graph_meta m on m.gid = g.id where g.mc = any('%s'::smallint[]) and (m.gid is null or (%s))", cls, cut_cond(x));
+}
+
+static const char *cut_excl(quadra_ctx *x, const char *cls) {
+  return quadra_printf(A_, "select g.id from graph g join graph_meta m on m.gid = g.id where g.mc = any('%s'::smallint[]) and not (%s) limit %d", cls, cut_cond(x), vis_excl() + 1);
+}
+
+static const char *vis_key(quadra_ctx *x, const char *cls, const char *kind) {
+  pthread_mutex_lock(&x->app->mu);
+  long long gen = x->app->vis.gen;
+  pthread_mutex_unlock(&x->app->mu);
+  const char *t = quadra_printf(A_, "%s\x1f%lld\x1f%lld\x1f%s\x1f%s\x1f%s", kind, vis_head(x), gen, cls, x->vis_asof ? x->vis_asof : "", qj_text(A_, x->vis_hide));
+  char h[65];
+  quadra_sha256_hex(t, strlen(t), h);
+  h[16] = 0;
+  return quadra_strdup(A_, h);
+}
+
+static const char *vis_arr(quadra_ctx *x, const char *key, const char *sql, long long *n) {
+  quadra_app *app = x->app;
+  pthread_mutex_lock(&app->mu);
+  for (int i = 0; i < 8; i++)
+    if (app->vis.e[i].arr && !strcmp(app->vis.e[i].key, key)) {
+      app->vis.e[i].tick = ++app->vis.tick;
+      const char *a = quadra_strdup(A_, app->vis.e[i].arr);
+      *n = app->vis.e[i].n;
+      pthread_mutex_unlock(&app->mu);
+      return a;
+    }
+  long long gen = app->vis.gen;
+  pthread_mutex_unlock(&app->mu);
+  qj *r = Q10(x, quadra_printf(A_, "select coalesce(array_agg(id order by id), '{}')::text as a, count(*) as n from (%s) z", sql));
+  const char *a = qj_gs(r, "a");
+  *n = qj_gi(r, "n", 0);
+  pthread_mutex_lock(&app->mu);
+  if (app->vis.gen == gen) {
+    int w = 0;
+    for (int i = 1; i < 8; i++)
+      if (app->vis.e[i].tick < app->vis.e[w].tick) w = i;
+    free(app->vis.e[w].arr);
+    snprintf(app->vis.e[w].key, sizeof app->vis.e[w].key, "%s", key);
+    app->vis.e[w].arr = strdup(a);
+    app->vis.e[w].n = *n;
+    app->vis.e[w].tick = ++app->vis.tick;
+  }
+  pthread_mutex_unlock(&app->mu);
+  return a;
+}
+
+static void vis_x(quadra_ctx *x, quadra_conn *c, const char *sql, const char *p) {
+  quadra_err e = {0};
+  if (quadra_exec_cmd(c->pg, sql, p ? 1 : 0, p ? (const char *[]){p} : 0, 0, &e)) {
+    PQclear(PQexec(c->pg, "rollback"));
+    quadra_raise(x, 500, "%s", e.msg);
+  }
+}
+
+static const char *vis_load(quadra_ctx *x, quadra_conn *c, const char *key, const char *sql) {
+  for (int i = 0; i < 4; i++)
+    if (!strcmp(c->vis[i], key)) {
+      c->vis_t[i] = ++c->vis_tick;
+      return quadra_printf(A_, "select id from pg_temp.qv_%s", key);
+    }
+  long long n;
+  const char *arr = vis_arr(x, key, sql, &n);
+  int w = 0;
+  for (int i = 1; i < 4; i++)
+    if (c->vis_t[i] < c->vis_t[w]) w = i;
+  vis_x(x, c, c->read_only ? "begin read write" : "begin", 0);
+  if (c->vis[w][0]) vis_x(x, c, quadra_printf(A_, "drop table if exists pg_temp.qv_%s", c->vis[w]), 0);
+  c->vis[w][0] = 0;
+  vis_x(x, c, quadra_printf(A_, "create temp table qv_%s (id bigint primary key)", key), 0);
+  vis_x(x, c, quadra_printf(A_, "insert into pg_temp.qv_%s select unnest($1::bigint[])", key), arr);
+  vis_x(x, c, "commit", 0);
+  snprintf(c->vis[w], sizeof c->vis[w], "%s", key);
+  c->vis_t[w] = ++c->vis_tick;
+  return quadra_printf(A_, "select id from pg_temp.qv_%s", key);
+}
+
+static const char *cls_rel(quadra_ctx *x, const char *cls, int a, const char *excl) {
+  if (excl) return a ? quadra_printf(A_, "select id from graph where id <> all('%s'::bigint[])", excl) : quadra_printf(A_, "select id from graph where mc = any('%s'::smallint[]) and id <> all('%s'::bigint[])", cls, excl);
+  return a ? "select id from graph" : quadra_printf(A_, "select id from graph where mc = any('%s'::smallint[])", cls);
+}
+
+const char *quadra_vis_sql(quadra_ctx *x, const qj *person, quadra_conn *c, int *all) {
+  int cut = vis_cut(x), a = 0;
+  const char *cls = vis_cls(x, person, &a);
+  if (all) *all = a && !cut;
+  if (!cut) return cls_rel(x, cls, a, 0);
+  long long n;
+  const char *ex = vis_arr(x, vis_key(x, cls, "x"), cut_excl(x, cls), &n);
+  if (n <= vis_excl()) {
+    if (!n && all) *all = a;
+    return cls_rel(x, cls, a, n ? ex : 0);
+  }
+  const char *sql = cut_sql(x, cls);
+  if (!c || PQtransactionStatus(c->pg) != PQTRANS_IDLE) return sql;
+  return vis_load(x, c, vis_key(x, cls, "v"), sql);
+}
+
+const char *quadra_vis_ids(quadra_ctx *x, const qj *person) {
+  int a = 0;
+  const char *cls = vis_cls(x, person, &a);
+  const char *sql = vis_cut(x) ? cut_sql(x, cls) : cls_rel(x, cls, a, 0);
+  long long n;
+  return vis_arr(x, vis_key(x, cls, "v"), sql, &n);
 }
 
 static void acl_for(quadra_ctx *x, const qj *person, quadra_query_opts *o) {
   quadra_sync_graphs(x);
   quadra_sync_graph_meta(x);
-  o->allow_sql = quadra_vis_sql(x, person);
+  o->allow_sql = quadra_vis_sql(x, person, quadra_ro(x), &o->acl_all);
 }
 
 static void lim_opts(quadra_ctx *x, const qj *lim, quadra_query_opts *o, int cost) {

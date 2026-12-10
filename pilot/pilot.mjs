@@ -928,7 +928,7 @@ const SEEDS = { pilot: [FIXTURE_CONFIG, "pilot/fixture"], dgs_fw: ["examples/two
   pilot_ixfw: ["examples/two-teams/firmware.yaml", "examples/two-teams/firmware"] };
 const TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "wb", "teammcp", "pin", "deploy", "vector"];
 const BULK_GROUPS = ["bulk", "stream"];
-const QUERY_GROUPS = ["qvalid", "qacl", "qfilter"];
+const QUERY_GROUPS = ["qvalid", "qacl", "qvis", "qfilter"];
 const QPERF_GROUPS = ["qperf", "qjoin"];
 
 function walk(d) {
@@ -8303,8 +8303,8 @@ class Query {
     return st === 200 ? sorted(rows.map((r) => r[0].split("/").at(-1))) : [st, rows];
   }
 
-  async sql(q, asof = null) {
-    const r = await run(cli_cmd("--schema", this.schema, "sql", "--person", "admin", ...(asof ? ["--asof", asof] : []), q), { cwd: ROOT, env: this.env });
+  async sql(q, asof = null, person = "admin") {
+    const r = await run(cli_cmd("--schema", this.schema, "sql", "--person", person, ...(asof ? ["--asof", asof] : []), q), { cwd: ROOT, env: this.env });
     return r.returncode === 0 ? r.stdout : `error ${r.stderr.slice(-300)}`;
   }
 }
@@ -8367,9 +8367,11 @@ async function g_qacl(Q) {
     Object.fromEntries(await db.all("select key, marking from pilot_query.graph_meta")),
   ]);
   check(n >= 9 && mk["hw/regdb"] === "restricted" && mk["feature/moda"] === "spec-docs", `qacl: graph_meta mirrors the configured graphs and markings ${n} ${pyrepr(mk)}`);
-  const sql = await Q.sql(`SELECT ?s WHERE { ?s <${QL}> ?l . OPTIONAL { GRAPH ?g { ?s ?p ?o } } }`);
-  check(sql.includes("sp_acl as not materialized (select gr.id from graph gr where") && sql.includes("in (select id from sp_acl)") && !/\.g in \(\d/.test(sql),
-    `qacl: the allowed graphs are one graph-table relation the planner probes per pattern, not an id list ${sql.slice(0, 300)}`);
+  const aq = `SELECT ?s WHERE { ?s <${QL}> ?l . OPTIONAL { GRAPH ?g { ?s ?p ?o } } }`;
+  const sql = await Q.sql(aq, null, "contributor"), asql = await Q.sql(aq);
+  check(sql.includes("sp_acl as not materialized (select id from graph where mc = any(") && sql.includes("in (select id from sp_acl)") && !/\.g in \(\d/.test(sql) && !sql.includes("graph_meta"),
+    `qacl: the allowed graphs are one graph-table relation on the marking class the planner probes per pattern, not an id list ${sql.slice(0, 300)}`);
+  check(!asql.includes("in (select id from sp_acl)") && !asql.includes("graph_meta") && !asql.startsWith("error"), `qacl: a reader of every marking runs without a graph check ${asql.slice(0, 300)}`);
   const con = await Q.labels("dev-contributor");
   check(py_in("Q-1", con) && !py_in("Q-9", con) && !py_in("Q-10", con) && !py_in("Q-7", con), `qacl: a contributor sees unmarked graphs only ${pyrepr(con)}`);
   const ag = await Q.labels("dev-moda-fw-agent");
@@ -8392,6 +8394,45 @@ async function g_qacl(Q) {
   const [, c1] = await Q.sel(`SELECT (COUNT(*) AS ?n) WHERE { ?s <${QL}> ?l }`, "dev-contributor");
   const [, c2] = await Q.sel(`SELECT (COUNT(*) AS ?n) WHERE { ?s <${QL}> ?l }`, "dev-steward2");
   check(eq(c1, [["5"]]) && eq(c2, [["8"]]), `qacl: counts follow each reader's markings ${pyrepr(c1)} ${pyrepr(c2)}`);
+}
+
+async function g_qvis(Q) {
+  const a = Q.A.as_("dev-admin");
+  const RS = ["Q-7", "Q-9", "Q-10"];
+  const clean = (l) => Array.isArray(l) && !RS.some((x) => py_in(x, l));
+  let r = await a.post("/api/graphs/validity", { json: { graphs: [{ graph: "hw/regdb", valid_from: "2026-01-01", keys: ["VIS-R"] }, { graph: "hw/power", valid_to: "2026-06-01", keys: ["VIS-P"] }] } });
+  check(r.status_code === 200, `qvis: set validity ${r.status_code} ${r.text.slice(0, 200)}`);
+  const cuts = [["head", null, null], ["asof", { asof: "2026-03-01" }, null], ["asof again", { asof: "2026-03-01" }, null], ["asof header", null, { "X-Quadra-Asof": "2026-03-02" }],
+    ["hide", { hide: "VIS-P" }, null], ["hide and asof", { hide: "VIS-R" }, { "X-Quadra-Asof": "2026-07-01" }], ["asof before restricted", { asof: "2025-06-01" }, null]];
+  const bad = [];
+  for (const [tag, params, hdr] of cuts) {
+    const [c, ad] = await Promise.all([Q.labels("dev-contributor", params, hdr), Q.labels("dev-admin", params, hdr)]);
+    const adw = tag === "hide and asof" || tag === "asof before restricted" ? !py_in("Q-9", ad) : py_in("Q-9", ad);
+    if (!clean(c) || !adw || !Array.isArray(ad) || (tag === "head" && !py_in("Q-1", c))) bad.push(`${tag} ${pyrepr(c)} ${pyrepr(ad)}`);
+  }
+  check(!bad.length, `qvis: a reader without the restricted marking gets no restricted rows at head, as-of and hide, while a reader of it does ${pyrepr(bad)}`);
+  const n1 = await Q.sel(`SELECT (COUNT(*) AS ?n) WHERE { ?s <${QL}> ?l }`, "dev-contributor", { asof: "2026-03-01" });
+  const n2 = await Q.sel(`SELECT (COUNT(*) AS ?n) WHERE { ?s <${QL}> ?l }`, "dev-steward2", { asof: "2026-03-01" });
+  check(eq(n1, [200, [["5"]]]) && eq(n2, [200, [["8"]]]), `qvis: counts under a cut follow each reader's markings ${pyrepr(n1)} ${pyrepr(n2)}`);
+  const ex = async (tok, hdr) => j(await Q.A.as_(tok, hdr || {}).post("/api/query/explain", { json: { query: `SELECT ?s WHERE { ?s <${QL}> ?l }`, analyze: true } }));
+  const plans = await Promise.all([ex("dev-contributor"), ex("dev-contributor", { "X-Quadra-Hide": "VIS-P" }), ex("dev-admin"), ex("dev-admin", { "X-Quadra-Hide": "VIS-P" })]);
+  const txt = (e) => JSON.stringify(e?.plan ?? "");
+  check(plans.every((e) => e?.plan && !txt(e).includes("graph_meta")) && !plans[2].sql.includes("in (select id from sp_acl)") && plans[1].sql.includes("pg_temp.qv_") && plans[3].sql.includes("pg_temp.qv_")
+    && plans[0].sql.includes("mc = any("), `qvis: EXPLAIN shows no graph_meta subplans for any reader or cut ${plans.map((e) => txt(e).slice(0, 160)).join(" | ")}`);
+  const mk = await with_db(Q.db, { autocommit: true }, async (db) => {
+    const m = (await db.one("select marking from pilot_query.graph_meta where key = 'hw/power'"))[0];
+    await db.execute("update pilot_query.graph_meta set marking = 'vis-unknown' where key = 'hw/power'");
+    return m;
+  });
+  await a.post("/api/graphs/validity", { json: { graphs: [{ graph: "feature/moda" }] } });
+  const [o1, o2] = await Promise.all([Q.labels("dev-admin"), Q.labels("dev-contributor")]);
+  const osql = await ex("dev-admin");
+  check(!py_in("Q-1", o1) && py_in("Q-9", o1) && !py_in("Q-1", o2) && clean(o2) && osql.sql.includes("in (select id from sp_acl)"),
+    `qvis: a graph with a marking no reader holds is hidden even from a reader of every configured marking ${pyrepr(o1)} ${pyrepr(o2)}`);
+  await with_db(Q.db, { autocommit: true }, (db) => db.execute("update pilot_query.graph_meta set marking = %s where key = 'hw/power'", [mk]));
+  await a.post("/api/graphs/validity", { json: { graphs: ["hw/power", "hw/regdb", "feature/moda"].map((k) => ({ graph: k })) } });
+  const o3 = await Q.labels("dev-admin");
+  check(o3.length === 8, `qvis: restoring the marking shows the graph again ${pyrepr(o3)}`);
 }
 
 async function g_qfilter(Q) {
@@ -8441,11 +8482,12 @@ async function g_qfilter(Q) {
 
 async function run_query(groups, db, port) {
   const Q = new Query(db, port);
+  Q.env.QUADRA_VIS_EXCL = "0";
   try {
     let t = mono();
     await Q.start();
     console.log(`query setup ${(mono() - t).toFixed(1)}s, server ${Q.base}`);
-    for (const [g, fn] of [["qvalid", g_qvalid], ["qacl", g_qacl], ["qfilter", g_qfilter]]) {
+    for (const [g, fn] of [["qvalid", g_qvalid], ["qacl", g_qacl], ["qvis", g_qvis], ["qfilter", g_qfilter]]) {
       if (!py_in(g, groups)) continue;
       t = mono();
       try {
@@ -8691,7 +8733,7 @@ const KB_N = 2000;
 
 function srv_config(d) {
   let t = read(path.join(ROOT, FIXTURE_CONFIG));
-  t = t.replace("modules:\n", () => 'modules:\n  kb:\n    label: KB tickets\n    steward: ontology-board\n    default_status: released\n    graph_prefix: "urn:x:g/*"\n');
+  t = t.replace("modules:\n", () => 'modules:\n  kb:\n    label: KB tickets\n    steward: ontology-board\n    default_status: released\n    marking: restricted\n    graph_prefix: "urn:x:g/*"\n');
   const p = path.join(d, "config.yaml");
   write(p, t);
   return p;
@@ -8813,8 +8855,10 @@ async function g_gprefix(S) {
   const gq = "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s <urn:x:p/title> ?o } }";
   const ex = await j(await c.post("/api/query/explain", { json: { query: gq } }));
   const sql = truthy(ex.sql) ? ex.sql : "";
-  check(sql.includes(`starts_with(t.lex, '${KB_G}')`) && !sql.includes(`${KB_G}T-`) && sql.length < 4000,
-    `gprefix: the graph access table takes the module prefix, not a list of its graphs ${sql.length} ${sql.slice(0, 300)}`);
+  check(!sql.includes(KB_G) && sql.length < 4000, `gprefix: the graph access check takes no list of prefix graphs ${sql.length} ${sql.slice(0, 300)}`);
+  const co = S.A.as_("dev-contributor");
+  const [cn, cm] = [await S.count(co, gq), await with_db(S.db, { autocommit: true }, async (db) => (await db.one("select count(*) filter (where c.marking = 'restricted'), count(*) from pilot_srv.graph g join pilot_srv.term t on t.id = g.id left join pilot_srv.quadra_mclass c on c.id = g.mc where starts_with(t.lex, %s)", [KB_G])).map(Number))];
+  check(cn === 0 && cm[0] === KB_N + 1 && cm[1] === KB_N + 1, `gprefix: graphs under a restricted prefix carry its marking class and stay hidden from other readers ${cn} ${pyrepr(cm)}`);
   r = await c.post("/api/graphs/validity", { json: { graphs: [{ graph: "kb/T-1", valid_to: "2026-01-01" }, { graph: `${KB_G}T-2`, keys: ["K-1"] }] } });
   check(r.status_code === 200 && r.json().updated === 2, `gprefix: the board sets validity on graphs under a prefix by key or IRI ${r.status_code} ${r.text.slice(0, 200)}`);
   const it = Object.fromEntries(((await j(await c.get("/api/graphs/validity", { params: [["graph", "kb/T-1"], ["graph", `${KB_G}T-3`]] }))).items ?? []).map((x) => [x.graph, x]));
@@ -8831,6 +8875,11 @@ async function g_gprefix(S) {
 
   const n1 = await kcount(), n2 = await kcount({ asof: "2026-06-01" }), n3 = await kcount({ hide: "K-1" });
   check(n1 === KB_N + 1 && n2 === KB_N && n3 === KB_N, `gprefix: asof and hide apply to graphs under a prefix ${n1} ${n2} ${n3}`);
+  const coh = { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json" };
+  const cc = await Promise.all([{ asof: "2026-06-01" }, { hide: "K-1" }].map(async (params) => (await co.post("/sparql", { content: gq, params, headers: coh })).json().results.bindings[0].n.value));
+  const hx = await j(await S.A.as_("dev-admin", { "X-Quadra-Hide": "K-1" }).post("/api/query/explain", { json: { query: gq } }));
+  check(eq(cc, ["0", "0"]) && (hx.sql ?? "").includes("id <> all('{") && !(hx.sql ?? "").includes("graph_meta"),
+    `gprefix: under a cut that drops a few graphs the check lists the dropped ids and other readers still get no restricted graphs ${pyrepr(cc)} ${(hx.sql ?? "").slice(0, 200)}`);
   nm = await with_db(S.db, { autocommit: true }, async (db) => (await db.one("select count(*) from pilot_srv.graph_meta where starts_with(iri, %s)", [KB_G]))[0]);
   check(nm === 2, `gprefix: graph_meta keeps rows only for prefix graphs with validity ${nm}`);
   S.A = await S.serve("srv", "pilot_srv", S.cfg, S.port);

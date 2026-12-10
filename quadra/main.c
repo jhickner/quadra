@@ -471,7 +471,7 @@ int main(int argc, char **argv) {
         }
       }
       quadra_sync_graph_meta(&x);
-      o.allow_sql = quadra_vis_sql(&x, p);
+      o.allow_sql = quadra_vis_sql(&x, p, quadra_ro(&x), &o.acl_all);
     }
     const char *q = a.argv[a.argc - 1];
     quadra_plan p;

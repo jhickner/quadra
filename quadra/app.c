@@ -10,6 +10,7 @@
 #include "assets.h"
 #include "catalog.h"
 #include "counts.h"
+#include "endpoint.h"
 #include "ix.h"
 #include "ontology.h"
 #include "rules.h"
@@ -130,6 +131,13 @@ void quadra_qcache_ids_put(quadra_app *app, const char *key, quadra_idrows *r) {
     *pp = 0;
   }
   pthread_mutex_unlock(&q->mu);
+  pthread_mutex_lock(&app->mu);
+  app->vis.gen++;
+  for (int i = 0; i < 8; i++) {
+    free(app->vis.e[i].arr);
+    memset(&app->vis.e[i], 0, sizeof app->vis.e[i]);
+  }
+  pthread_mutex_unlock(&app->mu);
 }
 
 qj *quadra_qcache_get(quadra_app *app, const char *key, quadra_arena *a) {
@@ -418,6 +426,7 @@ void quadra_sync_graph_meta(quadra_ctx *x) {
   X(x, "delete from graph_meta where not (iri = any($1::text[])) and not exists (select 1 from unnest($2::text[]) p where starts_with(iri, p))", quadra_pg_array(A_, iris),
     quadra_pg_array(A_, pres));
   quadra_commit(x);
+  quadra_vis_sync(x);
   pthread_mutex_lock(&x->app->mu);
   x->app->meta_n = iris->n;
   pthread_mutex_unlock(&x->app->mu);
@@ -474,6 +483,7 @@ void quadra_ctx_reset(quadra_ctx *x) {
   x->gids_who = 0;
   x->vis_in = 0;
   x->vis_in_who = 0;
+  x->vis_head = 0;
   x->jb = 0;
 }
 
@@ -606,6 +616,7 @@ int quadra_app_start(quadra_app *app, quadra_ctx *x) {
   if (!have || strcmp(qj_gs(have, "hash") ? qj_gs(have, "hash") : "", cfg->hash))
     X(x, "insert into app_config (yaml, hash, by, at) values ($1, $2, 'onto-api', $3::timestamptz)", cfg->text, cfg->hash, quadra_now(x));
   start_reader(x);
+  quadra_vis_sync(x);
   if (!Q10(x, "select 1 as x from approval_rule limit 1")) quadra_rules_seed(x);
   quadra_vectors_start(x);
   quadra_onto_start(x);
