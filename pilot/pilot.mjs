@@ -5162,13 +5162,13 @@ function gv_data(d) {
   return files;
 }
 
-const GV_GROUPS = ["gview", "gvnav"];
+const GV_GROUPS = ["gview", "gvnav", "gvtype"];
 const GV_SIZES = [[1440, 900], [1024, 768], [390, 844]];
 const GV_F = GV_M + "feature-a";
 const GV_STEP = GV_C + "clk_ramp_step";
 const GV_HOOD = { "in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
   "out https://example.org/fw/implementedBy": GV_FNS.length, "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1 };
-const GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvstage[data-anim], #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))";
+const GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvstage[data-anim], #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend], #gvleg[data-pend], #gvtp[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))";
 
 function GV_K(d, p) {
   return `${d} ${p}`;
@@ -5308,7 +5308,7 @@ async function gv_select(pg, mode, iri) {
   }
 }
 
-const GV_FIT_JS = "() => { const r = document.documentElement; const over = [...document.querySelectorAll('.gv *')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && (b.right > innerWidth + 1 || b.left < -1) && !e.closest('.gv-cols, .gv-path, .gv-fchips, .gv-stage, .gv-res'); }).map((e) => typeof e.className === 'string' ? e.className : e.tagName).slice(0, 5); return { sw: r.scrollWidth, w: innerWidth, over }; }";
+const GV_FIT_JS = "() => { const r = document.documentElement; const over = [...document.querySelectorAll('.gv *')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && (b.right > innerWidth + 1 || b.left < -1) && !e.closest('.gv-cols, .gv-path, .gv-fchips, .gv-stage, .gv-res, .gv-legc'); }).map((e) => typeof e.className === 'string' ? e.className : e.tagName).slice(0, 5); return { sw: r.scrollWidth, w: innerWidth, over }; }";
 
 async function g_gv_mode(browser, G, mode, theme, w, h, step_edges) {
   const [ctx, pg, errs] = await gv_ctx(browser, G.base, w, h, theme);
@@ -5334,7 +5334,7 @@ async function g_gv_mode(browser, G, mode, theme, w, h, step_edges) {
       check(split(cnt).join(" ").endsWith(`of ${hood.toLocaleString("en-US")} ${mode === "b" ? "drawn" : "nodes"}`) && split(cnt)[0] === String(st.drawn.filter((u) => u !== st.focus).length), `${tag}: the count shows drawn neighbors of ${hood.toLocaleString("en-US")} ${pyrepr(cnt)} ${st.drawn.length}`);
       if (mode === "a") {
         const q = await pg.evaluate("QuadraGraphView.state.qg.state()");
-        const ids = new Set(q.nodes);
+        const ids = new Set(Object.keys(q.nodes));
         check(ids.has(`chip:${GV_K("in", GV_FW + "affects")}`) && ids.has(`chip:${GV_K("out", GV_FW + "implementedBy")}`), `${tag}: count and +N chips are drawn ${pyrepr(sorted([...ids].filter((i) => i.startsWith("chip:"))))}`);
         const bx = q.box;
         check(bx[0] >= 0 && bx[1] >= 0 && bx[2] <= q.w && bx[3] <= q.h, `${tag}: the neighborhood fits the canvas ${pyrepr(bx)} ${q.w}x${q.h}`);
@@ -5535,7 +5535,7 @@ async function g_gv_flow(browser, G) {
     await gv_do(pg, () => pg.click("#gvrail [data-hop='2']"));
     st = await gv_st(pg);
     check(st.hops === 2 && st.drawn.length > n1, `gview flow: 2 hops adds second-hop nodes ${n1} -> ${st.drawn.length}`);
-    await gv_do(pg, () => pg.click(`#gvrail [data-cls='${GV_FW}Function']`));
+    await gv_do(pg, () => pg.click(`#gvleg [data-tcls='${GV_FW}Function']`));
     st = await gv_st(pg);
     const fns = st.drawn.filter((u) => u.startsWith(GV_C));
     check(st.cls[GV_FW + "Function"] === false && !truthy(fns), `gview flow: turning a class off hides its nodes ${pyrepr(fns.slice(0, 3))}`);
@@ -5552,7 +5552,7 @@ async function g_gv_flow(browser, G) {
     const s2 = await gv_st(pg);
     check(s2.mode === "c" && eq(s2.cls, st.cls) && s2.focus === GV_F, `gview flow: mode and filters persist across reload ${s2.mode} ${pyrepr(s2.cls)}`);
     await gv_do(pg, () => pg.click(".gv-modes [data-mode=a]"));
-    await gv_do(pg, () => pg.click(`#gvrail [data-cls='${GV_FW}Function']`));
+    await gv_do(pg, () => pg.click(`#gvleg [data-tcls='${GV_FW}Function']`));
     await gv_do(pg, () => pg.click("#gvrail [data-dir='both']"));
     await gv_do(pg, () => pg.click("#gvrail [data-hop='1']"));
     st = await gv_st(pg);
@@ -5717,7 +5717,7 @@ async function g_gv_empty(browser, G, w, h) {
       }
       if (m === "a" && w >= 820) {
         const sh = await pg.$$eval("#gvrail .gv-sh", "els => els.map((e) => [...e.children].map((c) => c.textContent.trim()).join(' '))");
-        check(sh[0] === "Predicates 0" && sh[1] === "Classes 0" && sh[2].startsWith("Named graphs 0 of"), `${tag}: rail sections count 0 ${pyrepr(sh)}`);
+        check(sh[0] === "Predicates 0" && sh[1].startsWith("Named graphs 0 of"), `${tag}: rail sections count 0 ${pyrepr(sh)}`);
       }
       if (await pg.locator(".gv-search input").count()) {
         await gv_do(pg, () => pg.fill(".gv-search input", "clk"));
@@ -5939,10 +5939,15 @@ async function g_gvnav(G) {
     const moved = kept.filter((u) => Math.abs(w0[0][u][0] - w1[0][u][0]) > 0.5 || Math.abs(w0[0][u][1] - w1[0][u][1]) > 0.5);
     check(kept.includes(R) && kept.includes(GV_STEP) && !moved.length, `gvnav: double-click keeps placed nodes in place ${kept.length} kept, moved ${pyrepr(moved.slice(0, 3))}`);
     check(w1[1] <= w0[1] + 1e-6 && !truthy(w1[2]), `gvnav: the new neighbourhood joins without zooming in ${w0[1]}->${w1[1]}`);
+    const tg = await pg.evaluate("() => { const q = QuadraGraphView.state.qg; return [q.trail(), q.ghosts()]; }");
+    check(Object.keys(w0[0]).every((u) => u in w1[0]) && truthy(tg[1]) && tg[1].every((u) => u in w0[0]), `gvnav: the earlier neighbourhood stays in place faded ${tg[1].length} ghosts`);
+    check(py_in(GV_STEP, tg[0].nodes) && py_in([GV_STEP, R], tg[0].edges) && !py_in(R, tg[1]), `gvnav: the path to the focus is marked ${pyrepr(tg[0])}`);
     await to(() => pg.click("#gvrail [data-hop='2']"), "hops", { focus: R, hops: 2 });
     await to(() => pg.click(".gv-modes [data-mode=b]"), "mode", { focus: R, mode: "b", hops: 2 });
     const x = await pg.evaluate("(skip) => [...document.querySelectorAll('.gv-ring [data-id]')].map((e) => e.dataset.id).find((u) => !skip.includes(u) && !u.startsWith('chip:'))", [GV_F, GV_STEP, R]);
     check(truthy(x), "gvnav: rings draw a fresh neighbour");
+    const tr = await pg.evaluate("() => [[...document.querySelectorAll('.gv-ring .gv-n.tr')].map((e) => e.dataset.id), [...document.querySelectorAll('.gv-ring .gv-sp.tr')].map((e) => e.dataset.e)]");
+    check(tr[0].includes(GV_STEP) && !tr[0].includes(R) && eq(tr[1], [GV_STEP]), `gvnav: rings mark the path ${pyrepr(tr)}`);
     await to(() => pg.dblclick(`.gv-ring [data-id='${x}']`), "rings double-click focuses", { focus: x, mode: "b", hops: 2 });
     await to(back, "Back 1 returns to the previous focus", { focus: R, mode: "b", hops: 2 });
     await to(back, "Back 2 restores the mode", { focus: R, mode: "a", hops: 2 });
@@ -6020,7 +6025,166 @@ async function g_gvnav(G) {
       await to(() => pg.click(`.gv-modes [data-mode=${m}]`), `mode ${m} at 1440px`, { mode: m });
       check(await pg.isVisible(".gv-vis"), `gvnav: history controls in mode ${m} at 1440px`);
     }
+    await to(() => dbl(GV_STEP), "canvas double-click before columns", { focus: GV_STEP, mode: "a" });
+    await to(() => pg.click(".gv-modes [data-mode=c]"), "columns", { focus: GV_STEP, mode: "c" });
+    let hit = [];
+    const ncg = await pg.locator(".gv-col[data-ci='0'] .gv-cg").count();
+    for (let i = 0; i < ncg; i++) {
+      await gv_do(pg, () => pg.click(`.gv-col[data-ci='0'] .gv-cg >> nth=${i}`));
+      hit = await pg.evaluate("(u) => [...document.querySelectorAll('.gv-ci[data-pick]')].filter((e) => e.dataset.pick === u).map((e) => e.classList.contains('tr'))", GV_F);
+      if (hit.length) break;
+    }
+    check(eq(hit, [true]), `gvnav: columns mark the earlier focus ${pyrepr(hit)}`);
     check(!errs.length, `gvnav: no page errors ${pyrepr(errs.slice(0, 3))}`);
+  } finally {
+    await ctx.close();
+    await browser.close();
+  }
+}
+
+const GVT_LEG_JS = "() => { const l = document.querySelector('#gvleg'); if (!l) return null; const cs = [...l.querySelectorAll('.gv-lc')]; const m = l.querySelector('.gv-legm'); return { chips: cs.map((c) => [c.dataset.tcls, c.getAttribute('aria-pressed') === 'true', +c.querySelector('.n').textContent.replace(/,/g, ''), !c.hidden]), more: m && !m.hidden ? +m.textContent.replace(/[^0-9]/g, '') : 0, all: (l.querySelector('[data-tall]') || {}).textContent || '', btn: l.querySelector('.gv-lega').textContent.trim(), fits: l.querySelector('.gv-legc').scrollWidth <= l.querySelector('.gv-legc').clientWidth + 1 || innerWidth < 820, rect: l.getBoundingClientRect().toJSON() }; }";
+const GVT_TP_JS = "() => { const t = document.querySelector('#gvtp'); if (!t) return null; return { rows: [...t.querySelectorAll('.gv-tr')].map((r) => [r.dataset.tcls, r.getAttribute('aria-pressed') === 'true', +r.querySelector('.n').textContent.replace(/,/g, '')]), sum: t.querySelector('[data-tsum]').textContent, foot: t.querySelector('[data-tft]').textContent, next: !t.querySelector('[data-tpg=\"1\"]').disabled, prev: !t.querySelector('[data-tpg=\"-1\"]').disabled, rect: t.getBoundingClientRect().toJSON(), vw: innerWidth, vh: innerHeight }; }";
+const GVT_HIT_JS = "(sels) => { const l = document.querySelector('#gvleg').getBoundingClientRect(); return sels.map((s) => { const e = document.querySelector(s); if (!e) return false; const b = e.getBoundingClientRect(); return b.width > 0 && !(b.right <= l.left || l.right <= b.left || b.bottom <= l.top || l.bottom <= b.top); }); }";
+
+async function g_gvtype(G) {
+  const d = path.join(SHOTS, "gvtype");
+  rmtree(d);
+  makedirs(d);
+  const FN = GV_FW + "Function";
+  let full = [];
+  let off = 0;
+  let r;
+  while (true) {
+    r = await j(await G.c.get("/api/graph/classes", { params: { size: 4, off } }));
+    full = full.concat(r.rows ?? []);
+    off += 4;
+    if (off >= (r.total ?? 0) || !truthy(r.rows)) break;
+  }
+  const allc = r.all ?? -1;
+  check(full.length === allc && allc === r.total && allc >= 10, `gvtype: classes API pages through every class ${full.length} ${allc}`);
+  const ns = full.map((x) => x.n);
+  check(eq(ns, sorted(ns, undefined, true)), `gvtype: classes API sorts by count ${pyrepr(ns)}`);
+  const want = {};
+  for (const c of full.map((x) => x.c.iri)) want[c] = await G.count(`SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s a <${c}> }`);
+  const got = Object.fromEntries(full.map((x) => [x.c.iri, x.n]));
+  check(eq(got, want), `gvtype: classes API counts match SPARQL ${pyrepr(Object.keys(got).filter((k) => got[k] !== want[k]).map((k) => [k, got[k], want[k] ?? null]).slice(0, 4))}`);
+  r = await j(await G.c.get("/api/graph/classes", { params: { sort: "name", size: 500 } }));
+  const nm = r.rows.map((x) => (truthy(x.c.label) ? x.c.label : x.c.qname.split(":").at(-1)).toLowerCase());
+  check(eq(nm, sorted(nm)), `gvtype: classes API sorts by name ${pyrepr(nm)}`);
+  r = await j(await G.c.get("/api/graph/classes", { params: { text: "FUNC" } }));
+  check(eq(r.rows.map((x) => x.c.iri), [FN]) && r.total === 1 && r.all === allc, `gvtype: classes API filters by text ${pyrepr(r)}`);
+  r = await j(await G.c.get("/api/graph/nb", { params: { iri: GV_F, p: GV_FW + "implementedBy", dir: "out", cls_inv: 1, cls_on: GV_FW + "Module", size: 50 } }));
+  check(r.total === 0, `gvtype: nb with cls_inv keeps only the listed classes ${r.total ?? "None"}`);
+  r = await j(await G.c.get("/api/graph/nb", { params: { iri: GV_F, p: GV_FW + "implementedBy", dir: "out", cls_inv: 1, cls_on: FN, size: 50 } }));
+  check(r.total === GV_FNS.length, `gvtype: nb with cls_inv shows a listed class ${r.total ?? "None"}`);
+  const node = await j(await G.c.get("/api/graph/node", { params: { iri: GV_F } }));
+  const view = Object.fromEntries(node.classes.map((x) => [x.c.iri, x.n]));
+  const nview = Object.keys(view).length;
+
+  const browser = await launch();
+  const [ctx, pg, errs] = await gv_ctx(browser, G.base, 1440, 900, "dark");
+  try {
+    const leg = () => pg.evaluate(GVT_LEG_JS);
+    const tp = () => pg.evaluate(GVT_TP_JS);
+    const fns = (st) => st.drawn.filter((u) => u.startsWith(GV_C));
+    await gv_open(pg, G.base, "/graph?" + urlencode({ iri: GV_F, mode: "a" }));
+    let L = await leg();
+    check(eq(Object.fromEntries(L.chips.map((c) => [c[0], c[2]])), view) && L.chips.every((c) => truthy(c[1])), `gvtype: legend lists the types in view with counts ${pyrepr(L.chips)} ${pyrepr(view)}`);
+    check(L.all === allc.toLocaleString("en-US") && truthy(L.fits), `gvtype: All types shows the class total ${L.all}`);
+    check((await pg.locator("#gvrail [data-cls]").count()) === 0, "gvtype: the rail has no Classes list");
+    const st0 = await gv_st(pg);
+    check(truthy(fns(st0)), "gvtype: functions drawn before the filter");
+    await gv_do(pg, () => pg.click(`#gvleg [data-tcls='${FN}']`));
+    let st = await gv_st(pg);
+    L = await leg();
+    check(!truthy(fns(st)) && st.cls?.[FN] === false, `gvtype: a legend chip hides its type on Canvas ${pyrepr(fns(st).slice(0, 3))}`);
+    check(L.chips.filter((c) => c[0] === FN)[0][1] === false && (await pg.locator(`#gvleg .gv-lc.off[data-tcls='${FN}']`).count()) === 1, "gvtype: the hidden chip stays in the legend, off");
+    await gv_do(pg, () => pg.click(".gv-modes [data-mode=b]"));
+    st = await gv_st(pg);
+    const ring = await pg.$$eval(".gv-ring [data-id]", "els => els.map((e) => e.dataset.id)");
+    check(!truthy(fns(st)) && !ring.some((u) => u.startsWith(GV_C)) && ring.length > 1, `gvtype: Rings drops the hidden type ${pyrepr(ring.filter((u) => u.startsWith(GV_C)).slice(0, 3))}`);
+    const hit = await pg.evaluate(GVT_HIT_JS, ["#gvrail", ".gv-zbar", ".gv-bs"]);
+    check(!hit.some((x) => truthy(x)), `gvtype: Rings legend clears the sectors, zoom and search cards ${pyrepr(hit)}`);
+    await gv_do(pg, () => pg.click(".gv-modes [data-mode=c]"));
+    await gv_do(pg, () => pg.click(`.gv-col [data-key='out ${GV_FW}implementedBy']`));
+    const pk = await pg.evaluate(GV_PICKS_JS);
+    check(truthy(pk) && eq(pk.picks, []) && pk.head === 0, `gvtype: Columns drops the hidden type ${pyrepr(pk)}`);
+    check(await pg.isVisible("#gvleg"), "gvtype: Columns shows the legend");
+    const ft = await pg.evaluate("() => { const l = document.querySelector('#gvleg').getBoundingClientRect(); return [...document.querySelectorAll('.gv-colf')].every((f) => f.getBoundingClientRect().bottom <= l.top); }");
+    check(ft, "gvtype: Columns pagers sit above the legend");
+    await gv_do(pg, () => pg.click(".gv-modes [data-mode=a]"));
+    await gv_do(pg, () => pg.click("#gvleg .gv-lega"));
+    let T = await tp();
+    const n0 = Math.min(14, allc);
+    check(truthy(T) && T.rows.length === n0 && T.foot === `1–${n0} of ${allc}` && T.next === allc > 14 && !T.prev, `gvtype: All types opens a paged list ${pyrepr(T && [T.rows.length, T.foot, T.next])}`);
+    check(T.rect.left >= 0 && T.rect.right <= T.vw && T.rect.top >= 0 && T.rect.bottom <= L.rect.top, `gvtype: the panel opens above the legend inside the window ${pyrepr(T.rect)}`);
+    const tpm = Object.fromEntries(T.rows.map((x) => [x[0], x[1]]));
+    check(eq(T.rows.map((x) => x[2]), ns.slice(0, n0)) && (FN in tpm ? tpm[FN] : false) === false, `gvtype: panel rows follow the count order and show Function off ${pyrepr(T.rows.slice(0, 4))}`);
+    const vis_on = Object.keys(view).filter((k) => k !== FN).length;
+    check(T.sum === `${vis_on} of ${nview} in view shown · ${allc - nview} not in view`, `gvtype: panel summary counts ${T.sum}`);
+    if (allc > 14) {
+      await gv_do(pg, () => pg.click("#gvtp [data-tpg='1']"));
+      T = await tp();
+      check(T.foot === `15–${Math.min(28, allc)} of ${allc}` && T.prev, `gvtype: Next pages the list ${T.foot}`);
+    }
+    await gv_do(pg, () => pg.click("#gvtp [data-ts=name]"));
+    T = await tp();
+    const nmt = T.rows.map((x) => x[0]);
+    const r0 = await j(await G.c.get("/api/graph/classes", { params: { sort: "name", size: 14 } }));
+    check(truthy(r0) ? eq(nmt, r0.rows.map((x) => x.c.iri).slice(0, nmt.length)) : false, `gvtype: A–Z sorts the panel by name ${pyrepr(nmt.slice(0, 4))}`);
+    await gv_do(pg, () => pg.fill("#gvtp [data-tfilter]", "func"));
+    T = await tp();
+    check(eq(T.rows.map((x) => x[0]), [FN]) && T.foot === "1–1 of 1", `gvtype: the filter narrows the panel ${pyrepr(T.rows)} ${T.foot}`);
+    await gv_do(pg, () => pg.click(`#gvtp [data-tcls='${FN}']`));
+    st = await gv_st(pg);
+    T = await tp();
+    check(truthy(fns(st)) && !(FN in st.cls) && truthy(T) && truthy(T.rows[0][1]), `gvtype: a panel row turns the type back on and the panel stays open ${pyrepr(T && T.rows)}`);
+    await gv_do(pg, () => pg.click("#gvtp [data-tall-off]"));
+    st = await gv_st(pg);
+    L = await leg();
+    check(st.clsAll === false && eq(st.drawn, [GV_F]) && !L.chips.some((c) => truthy(c[1])), `gvtype: Hide all empties the neighbourhood ${pyrepr(st.drawn.slice(0, 4))}`);
+    await gv_do(pg, () => pg.click(`#gvtp [data-tcls='${FN}']`));
+    st = await gv_st(pg);
+    const others = st.drawn.filter((u) => u !== GV_F && !u.startsWith(GV_C));
+    check(truthy(fns(st)) && !others.length, `gvtype: after Hide all a single type comes back alone ${pyrepr(others.slice(0, 3))}`);
+    await pg.reload();
+    await gv_wait(pg, 0);
+    st = await gv_st(pg);
+    check(st.clsAll === false && truthy(fns(st)) && !st.drawn.some((u) => u !== GV_F && !u.startsWith(GV_C)), "gvtype: the filter survives a reload");
+    await gv_do(pg, () => pg.click("#gvleg .gv-lega"));
+    await gv_do(pg, () => pg.click("#gvtp [data-tall-on]"));
+    st = await gv_st(pg);
+    check(st.clsAll === true && eq(st.cls, {}) && eq(sorted(st.drawn), sorted(st0.drawn)), `gvtype: Show all restores every type ${st.drawn.length} ${st0.drawn.length}`);
+    await pg.screenshot({ path: path.join(d, "canvas-panel-1440.png") });
+    await gv_do(pg, () => pg.keyboard.press("Escape"));
+    check((await pg.locator("#gvtp").count()) === 0, "gvtype: Escape closes the panel");
+    await pg.setViewportSize({ width: 1024, height: 768 });
+    await pg.waitForFunction("() => innerWidth === 1024");
+    await gv_do(pg, () => pg.click(".gv-modes [data-mode=b]"));
+    L = await leg();
+    const shown = L.chips.filter((c) => truthy(c[3])).length;
+    check(truthy(L.fits) && shown + L.more === nview && L.more > 0, `gvtype: a narrow legend folds the rest into +N ${shown} + ${L.more} of ${nview}`);
+    await gv_do(pg, () => pg.click("#gvleg .gv-legm"));
+    T = await tp();
+    check(truthy(T) && T.rect.left >= 0 && T.rect.right <= T.vw, `gvtype: +N opens the panel inside the window ${pyrepr(T && T.rect)}`);
+    await pg.screenshot({ path: path.join(d, "rings-1024.png") });
+    await gv_do(pg, () => pg.click("#gvtp [data-tclose]"));
+    await pg.setViewportSize({ width: 390, height: 844 });
+    await pg.waitForFunction("() => innerWidth === 390");
+    for (const m of ["a", "b", "c"]) {
+      await gv_do(pg, () => pg.click(`.gv-modes [data-mode=${m}]`));
+      L = await leg();
+      check(truthy(L) && L.btn === `Types ${nview}/${nview}` && L.rect.left >= 0 && L.rect.right <= 390 && L.rect.bottom <= 844, `gvtype: phone legend in mode ${m} ${pyrepr(L && [L.btn, L.rect])}`);
+      const fit = await pg.evaluate(GV_FIT_JS);
+      check(fit.sw <= fit.w && !fit.over.length, `gvtype: phone mode ${m} has no overflow ${pyrepr(fit)}`);
+    }
+    await gv_do(pg, () => pg.click("#gvleg .gv-lega"));
+    T = await tp();
+    check(truthy(T) && T.rect.left === 0 && Math.abs(T.rect.right - 390) < 1 && T.rows.length === Math.min(10, allc), `gvtype: phone panel is a full-width sheet ${pyrepr(T && [T.rect, T.rows.length])}`);
+    await pg.screenshot({ path: path.join(d, "phone-sheet.png") });
+    await gv_do(pg, () => pg.click("#gvtp [data-tclose]"));
+    check((await pg.locator("#gvtp").count()) === 0, "gvtype: phone sheet closes");
+    check(!errs.length, `gvtype: no page errors ${pyrepr(errs.slice(0, 3))}`);
   } finally {
     await ctx.close();
     await browser.close();
@@ -6035,7 +6199,7 @@ async function run_gview(groups, db, port) {
     console.log(`gview setup ${(mono() - t).toFixed(1)}s, server ${G.base}, empty ${G.ebase}`);
     for (const g of groups) {
       t = mono();
-      await { gview: g_gview, gvnav: g_gvnav }[g](G);
+      await { gview: g_gview, gvnav: g_gvnav, gvtype: g_gvtype }[g](G);
       console.log(`group ${g} ${(mono() - t).toFixed(1)}s`);
     }
   } finally {
@@ -7663,6 +7827,7 @@ async function g_qvalid(Q) {
 }
 
 async function g_qacl(Q) {
+  await Q.labels();
   const [n, mk] = await with_db(Q.db, { autocommit: true }, async (db) => [
     (await db.one("select count(*) from pilot_query.graph_meta"))[0],
     Object.fromEntries(await db.all("select key, marking from pilot_query.graph_meta")),
@@ -9504,7 +9669,7 @@ let WATCHDOG = null;
 
 function hard_stop(secs) {
   const msg = `FAIL over budget: hard stop after ${secs.toFixed(0)}s`;
-  WATCHDOG = spawn("sh", ["-c", `sleep ${secs}; [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "${process.pid}" ] || exit 0; echo "${msg}"; kids=$(pgrep -P ${process.pid} | grep -v "^$$\\$"); kill -9 ${process.pid} $kids 2>/dev/null; exit 0`], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+  WATCHDOG = spawn("sh", ["-c", `sleep ${secs}; [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "${process.pid}" ] || exit 0; echo "${msg}"; kids=$(pgrep -P ${process.pid} | grep -v "^$$\\$"); kill -9 ${process.pid} $kids 2>/dev/null; exit 0`], { stdio: ["ignore", "inherit", "ignore"], detached: true });
   WATCHDOG.unref();
 }
 
