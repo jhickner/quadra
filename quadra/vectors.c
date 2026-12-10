@@ -111,7 +111,7 @@ static const char *vec_lit(quadra_ctx *x, const float *v, int dim) {
 static int embed_texts(quadra_ctx *x, int task, const char *const *texts, int n, float *out, quadra_err *e) {
   quadra_vectors *v = V(x);
   if (x->app->embedder) return quadra_embed(x->app->embedder, task, texts, n, out, e);
-  if (!*v->url) return quadra_fail(e, 400, "embeddings have no url in the config, so text queries cannot be embedded; compare nodes instead");
+  if (!*v->url) return quadra_fail(e, 400, "embeddings have no model_path or url in the config, so text queries cannot be embedded; compare nodes instead");
   return http_embed(v, task, texts, n, out, e);
 }
 
@@ -132,6 +132,7 @@ void quadra_vectors_start(quadra_ctx *x) {
   while (ul && url[ul - 1] == '/') url[--ul] = 0;
   v->url = url;
   const char *mp = qj_gs(e, "model_path");
+  if (!*url && (!mp || !*mp) && qj_get(e, "model_path")) mp = quadra_embed_default_model();
   v->on = *url || (qj_truthy(qj_get(e, "dim")) && qj_truthy(qj_get(e, "model"))) || (mp && *mp);
   v->autoidx = (*url || (mp && *mp)) && !(qj_get(e, "index") && qj_get(e, "index")->t == QJ_BOOL && !qj_get(e, "index")->b);
   v->model = quadra_strdup(a, qj_gs(e, "model") ? qj_gs(e, "model") : "nomic-embed-text");
@@ -582,7 +583,7 @@ qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person) {
     else qj_push(need, qj_int(A_, i));
   }
   if (need->n) {
-    if (!*v->url && !x->app->embedder) quadra_raise(x, 400, "embeddings: ValueError: embeddings have no url in the config, so text queries cannot be embedded; compare nodes instead");
+    if (!*v->url && !x->app->embedder) quadra_raise(x, 400, "embeddings: ValueError: embeddings have no model_path or url in the config, so text queries cannot be embedded; compare nodes instead");
     int nn = need->n;
     const char **texts = quadra_alloc(A_, sizeof *texts * (size_t)nn);
     float *vv = quadra_alloc(A_, sizeof *vv * (size_t)nn * (size_t)v->dim);

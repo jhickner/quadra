@@ -1,7 +1,7 @@
 SPARQL_C ?= $(abspath ../sparql-c)
 SPARQL_C_REV ?= main
 QUADRA_SHACL ?= $(abspath ../quadra-shacl)
-QEMBED ?= $(CURDIR)
+QEMBED_DIR ?= $(CURDIR)
 UNAME := $(shell uname)
 RELRO := -Wl,-z,relro,-z,now
 PG_INC := $(shell pg_config --includedir)
@@ -12,7 +12,7 @@ MBED_VER := 3.6.8
 MBED_SHA := bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
 MBED_SRC := $(abspath build)/mbedtls-$(MBED_VER)
 MBED_INC := -isystem $(MBED_SRC)/include -DMBEDTLS_USER_CONFIG_FILE='"tls_config.h"'
-EMBED ?= 1
+EMBED ?= $(or $(QEMBED),1)
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 WIN_CC ?= zig cc -target x86_64-windows-gnu
 WINDEFS := -D__USE_MINGW_SETJMP_NON_SEH -D__USE_MINGW_ANSI_STDIO=0
@@ -43,14 +43,14 @@ A2FLAGS := -std=c99 -I$(A2)/include -I$(A2)/src -DARGON2_NO_THREADS
 WARN := -std=c11 -Wall -Wextra -Wpedantic -Werror
 DEFS := -D_GNU_SOURCE -D_DARWIN_C_SOURCE -DQUADRA_SHACL $(if $(filter 1,$(EMBED)),-DQUADRA_EMBED)
 INC := -Iquadra -I$(B)/gen -I$(SRC)/lib/include -I$(SRC)/core/include -I$(SRC)/dialects/pg -I$(SRC)/mappings/quad -I$(SRC)/mappings/quad/pg \
-       -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -I$(QS)/include -I$(A2)/include $(if $(filter 1,$(EMBED)),-I$(QEMBED)/embed) $(MBED_INC)
+       -isystem $(SRC)/mappings/quad/pg/vendor/serd/include -DSERD_STATIC -DSERD_API= -I$(PG_INC) -I$(QS)/include -I$(A2)/include $(if $(filter 1,$(EMBED)),-I$(QEMBED_DIR)/embed) $(MBED_INC)
 QSRC := $(wildcard quadra/*.c)
 QOBJ := $(QSRC:quadra/%.c=$(B)/obj/quadra/%.o)
 WEB := $(wildcard web/*)
-EMBED_LIBS := $(if $(filter 1,$(EMBED)),$(shell $(MAKE) -s -C $(QEMBED)/embed ldflags 2>/dev/null))
+EMBED_LIBS := $(if $(filter 1,$(EMBED)),$(shell $(MAKE) -s -C $(QEMBED_DIR)/embed ldflags 2>/dev/null))
 MBED := $(B)/mbedtls/libmbedtls.a
-EMBED_LIB := $(QEMBED)/build/embed/libqembed.a
-EMBED_MODEL := $(QEMBED)/build/models/nomic-embed-text.gguf
+EMBED_LIB := $(QEMBED_DIR)/build/embed/libqembed.a
+EMBED_MODEL := $(QEMBED_DIR)/build/models/nomic-embed-text.gguf
 
 WB ?= $(B)/win
 WEMBED_LIB := $(WB)/embed/libqembed.a
@@ -67,7 +67,7 @@ win: $(WB)/bin/quadra.exe
 pgvector: $(PG_SHARE)/extension/vector.control
 
 embed:
-	$(MAKE) -C $(QEMBED)/embed lib model
+	$(MAKE) -C $(QEMBED_DIR)/embed lib model
 
 $(PG_SHARE)/extension/vector.control:
 	@test -d $(B)/pgvector || git clone -q --depth 1 --branch $(PGVECTOR_REV) https://github.com/pgvector/pgvector.git $(B)/pgvector
@@ -103,9 +103,10 @@ $(B)/gen/assets.c: $(B)/bin/embed-assets$(EXE) $(WEB) quadra/sql/schema.sql quad
 
 $(B)/gen/embed.flag: FORCE
 	@mkdir -p $(dir $@)
-	@echo "$(EMBED) $(QEMBED)" | cmp -s - $@ || echo "$(EMBED) $(QEMBED)" > $@
+	@echo "$(EMBED) $(QEMBED_DIR)" | cmp -s - $@ || echo "$(EMBED) $(QEMBED_DIR)" > $@
 
 $(B)/obj/quadra/embed.o: $(B)/gen/embed.flag
+$(B)/obj/quadra/embed.o: DEFS += -DQUADRA_EMBED_MODEL_PATH='"$(EMBED_MODEL)"'
 
 $(B)/obj/quadra/%.o: quadra/%.c quadra/*.h $(MBED_SRC)/library/ssl_tls.c
 	@mkdir -p $(dir $@)
@@ -147,10 +148,10 @@ $(eval $(call mbed_lib,$(MBED),$(CC) $(OPT),ar))
 $(eval $(call mbed_lib,$(WB)/mbedtls/libmbedtls.a,$(WCC) -O2,$(WIN_AR)))
 
 $(EMBED_LIB):
-	$(MAKE) -C $(QEMBED)/embed lib
+	$(MAKE) -C $(QEMBED_DIR)/embed lib
 
 $(EMBED_MODEL):
-	$(MAKE) -C $(QEMBED)/embed model
+	$(MAKE) -C $(QEMBED_DIR)/embed model
 
 $(WTOOLS): FORCE
 	@mkdir -p $(WB)/tools
@@ -161,7 +162,7 @@ $(WTOOLS): FORCE
 	@chmod +x $(WB)/tools/ar $(WB)/tools/ranlib $(WB)/tools/cc $(WB)/tools/c++
 
 $(WEMBED_LIB): $(WTOOLS) FORCE
-	$(MAKE) -C $(QEMBED)/embed lib TARGET=Windows EB=$(WB)/embed CC="$(WCC)" AR=$(WB)/tools/ar HARDEN=-O2 NATIVE=OFF \
+	$(MAKE) -C $(QEMBED_DIR)/embed lib TARGET=Windows EB=$(WB)/embed CC="$(WCC)" AR=$(WB)/tools/ar HARDEN=-O2 NATIVE=OFF \
 	  CMAKE_XFLAGS="-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_C_COMPILER=$(WB)/tools/cc -DCMAKE_CXX_COMPILER=$(WB)/tools/c++ -DCMAKE_AR=$(WB)/tools/ar -DCMAKE_RANLIB=$(WB)/tools/ranlib -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"
 
 $(B)/bin/quadra$(EXE): $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
