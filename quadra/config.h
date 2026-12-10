@@ -9,7 +9,7 @@ typedef struct {
   qj *graphs;
   qj *by_iri;
   quadra_prefixes prefixes;
-  qj *onto_ns;
+  qj *ontology_ns;
 } quadra_reg;
 
 typedef struct {
@@ -38,7 +38,7 @@ qj *quadra_cfg_add_graph(quadra_config *c, const char *key, const qj *extra);
 void quadra_cfg_drop_graph(quadra_config *c, const char *key);
 void quadra_cfg_add_graphs(quadra_config *c, const qj *keys);
 void quadra_cfg_add_prefixes(quadra_config *c, const qj *pairs);
-void quadra_cfg_set_onto_ns(quadra_config *c, const qj *ns);
+void quadra_cfg_set_ontology_ns(quadra_config *c, const qj *ns);
 qj *quadra_cfg_graph(quadra_config *c, const char *key);
 qj *quadra_cfg_graph_by_iri(quadra_config *c, const char *iri);
 qj *quadra_cfg_graph_info(quadra_config *c, quadra_arena *a, const char *key);

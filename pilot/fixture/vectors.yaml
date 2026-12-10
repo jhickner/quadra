@@ -66,4 +66,4 @@ limits:
 
 mcp:
   contributor:
-    tools: [onto_search, onto_facts]
+    tools: [quadra_search, quadra_facts]

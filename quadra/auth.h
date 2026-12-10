@@ -6,7 +6,7 @@
 
 #define QUADRA_ADMIN_ROLE "admin"
 #define QUADRA_SESSION_COOKIE "quadra_session"
-#define QUADRA_FIXTURE_COOKIE "onto_token"
+#define QUADRA_FIXTURE_COOKIE "quadra_token"
 #define QUADRA_TOKEN_PREFIX "qt_"
 #define QUADRA_MAX_PASSWORD 1024
 #define QUADRA_MAX_AGENT 300

@@ -60,18 +60,18 @@ graph_policies:
 mcp:
   agent:
     tools: ["*"]
-    deny: [onto_config, onto_release, onto_rule_change, onto_migrate, "onto_admin_*", onto_post_check, onto_attach, onto_return, onto_audit]
+    deny: [quadra_config, quadra_release, quadra_rule_change, quadra_migrate, "quadra_admin_*", quadra_post_check, quadra_attach, quadra_return, quadra_audit]
     sparql_update: false
   contributor:
     tools: ["*"]
-    deny: [onto_config, onto_release, onto_approve, onto_reject, onto_return, onto_migrate, "onto_admin_*", onto_post_check, onto_attach, onto_audit]
+    deny: [quadra_config, quadra_release, quadra_approve, quadra_reject, quadra_return, quadra_migrate, "quadra_admin_*", quadra_post_check, quadra_attach, quadra_audit]
     sparql_update: true
   service:
-    tools: [onto_session, onto_search, onto_get, onto_facts, onto_resolve, onto_query, onto_sparql, onto_validate, onto_propose, onto_changesets,
-            onto_changeset_status, onto_post_check, onto_attach, "onto_artifact_*", onto_events, onto_head, onto_rules, onto_rule, onto_ontology, onto_graphs, onto_catalog]
+    tools: [quadra_session, quadra_search, quadra_get, quadra_facts, quadra_resolve, quadra_query, quadra_sparql, quadra_validate, quadra_propose, quadra_changesets,
+            quadra_changeset_status, quadra_post_check, quadra_attach, "quadra_artifact_*", quadra_events, quadra_head, quadra_rules, quadra_rule, quadra_ontology, quadra_graphs, quadra_catalog]
     sparql_update: false
   peer:
-    tools: [onto_sparql, onto_ontology, onto_graphs]
+    tools: [quadra_sparql, quadra_ontology, quadra_graphs]
     sparql_update: false
   steward:
     tools: ["*"]

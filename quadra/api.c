@@ -1759,15 +1759,15 @@ static qj *h_rule_get(call *c) {
   return v;
 }
 
-static qj *h_ontology(call *c) { return quadra_onto_view(c->x); }
+static qj *h_ontology(call *c) { return quadra_ontology_view(c->x); }
 
 static qj *h_ontology_check(call *c) {
   quadra_ctx *x = c->x;
   if (!quadra_cfg_can(CFG, c->p, "release")) quadra_raise(x, 403, "this role cannot recheck the ontology pin");
-  if (!quadra_onto_on(x->app)) quadra_raise(x, 404, "the config pins no ontology");
+  if (!quadra_ontology_on(x->app)) quadra_raise(x, 404, "the config pins no ontology");
   qj *b = body(c);
-  quadra_pinned *cand = quadra_onto_resolve(x, qj_gs(b, "tag"));
-  qj *r = quadra_onto_recheck(x, cand, 200);
+  quadra_pinned *cand = quadra_ontology_resolve(x, qj_gs(b, "tag"));
+  qj *r = quadra_ontology_recheck(x, cand, 200);
   qj *pins = qj_arr(A_), *p;
   QJ_EACH(i, p, quadra_pinned_view(x, cand)) {
     qj *o = obj(x);
@@ -2340,9 +2340,10 @@ static const char *cookie_hdr(call *c, const char *name, const char *val, long l
   return quadra_printf(A_, "Set-Cookie: %s=%s; HttpOnly; Path=/; SameSite=Strict; Max-Age=%lld%s\r\n", name, val, max_age, quadra_auth_secure(x, c->r) ? "; Secure" : "");
 }
 
+#define CLEAR_COOKIE(n) "Set-Cookie: " n "=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax\r\n"
+
 static const char *clear_hdr(const char *name) {
-  return name[0] == 'q' ? "Set-Cookie: quadra_session=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax\r\n"
-                        : "Set-Cookie: onto_token=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax\r\n";
+  return !strcmp(name, QUADRA_SESSION_COOKIE) ? CLEAR_COOKIE(QUADRA_SESSION_COOKIE) : CLEAR_COOKIE(QUADRA_FIXTURE_COOKIE);
 }
 
 static const char *ua(call *c) { return quadra_auth_agent(c->x, quadra_req_header(c->r, "user-agent")); }
@@ -2407,7 +2408,7 @@ static qj *h_setup(call *c) {
   qj_set(o, "ok", qj_bool(A_, 1));
   qj_set(o, "person", person_view(x, p));
   qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, tok)));
-  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr("onto_token"));
+  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr(QUADRA_FIXTURE_COOKIE));
   c->status = 201;
   return o;
 }
@@ -2427,9 +2428,9 @@ static qj *h_login(call *c) {
     qj_set(o, "ok", qj_bool(A_, 1));
     qj_set(o, "token", qj_get(p, "token"));
     qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, S(p, "token"))));
-    c->headers = quadra_printf(A_, "%s%s", quadra_printf(A_, "Set-Cookie: onto_token=%s; HttpOnly; Path=/; SameSite=Strict%s\r\n", S(p, "token"),
+    c->headers = quadra_printf(A_, "%s%s", quadra_printf(A_, "Set-Cookie: quadra_token=%s; HttpOnly; Path=/; SameSite=Strict%s\r\n", S(p, "token"),
                                                        quadra_auth_secure(x, c->r) ? "; Secure" : ""),
-                               clear_hdr("quadra_session"));
+                               clear_hdr(QUADRA_SESSION_COOKIE));
     return o;
   }
   qj *uv = qj_get(b, "username"), *pv = qj_get(b, "password");
@@ -2456,7 +2457,7 @@ static qj *h_login(call *c) {
   qj_set(o, "ok", qj_bool(A_, 1));
   qj_set(o, "person", person_view(x, p));
   qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, tok)));
-  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr("onto_token"));
+  c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr(QUADRA_FIXTURE_COOKIE));
   return o;
 }
 
@@ -2470,7 +2471,7 @@ static qj *h_logout(call *c) {
   }
   qj *o = obj(x);
   qj_set(o, "ok", qj_bool(A_, 1));
-  c->headers = quadra_printf(A_, "%s%s", clear_hdr("quadra_session"), clear_hdr("onto_token"));
+  c->headers = quadra_printf(A_, "%s%s", clear_hdr(QUADRA_SESSION_COOKIE), clear_hdr(QUADRA_FIXTURE_COOKIE));
   return o;
 }
 
@@ -2722,7 +2723,7 @@ static qj *h_session_end(call *c) {
   const char *owner = quadra_auth_end_session(x, c->id, quadra_cfg_can(CFG, c->p, "users") ? 0 : S(c->p, "id"), &h);
   c->audit_detail = quadra_printf(A_, "user: %s", owner);
   int cur = qj_gs(c->p, "_session") && !strcmp(h, qj_gs(c->p, "_session"));
-  if (cur) c->headers = clear_hdr("quadra_session");
+  if (cur) c->headers = clear_hdr(QUADRA_SESSION_COOKIE);
   qj *o = obj(x);
   qj_set(o, "ok", qj_bool(A_, 1));
   qj_set(o, "current", qj_bool(A_, cur));
@@ -2757,9 +2758,9 @@ static qj *h_auth_mode(call *c) {
     qj *p = quadra_auth_open_session(x, u, quadra_req_peer(c->r), ua(c), &tok);
     qj_set(o, "person", person_view(x, p));
     qj_set(o, "csrf", qj_str(A_, quadra_auth_csrf_for(A_, tok)));
-    c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr("onto_token"));
+    c->headers = quadra_printf(A_, "%s%s", cookie_hdr(c, QUADRA_SESSION_COOKIE, tok, x->au.max_s), clear_hdr(QUADRA_FIXTURE_COOKIE));
   } else if (!strcmp(m, "none"))
-    c->headers = clear_hdr("quadra_session");
+    c->headers = clear_hdr(QUADRA_SESSION_COOKIE);
   return o;
 }
 

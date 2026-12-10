@@ -53,7 +53,7 @@ people:
 mcp:
   steward: {tools: ["*"], sparql_update: false}
   contributor: {tools: ["*"], sparql_update: false}
-  kb: {tools: [onto_search, onto_get, onto_facts, onto_similar, onto_sparql], sparql_update: false}
+  kb: {tools: [quadra_search, quadra_get, quadra_facts, quadra_similar, quadra_sparql], sparql_update: false}
 
 limits:
   human: {timeout_ms: 30000, max_patterns: 30, page_rows: 10000, max_cost: 0}

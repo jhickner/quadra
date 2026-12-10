@@ -22,12 +22,12 @@ static const char *USAGE =
     "\n"
     "Team data graph server: Git-pinned ontology, validated loads, change sets and approvals over Postgres, SPARQL 1.1 with SERVICE,\n"
     "quadra:similar() vector similarity and quadra:knn nearest-neighbour search on pgvector HNSW by node, text or query vector \"[0.12, ...]\" (PREFIX quadra: <urn:quadra:>; embeddings: in the config).\n"
-    "Queries run as a read-only database role (ONTO_READ_PG_URL to supply your own).\n"
+    "Queries run as a read-only database role (QUADRA_READ_PG_URL to supply your own).\n"
     "\n"
     "options:\n"
-    "  --config YAML   instance config (ONTO_CONFIG; none: empty instance, no sign-in)\n"
-    "  --db URL        Postgres URL (ONTO_PG_URL)\n"
-    "  --schema NAME   dataset schema (ONTO_SCHEMA, default onto)\n"
+    "  --config YAML   instance config (QUADRA_CONFIG; none: empty instance, no sign-in)\n"
+    "  --db URL        Postgres URL (QUADRA_PG_URL)\n"
+    "  --schema NAME   dataset schema (QUADRA_SCHEMA, default onto)\n"
     "\n"
     "commands:\n"
     "  serve [--host H] [--port N] [--accept-breaking]   run the HTTP API, SPARQL endpoint, MCP endpoint and web UI\n"
@@ -43,7 +43,7 @@ static const char *USAGE =
     "  vectors load FILE... --model ID | models | drop --model ID\n"
     "                                                    vectors computed elsewhere: JSON lines {\"node\": IRI, \"hash\": H, \"vector\": [numbers]}\n"
     "  mcp [--url URL] [--token T] [--model M] [--prompt-hash H] [--list]\n"
-    "                                                    MCP server on stdio for a running quadra (ONTO_URL, ONTO_TOKEN); tools follow the caller's role\n"
+    "                                                    MCP server on stdio for a running quadra (QUADRA_URL, QUADRA_TOKEN); tools follow the caller's role\n"
     "  code lint|link --repo R --work DIR [...]          code link tools: lint tags and shipping ranges, link code to the ontology\n"
     "  user add ID [--name N] [--title T] [--kind human|service|agent] [--admin] [--role R]... [--group G]... [--password-stdin]\n"
     "  user passwd ID [--password-stdin] | token ID --name N [--role R]... [--days N] | list\n"
@@ -90,7 +90,7 @@ static const char *env(const char *k, const char *d) {
 }
 
 static int engines(void) {
-  const char *v = getenv("ONTO_ENGINES");
+  const char *v = getenv("QUADRA_ENGINES");
   if (v && atoi(v) > 0) return atoi(v);
   long n = quadra_ncpu();
   if (n < 4) n = 4;
@@ -99,7 +99,7 @@ static int engines(void) {
 }
 
 static quadra_app *start(const char *config, const char *db, const char *schema, int reg, int sync, int force, quadra_ctx *x, jmp_buf *jb) {
-  quadra_app_opts o = {config, db, getenv("ONTO_READ_PG_URL"), schema, ".", reg, sync, force, reg && sync};
+  quadra_app_opts o = {config, db, getenv("QUADRA_READ_PG_URL"), schema, ".", reg, sync, force, reg && sync};
   quadra_err e = {0};
   quadra_app *app = quadra_app_new(&o, &e);
   if (!app) {
@@ -236,9 +236,9 @@ static int cmd_db(args *a) {
 }
 
 int main(int argc, char **argv) {
-  const char *config = env("ONTO_CONFIG", "");
-  const char *db = env("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto");
-  const char *schema = env("ONTO_SCHEMA", "onto");
+  const char *config = env("QUADRA_CONFIG", "");
+  const char *db = env("QUADRA_PG_URL", "postgresql://onto@127.0.0.1:5498/onto");
+  const char *schema = env("QUADRA_SCHEMA", "onto");
   int i = 1;
   for (; i < argc; i++) {
     if (!strcmp(argv[i], "--config") && i + 1 < argc) config = argv[++i];
@@ -408,17 +408,17 @@ int main(int argc, char **argv) {
       return finish(app, &x, 2);
     }
     if (!strcmp(action, "show")) {
-      out_json(&x, quadra_onto_view(&x));
+      out_json(&x, quadra_ontology_view(&x));
       return finish(app, &x, 0);
     }
     if (!strcmp(action, "check")) {
-      qj *r = quadra_onto_recheck(&x, quadra_onto_resolve(&x, opt(&a, "--tag")), 200);
+      qj *r = quadra_ontology_recheck(&x, quadra_ontology_resolve(&x, opt(&a, "--tag")), 200);
       out_json(&x, r);
       return finish(app, &x, qj_gb(r, "ok") ? 0 : 3);
     }
     if (!strcmp(action, "apply")) {
-      quadra_pinned *want = quadra_onto_resolve(&x, 0);
-      quadra_pinned *act = quadra_onto_active(app);
+      quadra_pinned *want = quadra_ontology_resolve(&x, 0);
+      quadra_pinned *act = quadra_ontology_active(app);
       qj *o = qj_obj(&x.a);
       if (act && qj_eq(quadra_pinned_key(&x, act), quadra_pinned_key(&x, want))) {
         qj_set(o, "applied", qj_bool(&x.a, 0));
@@ -427,7 +427,7 @@ int main(int argc, char **argv) {
         return finish(app, &x, 0);
       }
       qj *r;
-      if (act) r = quadra_onto_recheck(&x, want, 200);
+      if (act) r = quadra_ontology_recheck(&x, want, 200);
       else {
         r = qj_obj(&x.a);
         qj_set(r, "ok", qj_bool(&x.a, 1));
@@ -438,7 +438,7 @@ int main(int argc, char **argv) {
         out_json(&x, r);
         return finish(app, &x, 3);
       }
-      long long v = quadra_onto_apply(&x, want, r);
+      long long v = quadra_ontology_apply(&x, want, r);
       qj_set(o, "applied", qj_bool(&x.a, 1));
       qj_set(o, "version", qj_int(&x.a, v));
       qj_set(o, "report", r);

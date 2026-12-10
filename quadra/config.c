@@ -46,8 +46,8 @@ static quadra_reg *reg_clone_n(quadra_config *c, int extra) {
   n->by_iri = obj_clone(&c->a, o ? o->by_iri : 0, extra);
   if (o) {
     n->prefixes = o->prefixes;
-    n->onto_ns = o->onto_ns;
-  } else n->onto_ns = qj_arr(&c->a);
+    n->ontology_ns = o->ontology_ns;
+  } else n->ontology_ns = qj_arr(&c->a);
   return n;
 }
 
@@ -219,10 +219,10 @@ void quadra_cfg_add_prefixes(quadra_config *c, const qj *pairs) {
   pthread_mutex_unlock(&c->mu);
 }
 
-void quadra_cfg_set_onto_ns(quadra_config *c, const qj *ns) {
+void quadra_cfg_set_ontology_ns(quadra_config *c, const qj *ns) {
   pthread_mutex_lock(&c->mu);
   quadra_reg *r = reg_clone(c);
-  r->onto_ns = qj_copy(&c->a, ns);
+  r->ontology_ns = qj_copy(&c->a, ns);
   reg_publish(c, r);
   pthread_mutex_unlock(&c->mu);
 }
@@ -390,7 +390,7 @@ qj *quadra_cfg_mcp_for(quadra_config *c, quadra_arena *a, const qj *p) {
 
 int quadra_cfg_in_ontology(quadra_config *c, const char *iri) {
   qj *n;
-  QJ_EACH(i, n, quadra_cfg_reg(c)->onto_ns) if (quadra_starts(iri, qj_s(n))) return 1;
+  QJ_EACH(i, n, quadra_cfg_reg(c)->ontology_ns) if (quadra_starts(iri, qj_s(n))) return 1;
   return 0;
 }
 
@@ -607,7 +607,7 @@ quadra_config *quadra_config_parse(const char *text0, const char *path, quadra_e
   quadra_reg *r = quadra_zalloc(a, sizeof *r);
   r->graphs = qj_obj(a);
   r->by_iri = qj_obj(a);
-  r->onto_ns = qj_arr(a);
+  r->ontology_ns = qj_arr(a);
   r->prefixes = quadra_prefixes_make(a, pp, nn);
   c->reg = r;
   c->ns_sorted = qj_copy(a, c->namespaces);

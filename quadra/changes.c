@@ -792,9 +792,9 @@ quadra_eval quadra_cs_evaluate(quadra_ctx *x, const char *text, const qj *person
   qj *rl = rules_check(x, ev.res, person);
   int nr = rl->n;
   qj_push(checks, check(x, "Rules", nr > 0, nr ? quadra_printf(A_, "%d rule failure%s", nr, nr > 1 ? "s" : "") : "Rules pass", rl));
-  if (quadra_onto_active(x->app)) {
+  if (quadra_ontology_active(x->app)) {
     qj *allow = qj_get(CFG->ontology, "allow");
-    qj *ov = quadra_onto_check_edits(x, qj_get(ev.res, "edits"), allow);
+    qj *ov = quadra_ontology_check_edits(x, qj_get(ev.res, "edits"), allow);
     int no = ov->n;
     qj_push(checks, check(x, "Ontology", no > 0,
                           no ? quadra_printf(A_, "%d term%s outside the pinned ontology", no, no > 1 ? "s" : "") : "Terms defined in the pinned ontology", ov));
@@ -817,7 +817,7 @@ static void refuse(quadra_ctx *x, const qj *checks, const char *action) {
     qj *o = check(x, "Rules", 1, "Ontology graphs are read-only", og);
     qj_push(hard, o);
   }
-  if (!strcmp(action, "importRdf") && quadra_onto_active(x->app))
+  if (!strcmp(action, "importRdf") && quadra_ontology_active(x->app))
     QJ_EACH(i, c, checks) if (!strcmp(S(c, "name"), "SHACL") && !strcmp(S(c, "state"), "failure")) qj_push(hard, c);
   if (!hard->n) return;
   quadra_buf b = {0};
@@ -1695,7 +1695,7 @@ qj *quadra_cs_migrate(quadra_ctx *x, const qj *items, const qj *person, int reco
       text = S(it, "update");
       action = "sparqlUpdate";
     }
-    if (quadra_onto_active(x->app)) {
+    if (quadra_ontology_active(x->app)) {
       quadra_eval ev = quadra_cs_evaluate(x, text, sp, "additive");
       qj *bad = qj_arr(A_), *c;
       QJ_EACH(k, c, ev.checks) if (!strcmp(S(c, "state"), "failure")) qj_push(bad, c);

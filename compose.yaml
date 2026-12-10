@@ -7,7 +7,7 @@ x-server: &server
   restart: unless-stopped
 
 x-env: &env
-  ONTO_PG_URL: postgresql://onto:onto@postgres:5432/onto
+  QUADRA_PG_URL: postgresql://onto:onto@postgres:5432/onto
   DGS_ONTOLOGY_REPOS: /data/ontologies
   DGS_ONTOLOGY_CACHE: /data/ontology-cache
   DGS_ARTIFACTS: /data/artifacts

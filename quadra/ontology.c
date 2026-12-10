@@ -507,11 +507,11 @@ static quadra_pinned *resolve_cfg(quadra_ctx *x, const qj *co, const char *ref) 
   return p;
 }
 
-quadra_pinned *quadra_onto_resolve(quadra_ctx *x, const char *ref) { return resolve_cfg(x, CFG->ontology, ref); }
+quadra_pinned *quadra_ontology_resolve(quadra_ctx *x, const char *ref) { return resolve_cfg(x, CFG->ontology, ref); }
 
-int quadra_onto_on(quadra_app *app) { return app->cfg->ontology != 0; }
+int quadra_ontology_on(quadra_app *app) { return app->cfg->ontology != 0; }
 
-quadra_pinned *quadra_onto_active(quadra_app *app) {
+quadra_pinned *quadra_ontology_active(quadra_app *app) {
   if (!app->onto) return 0;
   pthread_mutex_lock(&app->onto->mu);
   quadra_pinned *p = app->onto->active;
@@ -539,7 +539,7 @@ static void register_graphs(quadra_ctx *x, quadra_pinned *p) {
     if (*p->parts[i].ns) qj_push(ns, qj_str(A_, p->parts[i].ns));
   }
   quadra_cfg_add_prefixes(CFG, pairs);
-  quadra_cfg_set_onto_ns(CFG, ns);
+  quadra_cfg_set_ontology_ns(CFG, ns);
   for (int i = 0; i < p->n; i++) {
     qj *ex = qj_obj(A_);
     qj_set(ex, "read_only", qj_bool(A_, 1));
@@ -639,8 +639,8 @@ qj *quadra_pinned_check_edits(quadra_ctx *x, quadra_pinned *p, const qj *edits, 
   return out;
 }
 
-qj *quadra_onto_check_edits(quadra_ctx *x, const qj *edits, const qj *extra_allow) {
-  quadra_pinned *p = quadra_onto_active(x->app);
+qj *quadra_ontology_check_edits(quadra_ctx *x, const qj *edits, const qj *extra_allow) {
+  quadra_pinned *p = quadra_ontology_active(x->app);
   return p ? quadra_pinned_check_edits(x, p, edits, extra_allow) : qj_arr(A_);
 }
 
@@ -669,7 +669,7 @@ static int und_cmp(const void *a, const void *b) {
   return strcmp(qj_gs(x, "term"), qj_gs(y, "term"));
 }
 
-qj *quadra_onto_recheck(quadra_ctx *x, quadra_pinned *p, int limit) {
+qj *quadra_ontology_recheck(quadra_ctx *x, quadra_pinned *p, int limit) {
   quadra_reg *rg = quadra_cfg_reg(CFG);
   quadra_buf f = {0};
   int ng = 0;
@@ -768,7 +768,7 @@ qj *quadra_onto_recheck(quadra_ctx *x, quadra_pinned *p, int limit) {
   return out;
 }
 
-long long quadra_onto_apply(quadra_ctx *x, quadra_pinned *p, const qj *report) {
+long long quadra_ontology_apply(quadra_ctx *x, quadra_pinned *p, const qj *report) {
   register_graphs(x, p);
   qj *old = Q0(x, "select * from ontology_pin");
   quadra_buf parts = {0};
@@ -865,7 +865,7 @@ static const char *SCHEMA_SQL =
     "applied boolean not null default false);"
     "create table if not exists data_graph (key text primary key, kind text not null, created_by text not null, at timestamptz not null);";
 
-void quadra_onto_start(quadra_ctx *x) {
+void quadra_ontology_start(quadra_ctx *x) {
   quadra_app *app = x->app;
   if (!app->onto) {
     quadra_onto *o = calloc(1, sizeof *o);
@@ -885,7 +885,7 @@ void quadra_onto_start(quadra_ctx *x) {
   QJ_EACH(i, r, Q0(x, "select key from data_graph")) if (quadra_cfg_dynamic_key(CFG, qj_gs(r, "key"))) qj_push(addg, qj_get(r, "key"));
   quadra_cfg_add_graphs(CFG, addg);
   if (!CFG->ontology) return;
-  quadra_pinned *desired = quadra_onto_resolve(x, 0);
+  quadra_pinned *desired = quadra_ontology_resolve(x, 0);
   qj *rows = Q0(x, "select * from ontology_pin order by name");
   QJ_EACH(i, r, rows) {
     qj *ex = qj_obj(A_);
@@ -916,8 +916,8 @@ void quadra_onto_start(quadra_ctx *x) {
   qj *report;
   if (qj_len(rows)) {
     set_active(x, stored(x, rows));
-    register_graphs(x, quadra_onto_active(x->app));
-    report = quadra_onto_recheck(x, desired, 200);
+    register_graphs(x, quadra_ontology_active(x->app));
+    report = quadra_ontology_recheck(x, desired, 200);
   } else {
     report = qj_obj(A_);
     qj_set(report, "ok", qj_bool(A_, 1));
@@ -925,7 +925,7 @@ void quadra_onto_start(quadra_ctx *x) {
     qj_set(report, "shacl", qj_arr(A_));
   }
   if (qj_gb(report, "ok") || x->app->force_pin) {
-    quadra_onto_apply(x, desired, report);
+    quadra_ontology_apply(x, desired, report);
     return;
   }
   X(x, "insert into ontology_check (at, target, report) values ($1::timestamptz, $2::jsonb, $3::jsonb)", quadra_now(x), qj_text(A_, quadra_pinned_view(x, desired)),
@@ -935,7 +935,7 @@ void quadra_onto_start(quadra_ctx *x) {
   quadra_ix_catch_up(x);
 }
 
-qj *quadra_onto_view(quadra_ctx *x) {
+qj *quadra_ontology_view(quadra_ctx *x) {
   int on = CFG->ontology != 0;
   qj *rows = Q0(x, "select * from ontology_pin order by upper, name");
   qj *last = Q10(x, "select * from ontology_check order by id desc limit 1");
@@ -948,7 +948,7 @@ qj *quadra_onto_view(quadra_ctx *x) {
     qj_set(o, "config", c);
   } else qj_set(o, "config", qj_null(A_));
   qj_set(o, "pins", rows);
-  quadra_pinned *p = quadra_onto_active(x->app);
+  quadra_pinned *p = quadra_ontology_active(x->app);
   if (p) {
     qj *t = qj_obj(A_);
     qj_set(t, "classes", qj_int(A_, (long long)p->classes.n));

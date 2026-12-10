@@ -1404,7 +1404,7 @@ async function mcp_tool(url, token, name, args, ...flags) {
   const lines = [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "pilot", version: "1" } } },
     { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }];
   const [exe, a] = mcp_cmd();
-  const p = await wait_for(run([exe, ...a, ...flags], { cwd: ROOT, env: { ...process.env, ONTO_URL: url, ONTO_TOKEN: token }, input: lines.map((x) => JSON.stringify(x) + "\n").join("") }), 30);
+  const p = await wait_for(run([exe, ...a, ...flags], { cwd: ROOT, env: { ...process.env, QUADRA_URL: url, QUADRA_TOKEN: token }, input: lines.map((x) => JSON.stringify(x) + "\n").join("") }), 30);
   const out = p.stdout, err = p.stderr;
   for (const ln of splitlines(out)) {
     let m;
@@ -1427,9 +1427,9 @@ async function mcp_tool(url, token, name, args, ...flags) {
 
 async function mcp_over(url, env) {
   const lines = [{ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "pilot", version: "1" } } },
-    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "onto_audit", arguments: {} } }];
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "quadra_audit", arguments: {} } }];
   const [exe, args] = mcp_cmd();
-  const p = await wait_for(run([exe, ...args], { cwd: ROOT, env: { ...env, ONTO_URL: url, ONTO_TOKEN: "pilot-tls" }, input: lines.map((x) => JSON.stringify(x) + "\n").join("") }), 30);
+  const p = await wait_for(run([exe, ...args], { cwd: ROOT, env: { ...env, QUADRA_URL: url, QUADRA_TOKEN: "pilot-tls" }, input: lines.map((x) => JSON.stringify(x) + "\n").join("") }), 30);
   const out = p.stdout, err = p.stderr;
   let first = {};
   for (const ln of splitlines(out + "\n" + err)) {
@@ -1549,7 +1549,7 @@ async function g_vecmem(db) {
   const repl = `embeddings:\n  url: http://127.0.0.1:${emb.address().port}/v1\n  model: mem-768\n  dim: ${dim}\n  document_prefix: ""\n  query_prefix: ""\n`;
   src = src.replace(/embeddings:\n(  .*\n)+/g, () => repl);
   write(cfg, src);
-  const env = { ...process.env, ONTO_PG_URL: db };
+  const env = { ...process.env, QUADRA_PG_URL: db };
   delete env.QUADRA_EMBED_MODEL;
   const base = ["--schema", "vecmem", "--config", cfg];
   try {
@@ -1949,7 +1949,7 @@ async function g_detail(browser, base, A) {
   const lined = (v.lines ?? []).map((i) => c8.edits[i]);
   check(truthy(lined) && lined.every((e) => e.s === v.focus), "detail: violation lines point at the focus node's facts");
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -2046,7 +2046,7 @@ async function g_detail(browser, base, A) {
   check((await pg.isVisible(".vrow")) && (await pg.isVisible(".dhead")), "detail: versions row keeps list and diff");
   await ctx.close();
   const m = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await m.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await m.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const mp = await m.newPage();
   await nav(mp, base, "/changesets?state=all", "changesets");
   check((await mp.isVisible(".csrow")) && !(await mp.isVisible("#det")), "detail: narrow shows list only");
@@ -2069,7 +2069,7 @@ async function g_fmt(browser, base, A) {
   check(!raw.trim().includes("\n") && raw.includes("<http://www.w3.org/2000/01/rdf-schema#label>"), "fmt: stored update text unchanged");
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -2103,7 +2103,7 @@ async function g_fmt(browser, base, A) {
   check(hl[0] === hl[1] + "\n" && (await pg.locator("#hl .hl-k").count()) > 0 && (await pg.locator("#hl .hl-v").count()) > 0, "fmt: query editor highlighted, text identical");
   check(!truthy(errs), `fmt: no page errors ${pyrepr(errs.slice(0, 2))}`);
   const m = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await m.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await m.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const mp = await m.newPage();
   await nav(mp, base, "/changesets/CS-8", "changesets");
   await mp.click("#det details.upd summary");
@@ -2118,7 +2118,7 @@ const QBACK_Q = "SELECT ?s ?l WHERE { ?s <http://www.w3.org/2000/01/rdf-schema#l
 
 async function g_sclear(browser, base) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -2183,7 +2183,7 @@ async function g_sclear(browser, base) {
 
 async function g_inst(browser, base) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -2324,7 +2324,7 @@ async function g_vdiff(browser, base, A, db) {
   const errs = [];
   for (const [w, h] of [[1440, 900], [390, 844]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
-    await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
     const pg = await ctx.newPage();
     pg.on("pageerror", (e) => errs.push(e.message));
     await nav(pg, base, "/versions?a=0&b=1", "versions");
@@ -2384,7 +2384,7 @@ async function g_rowclick(browser, base) {
 
   for (const [w, h] of [[1440, 900], [1024, 768]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
-    await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
     const pg = await ctx.newPage();
     pg.on("pageerror", (e) => errs.push(e.message));
     await nav(pg, base, "/search?q=rail", "search");
@@ -2429,7 +2429,7 @@ async function g_approve(A, base) {
       check(r.status_code === 201 && c.status === "proposed", `approve ${w}: proposed ${r.status_code}`);
       const h0 = (await j(await tb.get("/api/session"))).head;
       const ctx = await browser.newContext({ viewport: { width: w, height: h } });
-      await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+      await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
       const pg = await ctx.newPage();
       pg.on("pageerror", (e) => errs.push(e.message));
       await nav(pg, base, `/approvals/${c.ref}`, "approvals");
@@ -2516,7 +2516,7 @@ async function g_termload(browser, base, A) {
   check(pv.label === t.label && truthy(pv.types) && 0 < pv.facts.length && pv.facts.length <= 6 && "has_instances" in pv && "watching" in pv
     && !pv.facts.some((f) => ["rdf:type", "rdfs:label"].includes(f.p.qname)), "termload: preview is term row, types and a few facts");
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -2669,7 +2669,7 @@ async function g_terms(browser, base, A, db = null) {
   check(truthy(none) && eq(mr.total, Math.min(none.n + mix.n, mr.cap)), `terms: (none) combines with a namespace (${pyrepr(mr?.total)} vs ${truthy(none) ? none.n : 0}+${mix.n})`);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 520 } });
   ctx.setDefaultTimeout(8000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -2790,7 +2790,7 @@ async function terms_text(browser, base, w, h, theme) {
   const tag = `${w} ${theme}`;
   const ctx = await browser.newContext({ viewport: { width: w, height: h } });
   ctx.setDefaultTimeout(8000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   await ctx.addInitScript(`try { localStorage.setItem('quadra.theme', '${theme}') } catch (_) {}`);
   const pg = await ctx.newPage();
   const errs = [];
@@ -2839,7 +2839,7 @@ async function terms_inst(browser, base, cls, label, w, h, theme) {
   const tag = `${w} ${theme}`;
   const ctx = await browser.newContext({ viewport: { width: w, height: h } });
   ctx.setDefaultTimeout(8000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   await ctx.addInitScript(`try { localStorage.setItem('quadra.theme', '${theme}') } catch (_) {}`);
   const pg = await ctx.newPage();
   const errs = [];
@@ -2883,7 +2883,7 @@ async function g_selects(browser, base) {
   const seen = new Set();
   for (const [w, h] of [[1440, 900], [390, 844]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
-    await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
     const pg = await ctx.newPage();
     for (const [name, path_, ready, extra] of views) {
       await nav(pg, base, path_, ready);
@@ -2912,7 +2912,7 @@ async function g_selects(browser, base) {
 
 async function g_qback(browser, base) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -2990,7 +2990,7 @@ async function g_qback(browser, base) {
 
 async function g_offline(browser, base) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   await nav(pg, base, "/audit", "audit");
   let s = await seq(pg);
@@ -3042,7 +3042,7 @@ async function g_busy(browser, base, A, db) {
 
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   ctx.setDefaultTimeout(8000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -3156,7 +3156,7 @@ async function g_nav(browser, base, A) {
   const one = async (w, h, theme) => {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
     ctx.setDefaultTimeout(8000);
-    await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
     await ctx.addInitScript(`if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.setItem('quadra.theme', '${theme}'); }`);
     const pg = await ctx.newPage();
     const errs = [];
@@ -3249,7 +3249,7 @@ async function g_account(browser, base, env) {
   const fixture = async (w, h, theme) => {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
     ctx.setDefaultTimeout(8000);
-    await ctx.addCookies([{ name: "onto_token", value: "dev-steward2", url: base }]);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-steward2", url: base }]);
     await ctx.addInitScript(`if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.setItem('quadra.theme', '${theme}'); }`);
     const pg = await ctx.newPage();
     const errs = [];
@@ -3358,7 +3358,7 @@ async function g_account(browser, base, env) {
 async function g_narrow(browser, base, A) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   ctx.setDefaultTimeout(8000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(e.message));
@@ -3390,7 +3390,7 @@ async function g_narrow(browser, base, A) {
     check(sw <= 392, `narrow: ${path_} fits (${sw})`);
   }
   const ctx2 = await browser.newContext({ viewport: { width: 1024, height: 768 } });
-  await ctx2.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx2.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const p2 = await ctx2.newPage();
   await nav(p2, base, "/search?q=rail", "search");
   check(!(await p2.isVisible("#preview")) && (await p2.isVisible(".facets")), "1024: preview drops, facets stay");
@@ -3401,7 +3401,7 @@ async function g_narrow(browser, base, A) {
 
 async function g_mcp(base) {
   const tools_for = async (token, env = {}) => {
-    const e = { ...process.env, ONTO_URL: base, ONTO_TOKEN: token, ...env };
+    const e = { ...process.env, QUADRA_URL: base, QUADRA_TOKEN: token, ...env };
     const params = { command: mcp_cmd()[0], args: mcp_cmd()[1], env: e, cwd: ROOT };
     return params;
   };
@@ -3413,65 +3413,65 @@ async function g_mcp(base) {
     try {
       await s.initialize();
       const names = new Set((await s.list_tools()).tools.map((t) => t.name));
-      check(names.has("onto_sparql_update") && names.has("onto_rule_change"), "mcp: steward gets SPARQL Update and rule changes");
-      let res = await s.call_tool("onto_sparql_update", { update: 'INSERT DATA { GRAPH <https://example.org/fw/graph/feature/moda> { <https://example.org/fw/moda/rail-switch> <http://www.w3.org/2004/02/skos/core#note> "mcp" } }' });
+      check(names.has("quadra_sparql_update") && names.has("quadra_rule_change"), "mcp: steward gets SPARQL Update and rule changes");
+      let res = await s.call_tool("quadra_sparql_update", { update: 'INSERT DATA { GRAPH <https://example.org/fw/graph/feature/moda> { <https://example.org/fw/moda/rail-switch> <http://www.w3.org/2004/02/skos/core#note> "mcp" } }' });
       let data = JSON.parse(res.content[0].text);
-      check(data?.status === "proposed" && eq(data?.adds, 1), "mcp: onto_sparql_update makes a change set");
+      check(data?.status === "proposed" && eq(data?.adds, 1), "mcp: quadra_sparql_update makes a change set");
       cs_mcp = data?.ref ?? null;
-      check(["onto_release", "onto_audit", "onto_admin_reset", "onto_approve", "onto_rule"].every((x) => names.has(x)) && names.size >= 50, `mcp: steward gets every op (${names.size})`);
-      res = await s.call_tool("onto_changeset_status", { changeset: "CS-8" });
+      check(["quadra_release", "quadra_audit", "quadra_admin_reset", "quadra_approve", "quadra_rule"].every((x) => names.has(x)) && names.size >= 50, `mcp: steward gets every op (${names.size})`);
+      res = await s.call_tool("quadra_changeset_status", { changeset: "CS-8" });
       const v8 = (JSON.parse(res.content[0].text).checks ?? []).filter((c) => c.name === "SHACL").flatMap((c) => c.details ?? []);
       check(truthy(v8) && ["focus", "path", "constraint", "shape", "message", "lines"].every((k) => truthy(v8[0]?.[k])), `mcp: change set status lists shape violations (${pyrepr(v8.slice(0, 1))})`);
-      res = await s.call_tool("onto_audit", { kind: "agent" });
-      check(py_in("items", JSON.parse(res.content[0].text)), "mcp: onto_audit");
+      res = await s.call_tool("quadra_audit", { kind: "agent" });
+      check(py_in("items", JSON.parse(res.content[0].text)), "mcp: quadra_audit");
       for (const [args, param] of [[{ from_version: 0, to_version: 99999 }, "to"], [{ from_version: -1, to_version: 1 }, "from"], [{ from_version: 0, to_version: 1, after: "zz" }, "after"],
         [{ from_version: 0, to_version: 1, size: 0 }, "size"]]) {
-        res = await s.call_tool("onto_diff", args);
+        res = await s.call_tool("quadra_diff", args);
         data = JSON.parse(res.content[0].text);
-        check(!truthy(res.isError) && truthy(data?.error) && data?.param === param, `mcp: onto_diff ${pyrepr(args)} -> error param=${param} (${pyrepr(data)})`);
+        check(!truthy(res.isError) && truthy(data?.error) && data?.param === param, `mcp: quadra_diff ${pyrepr(args)} -> error param=${param} (${pyrepr(data)})`);
       }
-      res = await s.call_tool("onto_diff", { from_version: "x", to_version: 1 });
-      check(truthy(res.isError) && res.content[0].text.includes("from_version"), `mcp: onto_diff non-integer version refused (${res.content[0].text.slice(0, 120)})`);
-      res = await s.call_tool("onto_diff", { from_version: 0, to_version: 1, size: 5 });
+      res = await s.call_tool("quadra_diff", { from_version: "x", to_version: 1 });
+      check(truthy(res.isError) && res.content[0].text.includes("from_version"), `mcp: quadra_diff non-integer version refused (${res.content[0].text.slice(0, 120)})`);
+      res = await s.call_tool("quadra_diff", { from_version: 0, to_version: 1, size: 5 });
       data = JSON.parse(res.content[0].text);
-      check(py_in("items", data) && data.items.length <= 5, "mcp: onto_diff pages");
+      check(py_in("items", data) && data.items.length <= 5, "mcp: quadra_diff pages");
     } finally {
       await s.close();
     }
   }
 
-  params = await tools_for("dev-moda-fw-agent", { ONTO_MODEL: "pilot-mcp", ONTO_PROMPT_HASH: "feed01" });
+  params = await tools_for("dev-moda-fw-agent", { QUADRA_MODEL: "pilot-mcp", QUADRA_PROMPT_HASH: "feed01" });
   {
     const s = await mcp_session(params);
     try {
       await s.initialize();
       const names = new Set((await s.list_tools()).tools.map((t) => t.name));
-      check(names.has("onto_sparql") && names.has("onto_propose") && !names.has("onto_sparql_update") && !names.has("onto_rule_change"),
+      check(names.has("quadra_sparql") && names.has("quadra_propose") && !names.has("quadra_sparql_update") && !names.has("quadra_rule_change"),
         "mcp: agent tools follow config, SPARQL Update off");
-      check(["onto_approve", "onto_reject", "onto_revert", "onto_versions", "onto_rules", "onto_amend"].every((x) => names.has(x))
-        && !["onto_release", "onto_admin_reset", "onto_migrate", "onto_audit"].some((x) => names.has(x)), "mcp: agent role list filters ops");
-      let res = await s.call_tool("onto_approve", { changeset: cs_mcp });
+      check(["quadra_approve", "quadra_reject", "quadra_revert", "quadra_versions", "quadra_rules", "quadra_amend"].every((x) => names.has(x))
+        && !["quadra_release", "quadra_admin_reset", "quadra_migrate", "quadra_audit"].some((x) => names.has(x)), "mcp: agent role list filters ops");
+      let res = await s.call_tool("quadra_approve", { changeset: cs_mcp });
       let data = JSON.parse(res.content[0].text);
       check(data?.status === "approved" && truthy(data?.waiting_on_checks) && (data?.approvals ?? []).some((a) => a.kind === "agent" && truthy(a.rule)), "mcp: agent approves under its rule");
-      res = await s.call_tool("onto_approve", { changeset: "CS-6" });
+      res = await s.call_tool("quadra_approve", { changeset: "CS-6" });
       data = JSON.parse(res.content[0].text);
       check((data?.error ?? "").includes("Register DB"), "mcp: agent approve refused, rule named");
-      res = await s.call_tool("onto_versions", { size: 3 });
-      check(JSON.parse(res.content[0].text).items.length === 3, "mcp: onto_versions");
-      res = await s.call_tool("onto_changesets", { state: "needs_me" });
-      check(py_in("total", JSON.parse(res.content[0].text)), "mcp: onto_changesets");
-      res = await s.call_tool("onto_search", { q: "rail", size: 3 });
+      res = await s.call_tool("quadra_versions", { size: 3 });
+      check(JSON.parse(res.content[0].text).items.length === 3, "mcp: quadra_versions");
+      res = await s.call_tool("quadra_changesets", { state: "needs_me" });
+      check(py_in("total", JSON.parse(res.content[0].text)), "mcp: quadra_changesets");
+      res = await s.call_tool("quadra_search", { q: "rail", size: 3 });
       data = JSON.parse(res.content[0].text);
-      check(data.total > 0, "mcp: onto_search");
-      res = await s.call_tool("onto_sparql", { query: "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s a <https://example.org/lifecycle/Requirement> } }" });
+      check(data.total > 0, "mcp: quadra_search");
+      res = await s.call_tool("quadra_sparql", { query: "SELECT (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s a <https://example.org/lifecycle/Requirement> } }" });
       data = JSON.parse(res.content[0].text);
-      check(data.form === "select" && parseInt(data.rows[0][0].value, 10) > 200, "mcp: onto_sparql");
-      res = await s.call_tool("onto_propose", { action: "attachSource", params: { term: "https://example.org/fw/moda/rail-switch", source: "https://example.org/fw/moda/source/rail-up-clear-gating-override" } });
+      check(data.form === "select" && parseInt(data.rows[0][0].value, 10) > 200, "mcp: quadra_sparql");
+      res = await s.call_tool("quadra_propose", { action: "attachSource", params: { term: "https://example.org/fw/moda/rail-switch", source: "https://example.org/fw/moda/source/rail-up-clear-gating-override" } });
       data = JSON.parse(res.content[0].text);
-      check(data?.author_kind === "agent" && data?.model === "pilot-mcp", "mcp: onto_propose records agent model");
-      res = await s.call_tool("onto_rules", { q: "code" });
+      check(data?.author_kind === "agent" && data?.model === "pilot-mcp", "mcp: quadra_propose records agent model");
+      res = await s.call_tool("quadra_rules", { q: "code" });
       data = JSON.parse(res.content[0].text);
-      check(data.items.some((x) => x.name === "Code links"), "mcp: onto_rules");
+      check(data.items.some((x) => x.name === "Code links"), "mcp: quadra_rules");
       const prompts = new Set((await s.list_prompts()).prompts.map((p) => p.name));
       check(prompts.has("requirements-by-spec"), "mcp: saved queries as prompts");
     } finally {
@@ -3523,7 +3523,7 @@ pf:retired owl:deprecated true .
 async function g_codelinks(base) {
   const work = path.join(SHOTS, "codelinks");
   const fw = cl_tree(work);
-  const env = { ...process.env, ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
+  const env = { ...process.env, QUADRA_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
 
   const cli = (...a) => {
     const r = run_sync(cli_cmd("code", ...a, "--repo", "pilot-fw", "--work", work), { cwd: ROOT, env });
@@ -3569,24 +3569,24 @@ async function g_codelinks(base) {
   check(Object.entries(snap).every(([p, v]) => read(path.join(work, p)) === v), "codelinks: lint leaves code and map untouched");
 
   for (const [tok, who] of [["dev-admin", "steward"], ["dev-moda-fw-agent", "agent"]]) {
-    const params = { command: mcp_cmd()[0], args: mcp_cmd()[1], env: { ...env, ONTO_URL: base, ONTO_TOKEN: tok }, cwd: ROOT };
+    const params = { command: mcp_cmd()[0], args: mcp_cmd()[1], env: { ...env, QUADRA_URL: base, QUADRA_TOKEN: tok }, cwd: ROOT };
     const s = await mcp_session(params);
     try {
       await s.initialize();
       const names = new Set((await s.list_tools()).tools.map((t) => t.name));
-      check(["onto_code_lint", "onto_code_link"].every((x) => names.has(x)), `codelinks: ${who} MCP lists onto_code_lint and onto_code_link`);
-      const res = JSON.parse((await s.call_tool("onto_code_lint", { repo: "pilot-fw", work, base: path.join(work, "base") })).content[0].text);
-      check(eq(res?.failures, []) && py_in("summary", res), `codelinks: ${who} MCP onto_code_lint matches the CLI (${pyrepr(truthy(res?.summary) ? res.summary : res?.error)})`);
+      check(["quadra_code_lint", "quadra_code_link"].every((x) => names.has(x)), `codelinks: ${who} MCP lists quadra_code_lint and quadra_code_link`);
+      const res = JSON.parse((await s.call_tool("quadra_code_lint", { repo: "pilot-fw", work, base: path.join(work, "base") })).content[0].text);
+      check(eq(res?.failures, []) && py_in("summary", res), `codelinks: ${who} MCP quadra_code_lint matches the CLI (${pyrepr(truthy(res?.summary) ? res.summary : res?.error)})`);
     } finally {
       await s.close();
     }
   }
-  const params = { command: mcp_cmd()[0], args: mcp_cmd()[1], env: { ...env, ONTO_URL: base, ONTO_TOKEN: "dev-admin" }, cwd: ROOT };
+  const params = { command: mcp_cmd()[0], args: mcp_cmd()[1], env: { ...env, QUADRA_URL: base, QUADRA_TOKEN: "dev-admin" }, cwd: ROOT };
   const s = await mcp_session(params);
   try {
     await s.initialize();
-    const res = JSON.parse((await s.call_tool("onto_code_link", { repo: "pilot-fw", work, renames: { "pf:boot": "pf:idle" } })).content[0].text);
-    check(eq((res?.renames ?? []).map((x) => [x.old, x.new]), [["pf:boot", "pf:idle"]]) && !py_in("spans", res), `codelinks: MCP onto_code_link applies an explicit rename map (${pyrepr(truthy(res?.error) ? res.error : res?.summary)})`);
+    const res = JSON.parse((await s.call_tool("quadra_code_link", { repo: "pilot-fw", work, renames: { "pf:boot": "pf:idle" } })).content[0].text);
+    check(eq((res?.renames ?? []).map((x) => [x.old, x.new]), [["pf:boot", "pf:idle"]]) && !py_in("spans", res), `codelinks: MCP quadra_code_link applies an explicit rename map (${pyrepr(truthy(res?.error) ? res.error : res?.summary)})`);
   } finally {
     await s.close();
   }
@@ -3634,7 +3634,7 @@ class Teams {
     this.cat = `http://127.0.0.1:${this.cat_port}`;
     this.fw = `http://127.0.0.1:${this.fw_port}`;
     this.ce = `http://127.0.0.1:${this.ce_port}`;
-    this.env = { ...process.env, ONTO_PG_URL: db, DGS_ONTOLOGY_REPOS: this.repos, DGS_ONTOLOGY_CACHE: path.join(SHOTS, "ontology-cache"),
+    this.env = { ...process.env, QUADRA_PG_URL: db, DGS_ONTOLOGY_REPOS: this.repos, DGS_ONTOLOGY_CACHE: path.join(SHOTS, "ontology-cache"),
       DGS_CATALOG_URL: this.cat, DGS_CATALOG_TOKEN: "pilot-catalog", DGS_PEER_TOKEN: "dev-peer",
       DGS_FIRMWARE_URL: this.fw, DGS_CE_URL: this.ce };
   }
@@ -3902,7 +3902,7 @@ async function g_teamui(T) {
   const browser = await launch();
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await ctx.addCookies([{ name: "onto_token", value: "dev-ce-lead", url: T.ce }]);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-ce-lead", url: T.ce }]);
     const pg = await ctx.newPage();
     const errs = [];
     pg.on("pageerror", (e) => errs.push(e.message));
@@ -4039,7 +4039,7 @@ async function wait_p(pg, p, after, timeout = 8000) {
 async function wb_ctx(browser, base, w, h, theme) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, acceptDownloads: true });
   ctx.setDefaultTimeout(8000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-ce-lead", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-ce-lead", url: base }]);
   await ctx.addInitScript(`if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.theme', '${theme}'); }`);
   const pg = await ctx.newPage();
   const errs = [];
@@ -4538,7 +4538,7 @@ const WBQG = "document.querySelector('#wbout .wb-graph').__qg.state()";
 async function g_wb_graph(browser, base, theme, w, h) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: w < 820 });
   ctx.setDefaultTimeout(8000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-ce-lead", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-ce-lead", url: base }]);
   await ctx.addInitScript(`if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.theme', '${theme}'); }`);
   const pg = await ctx.newPage();
   const errs = [];
@@ -4750,22 +4750,22 @@ async function g_wb(T) {
 }
 
 async function g_teammcp(T) {
-  for (const [tok, want, deny] of [["dev-ce-lead", new Set(["onto_ontology", "onto_ontology_check", "onto_graphs", "onto_catalog", "onto_sparql"]), new Set()],
-    ["dev-peer", new Set(["onto_sparql", "onto_ontology", "onto_graphs"]), new Set(["onto_propose", "onto_catalog"])]]) {
-    const e = { ...process.env, ONTO_URL: T.ce, ONTO_TOKEN: tok, ONTO_CONFIG: path.join(ROOT, "examples/two-teams/ce.yaml") };
+  for (const [tok, want, deny] of [["dev-ce-lead", new Set(["quadra_ontology", "quadra_ontology_check", "quadra_graphs", "quadra_catalog", "quadra_sparql"]), new Set()],
+    ["dev-peer", new Set(["quadra_sparql", "quadra_ontology", "quadra_graphs"]), new Set(["quadra_propose", "quadra_catalog"])]]) {
+    const e = { ...process.env, QUADRA_URL: T.ce, QUADRA_TOKEN: tok, QUADRA_CONFIG: path.join(ROOT, "examples/two-teams/ce.yaml") };
     const s = await mcp_session({ command: mcp_cmd()[0], args: mcp_cmd()[1], env: e, cwd: ROOT });
     try {
       await s.initialize();
       const names = new Set((await s.list_tools()).tools.map((t) => t.name));
       check([...want].every((x) => names.has(x)) && ![...deny].some((x) => names.has(x)), `teammcp: ${tok} tools ${pyrepr(sorted([...names].filter((x) => want.has(x) || deny.has(x))))}`);
       if (tok === "dev-ce-lead") {
-        const o = JSON.parse((await s.call_tool("onto_ontology", {})).content[0].text);
-        check(eq(new Set((o.pins ?? []).map((p) => p.name)), new Set(["ce", "upper"])), "teammcp: onto_ontology lists the pins");
-        const c = JSON.parse((await s.call_tool("onto_catalog", {})).content[0].text);
-        check(eq(new Set((c.servers ?? []).map((x) => x.server)), new Set(["ce", "firmware"])), "teammcp: onto_catalog lists both servers");
-        const k = JSON.parse((await s.call_tool("onto_ontology_check", { tag: "v1.1.0" })).content[0].text);
-        check(k.ok === false && k.undefined_total === 1, `teammcp: onto_ontology_check dry-runs a tag ${pyrepr(k).slice(0, 200)}`);
-        const q = JSON.parse((await s.call_tool("onto_sparql", { query: FED_Q.replace("%s", T.fw + "/sparql") })).content[0].text);
+        const o = JSON.parse((await s.call_tool("quadra_ontology", {})).content[0].text);
+        check(eq(new Set((o.pins ?? []).map((p) => p.name)), new Set(["ce", "upper"])), "teammcp: quadra_ontology lists the pins");
+        const c = JSON.parse((await s.call_tool("quadra_catalog", {})).content[0].text);
+        check(eq(new Set((c.servers ?? []).map((x) => x.server)), new Set(["ce", "firmware"])), "teammcp: quadra_catalog lists both servers");
+        const k = JSON.parse((await s.call_tool("quadra_ontology_check", { tag: "v1.1.0" })).content[0].text);
+        check(k.ok === false && k.undefined_total === 1, `teammcp: quadra_ontology_check dry-runs a tag ${pyrepr(k).slice(0, 200)}`);
+        const q = JSON.parse((await s.call_tool("quadra_sparql", { query: FED_Q.replace("%s", T.fw + "/sparql") })).content[0].text);
         check(("rows" in q ? q.rows : (q.results?.bindings ?? [])).length === 5, `teammcp: agents run federated SPARQL ${pyrepr(q).slice(0, 200)}`);
       }
     } finally {
@@ -5007,7 +5007,7 @@ class Bulk {
     this.port = free_port(port);
     this.base = `http://127.0.0.1:${this.port}`;
     this.dir = path.join(SHOTS, "bulk");
-    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_SCHEMA: "pilot_bulk", ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
+    this.env = { ...process.env, QUADRA_PG_URL: db, QUADRA_SCHEMA: "pilot_bulk", QUADRA_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
     this.proc = null;
   }
 
@@ -5441,7 +5441,7 @@ class GView {
     this.base = `http://127.0.0.1:${this.port}`;
     this.ebase = `http://127.0.0.1:${this.eport}`;
     this.dir = path.join(SHOTS, "gview");
-    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
+    this.env = { ...process.env, QUADRA_PG_URL: db, QUADRA_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
     this.procs = [];
   }
 
@@ -5520,7 +5520,7 @@ class GView {
 async function gv_ctx(browser, base, w, h, theme) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h } });
   ctx.setDefaultTimeout(8000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   await ctx.addInitScript(`if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.theme', '${theme}'); }`);
   const pg = await ctx.newPage();
   const errs = [];
@@ -6521,7 +6521,7 @@ class Counts {
     this.base = `http://127.0.0.1:${this.port}`;
     this.schema = "pilot_counts";
     this.log = path.join(SHOTS, "server-counts.log");
-    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
+    this.env = { ...process.env, QUADRA_PG_URL: db, QUADRA_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
     this.proc = null;
   }
 
@@ -6649,7 +6649,7 @@ async function g_counts(K) {
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     ctx.setDefaultTimeout(8000);
-    await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: K.base }]);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: K.base }]);
     const pg = await ctx.newPage();
     const errs = [], qs = [];
     pg.on("pageerror", (e) => errs.push(e.message));
@@ -6771,7 +6771,7 @@ class GvScale {
     this.port = free_port(port);
     this.base = `http://127.0.0.1:${this.port}`;
     this.dir = path.join(SHOTS, "gvs");
-    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG), QUADRA_SLOW_MS: "500" };
+    this.env = { ...process.env, QUADRA_PG_URL: db, QUADRA_CONFIG: path.join(ROOT, FIXTURE_CONFIG), QUADRA_SLOW_MS: "500" };
     this.proc = null;
     this.reqs = [];
   }
@@ -6816,7 +6816,7 @@ class GvScale {
 async function gvs_page(browser, G, ver = null, w = 1440, h = 900) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h } });
   ctx.setDefaultTimeout(30000);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: G.base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: G.base }]);
   const wb = truthy(ver) ? '{"ver": ' + JSON.stringify(ver) + "}" : "{}";
   await ctx.addInitScript(`if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); localStorage.setItem('quadra.wb', '${wb}'); }`);
   const pg = await ctx.newPage();
@@ -7324,7 +7324,7 @@ class TermScale {
     this.port = free_port(port);
     this.base = `http://127.0.0.1:${this.port}`;
     this.dir = path.join(SHOTS, "ts");
-    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG), QUADRA_SLOW_MS: "200" };
+    this.env = { ...process.env, QUADRA_PG_URL: db, QUADRA_CONFIG: path.join(ROOT, FIXTURE_CONFIG), QUADRA_SLOW_MS: "200" };
     this.proc = null;
   }
 
@@ -7401,7 +7401,7 @@ async function terms_scale(browser, db, port) {
     }
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     ctx.setDefaultTimeout(30000);
-    await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: S.base }]);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: S.base }]);
     const pg = await ctx.newPage();
     const errs = [], live = new Map(), reqs = [];
     pg.on("pageerror", (e) => errs.push(e.message));
@@ -7516,7 +7516,7 @@ class Vec {
     this.eport = free_port(this.port + 1);
     this.base = `http://127.0.0.1:${this.port}`;
     this.dir = path.join(SHOTS, "vec");
-    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_SCHEMA: "pilot_vec", ONTO_CONFIG: path.join(ROOT, "pilot/fixture/vectors.yaml"),
+    this.env = { ...process.env, QUADRA_PG_URL: db, QUADRA_SCHEMA: "pilot_vec", QUADRA_CONFIG: path.join(ROOT, "pilot/fixture/vectors.yaml"),
       PILOT_EMBED_URL: `http://127.0.0.1:${this.eport}/v1` };
     this.proc = this.emb = null;
   }
@@ -7822,9 +7822,9 @@ async function g_cuts(V) {
   const bad = [];
   for (const u of ["/api/terms/history", "/api/changesets", "/api/diff"]) bad.push((await C19.get(u, { params: { iri: KBT + "OLD-1" } })).status_code);
   check(eq(bad, [400, 400, 400]), `cuts: routes that cannot apply a cut refuse a request carrying one ${pyrepr(bad)}`);
-  const ms = await mcp_tool(V.base, "dev-vec-reader", "onto_search", { q: "quokka" }, "--asof", "2019-06-01");
-  const mf = await mcp_tool(V.base, "dev-vec-reader", "onto_facts", { iri: KBT + "NEW-1" }, "--asof", "2019-06-01");
-  check(ms.total === 0 && eq(mf.items, []), `cuts: MCP tools (onto_search, onto_facts) apply the client's as-of ${pyrepr(ms).slice(0, 150)} ${pyrepr(mf).slice(0, 150)}`);
+  const ms = await mcp_tool(V.base, "dev-vec-reader", "quadra_search", { q: "quokka" }, "--asof", "2019-06-01");
+  const mf = await mcp_tool(V.base, "dev-vec-reader", "quadra_facts", { iri: KBT + "NEW-1" }, "--asof", "2019-06-01");
+  check(ms.total === 0 && eq(mf.items, []), `cuts: MCP tools (quadra_search, quadra_facts) apply the client's as-of ${pyrepr(ms).slice(0, 150)} ${pyrepr(mf).slice(0, 150)}`);
   const RP = V.A.as_("dev-vec-replay", { "X-Quadra-Asof": "2019-06-01" });
   const RP0 = V.A.as_("dev-vec-replay");
   hq = { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json" };
@@ -7871,7 +7871,7 @@ const CS = "https://example.org/kb/";
 const [CSK, CSG, CSS, CSP] = [CS + "ticket/", CS + "g/", CS + "schema/", CS + "person/"];
 const CS_N = parseInt(process.env.PILOT_CS_TICKETS || "17000", 10);
 const CS_REQ_MS = parseFloat(process.env.PILOT_CS_REQ_MS || "1000");
-const CS_DB = process.env.PILOT_CS_DB || "onto_cutscale";
+const CS_DB = process.env.PILOT_CS_DB || "quadra_cutscale";
 const CS_T0 = new Date(Date.UTC(2016, 0, 1));
 const CS_SPAN = (Date.UTC(2026, 5, 30) - CS_T0.getTime()) / 1000;
 const CS_WORDS = ["rail", "droop", "resume", "hang", "fan", "clock", "gate", "reset", "thermal", "throttle", "voltage", "spike", "boot", "loop", "fuse",
@@ -7982,7 +7982,7 @@ async function g_cutscale(db) {
   const d = path.join(SHOTS, "cutscale");
   makedirs(d);
   const cfg = path.join(ROOT, "pilot/fixture/cutscale.yaml");
-  const env = { ...process.env, ONTO_PG_URL: sdb, ONTO_CONFIG: cfg, QUADRA_SLOW_MS: "500" };
+  const env = { ...process.env, QUADRA_PG_URL: sdb, QUADRA_CONFIG: cfg, QUADRA_SLOW_MS: "500" };
   const cli = (...a) => run(cli_cmd("--schema", "kb", ...a), { cwd: ROOT, env });
   const stamp = `${CS_N}:` + sha256(cs_data.toString(), 12);
 
@@ -8101,8 +8101,8 @@ async function g_cutscale(db) {
     }
     let mcp;
     try {
-      mcp = await cs_mcp(base, [["no cut", "dev-kb-reader", {}], ["cut 2018", "dev-kb-agent", { ONTO_ASOF: "2018-06-01" }],
-        ["cut 2022 + hide 200", "dev-kb-agent", { ONTO_ASOF: "2022-01-01", ONTO_HIDE: hide200 }]], iri(X + 1));
+      mcp = await cs_mcp(base, [["no cut", "dev-kb-reader", {}], ["cut 2018", "dev-kb-agent", { QUADRA_ASOF: "2018-06-01" }],
+        ["cut 2022 + hide 200", "dev-kb-agent", { QUADRA_ASOF: "2022-01-01", QUADRA_HIDE: hide200 }]], iri(X + 1));
     } catch (e) {
       mcp = new Map();
       const leaves = (x) => (x instanceof AggregateError ? x.errors.flatMap((z) => leaves(z)) : [x]);
@@ -8110,7 +8110,7 @@ async function g_cutscale(db) {
     }
     for (const [k, ms] of mcp) res.set(k, ms);
     console.log("  cutscale: median ms (max) per request");
-    const pns = [...probes.map((p) => p[0]), "mcp onto_search", "mcp onto_get", "mcp onto_facts"];
+    const pns = [...probes.map((p) => p[0]), "mcp quadra_search", "mcp quadra_get", "mcp quadra_facts"];
     console.log("  cutscale: " + ["probe".padEnd(15), ...scen.map((n) => n[0].padEnd(14))].join(" | "));
     for (const pn of pns) {
       const cells = scen.map(([n]) => (res.has(rk(n, pn)) ? `${res.get(rk(n, pn))[0].toFixed(0).padStart(7)} (${res.get(rk(n, pn))[1].toFixed(0).padStart(5)})` : "-".padEnd(14)));
@@ -8186,10 +8186,10 @@ async function cs_mcp(base, scen, term) {
   };
   const out = new Map();
   for (const [name, token, extra] of scen) {
-    const s = await mcp_session({ command: mcp_cmd()[0], args: mcp_cmd()[1], env: { ...process.env, ONTO_URL: base, ONTO_TOKEN: token, ...extra }, cwd: ROOT });
+    const s = await mcp_session({ command: mcp_cmd()[0], args: mcp_cmd()[1], env: { ...process.env, QUADRA_URL: base, QUADRA_TOKEN: token, ...extra }, cwd: ROOT });
     try {
       await s.initialize();
-      for (const [tool, args] of [["onto_search", { q: "droop", size: 20 }], ["onto_get", { iri: term }], ["onto_facts", { iri: term }]]) {
+      for (const [tool, args] of [["quadra_search", { q: "droop", size: 20 }], ["quadra_get", { iri: term }], ["quadra_facts", { iri: term }]]) {
         const ms = [];
         let res = null;
         for (const _ of range(5)) {
@@ -8263,7 +8263,7 @@ class Query {
     this.dir = path.join(SHOTS, name);
     makedirs(this.dir);
     this.config = config ? config(this.dir) : path.join(ROOT, FIXTURE_CONFIG);
-    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_SCHEMA: schema, ONTO_CONFIG: this.config };
+    this.env = { ...process.env, QUADRA_PG_URL: db, QUADRA_SCHEMA: schema, QUADRA_CONFIG: this.config };
     this.proc = null;
     this.A = null;
   }
@@ -8364,7 +8364,7 @@ async function g_qvalid(Q) {
   check(st === 400 && pyrepr(b).includes("asof"), `qvalid: a bad asof is refused ${st} ${pyrepr(b).slice(0, 120)}`);
   [st, b] = await Q.sel(`SELECT ?s WHERE { ?s <${QL}> ?l }`, undefined, { asof: "2026-07-01" }, undefined, false);
   check(st === 200 && !b.some((r) => r[0].endsWith("/Q-1")) && b.some((r) => r[0].endsWith("/Q-5")), `qvalid: the capped answer applies asof too ${pyrepr(b)}`);
-  const res = await mcp_tool(Q.base, "dev-moda-fw-agent", "onto_sparql", { query: `SELECT ?s WHERE { ?s <${QL}> ?l }`, size: 100 }, "--asof", "2026-07-01", "--hide", "CASE-3");
+  const res = await mcp_tool(Q.base, "dev-moda-fw-agent", "quadra_sparql", { query: `SELECT ?s WHERE { ?s <${QL}> ?l }`, size: 100 }, "--asof", "2026-07-01", "--hide", "CASE-3");
   const isdict = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const got = sorted((res?.rows ?? []).filter((x) => truthy(x) && isdict(x[0])).map((x) => String("iri" in x[0] ? x[0].iri : ("value" in x[0] ? x[0].value : "")).split("/").at(-1)));
   check(res?.total != null && py_in("Q-5", got) && !py_in("Q-7", got) && !py_in("Q-1", got),
@@ -8864,7 +8864,7 @@ function srv_config(d) {
   return p;
 }
 
-function lonto_files(d, ext_classes) {
+function local_ontology_files(d, ext_classes) {
   const src = path.join(ROOT, "examples", "two-teams", "ontologies");
   for (const [name, ver] of [["ce", "v1.1.0"], ["upper", "v1.0.0"]]) {
     const od = path.join(d, name);
@@ -8897,9 +8897,9 @@ class Srv {
     this.lbase = `http://127.0.0.1:${this.lport}`;
     this.cfg = srv_config(this.dir);
     this.ldir = path.join(this.dir, "lonto");
-    this.lcfg = lonto_files(this.ldir, ["Widget"]);
-    this.env = { ...process.env, ONTO_PG_URL: db };
-    delete this.env.ONTO_ENGINES;
+    this.lcfg = local_ontology_files(this.ldir, ["Widget"]);
+    this.env = { ...process.env, QUADRA_PG_URL: db };
+    delete this.env.QUADRA_ENGINES;
     this.procs = {};
     this.apis = [];
   }
@@ -9026,33 +9026,33 @@ async function g_localonto(S) {
   const first = (pins.ext ?? {}).commit;
   const tk = "https://example.org/data/ce/ticket/";
 
-  async function onto_ok(cl, cls) {
+  async function ontology_ok(cl, cls) {
     const up = `INSERT DATA { GRAPH <https://example.org/data/ce/graph/tickets> { <${tk}W-${cls}> a <https://example.org/onto/ext#${cls}> ; <http://www.w3.org/2000/01/rdf-schema#label> "w" } }`;
     const v = await j(await cl.post("/api/validate", { json: { action: "sparqlUpdate", params: { update: up } } }));
     return ((v.checks ?? []).find((x) => x.name === "Ontology") ?? {}).state;
   }
 
-  check((await onto_ok(c, "Widget")) === "success" && (await onto_ok(c, "Gadget")) === "failure", "localonto: terms from the local file are defined, others are not");
+  check((await ontology_ok(c, "Widget")) === "success" && (await ontology_ok(c, "Gadget")) === "failure", "localonto: terms from the local file are defined, others are not");
   const ttl = path.join(S.dir, "w.ttl");
   write(ttl, `<${tk}W-1> a <https://example.org/onto/ext#Widget> ; <http://www.w3.org/2000/01/rdf-schema#label> "w" .\n`);
   r = await S.cli("pilot_lonto", lc, "load", ttl, "--graph", "tickets");
   check(r.returncode === 0, `localonto: load data that uses ext:Widget ${r.stdout.slice(-200)} ${r.stderr.slice(-200)}`);
   await S.stop("lonto");
-  lonto_files(S.ldir, ["Widget", "Gadget"]);
+  local_ontology_files(S.ldir, ["Widget", "Gadget"]);
   A = await S.serve("lonto", "pilot_lonto", lc, S.lport);
   c = A.as_("dev-ce-lead");
   o = await j(await c.get("/api/ontology"));
   const second = Object.fromEntries((o.pins ?? []).map((p) => [p.name, p.commit])).ext;
-  check(truthy(second) && second !== first && !truthy(o.blocked) && (await onto_ok(c, "Gadget")) === "success",
+  check(truthy(second) && second !== first && !truthy(o.blocked) && (await ontology_ok(c, "Gadget")) === "success",
     `localonto: a regenerated file pins on restart without a commit ${first} ${second} ${pyrepr(o.blocked).slice(0, 200)}`);
   await S.stop("lonto");
-  lonto_files(S.ldir, ["Gadget"]);
+  local_ontology_files(S.ldir, ["Gadget"]);
   A = await S.serve("lonto", "pilot_lonto", lc, S.lport);
   c = A.as_("dev-ce-lead");
   o = await j(await c.get("/api/ontology"));
   const third = Object.fromEntries((o.pins ?? []).map((p) => [p.name, p.commit])).ext;
   const und = ((truthy(o.blocked) ? o.blocked : {}).undefined ?? []).map((u) => (u.term ?? "").split("#").at(-1));
-  check(third === second && eq(new Set(und), new Set(["Widget"])) && (await onto_ok(c, "Widget")) === "success",
+  check(third === second && eq(new Set(und), new Set(["Widget"])) && (await ontology_ok(c, "Widget")) === "success",
     `localonto: a file that drops a used class is held back and the stored pin stays active ${third === second ? "True" : "False"} ${pyrepr(und)}`);
   await S.stop("lonto");
   r = await S.cli("pilot_lonto", lc, "ontology", "apply", "--accept-breaking");
@@ -9207,8 +9207,8 @@ roles:
 people:
   - {id: peer, name: Peer, role: service, token: dev-auth-peer, groups: []}
 mcp:
-  contributor: {tools: ["*"], deny: [onto_config, onto_release, onto_approve], sparql_update: false}
-  steward: {tools: ["*"], deny: [onto_config], sparql_update: true}
+  contributor: {tools: ["*"], deny: [quadra_config, quadra_release, quadra_approve], sparql_update: false}
+  steward: {tools: ["*"], deny: [quadra_config], sparql_update: true}
 `;
 const FRESH_YAML = "instance: {id: fresh, name: Fresh}\n";
 const PW = "correct horse battery";
@@ -9221,8 +9221,8 @@ class AuthSrv {
     this.cfg = path.join(this.dir, "auth.yaml");
     this.fresh = path.join(this.dir, "fresh.yaml");
     for (const [p, t] of [[this.cfg, AUTH_YAML], [this.fresh, FRESH_YAML]]) write(p, t);
-    this.env = { ...process.env, ONTO_PG_URL: db };
-    for (const k of ["QUADRA_AUTH", "QUADRA_ADMIN_USER", "QUADRA_ADMIN_PASSWORD", "ONTO_ENGINES"]) delete this.env[k];
+    this.env = { ...process.env, QUADRA_PG_URL: db };
+    for (const k of ["QUADRA_AUTH", "QUADRA_ADMIN_USER", "QUADRA_ADMIN_PASSWORD", "QUADRA_ENGINES"]) delete this.env[k];
     this.port = port;
     this.procs = {};
   }
@@ -9442,7 +9442,7 @@ async function g_auth(S) {
     const mc = client();
     await login(mc, "multi", PW);
     ms = (await mc.get("/api/session")).json();
-    check(eq(ms.mcp.tools ?? null, ["*"]) && ms.mcp.sparql_update === true && eq(ms.mcp.deny ?? null, ["onto_config"]),
+    check(eq(ms.mcp.tools ?? null, ["*"]) && ms.mcp.sparql_update === true && eq(ms.mcp.deny ?? null, ["quadra_config"]),
       `auth: MCP tools merge across roles ${pyrepr(ms.mcp)}`);
     const eid = (await e1.get("/api/me/sessions")).json().items.map((x) => x.id);
     if (!eid.length) throw new Error("list index out of range");
@@ -10010,8 +10010,8 @@ class Empty {
     this.base = `http://127.0.0.1:${this.port}`;
     this.dir = path.join(SHOTS, "empty");
     this.env = {};
-    for (const [k, v] of Object.entries(process.env)) if (k !== "ONTO_CONFIG" && !k.startsWith("DGS_")) this.env[k] = v;
-    Object.assign(this.env, { ONTO_PG_URL: db, ONTO_SCHEMA: "pilot_empty" });
+    for (const [k, v] of Object.entries(process.env)) if (k !== "QUADRA_CONFIG" && !k.startsWith("DGS_")) this.env[k] = v;
+    Object.assign(this.env, { QUADRA_PG_URL: db, QUADRA_SCHEMA: "pilot_empty" });
     delete this.env.QUADRA_EMBED_MODEL;
     delete this.env.QUADRA_AUTH;
     this.proc = null;
@@ -10235,7 +10235,7 @@ class IxSrv {
     this.db = db;
     this.port = port;
     this.procs = {};
-    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_SCHEMA: "pilot_ixboot", ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
+    this.env = { ...process.env, QUADRA_PG_URL: db, QUADRA_SCHEMA: "pilot_ixboot", QUADRA_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
     delete this.env.QUADRA_IX_HOLD;
   }
 
@@ -10295,7 +10295,7 @@ async function ix_badge(browser, base, theme, w, h) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h } });
   ctx.setDefaultTimeout(8000);
   await ctx.addInitScript(`try { localStorage.setItem('quadra.theme', '${theme}') } catch (_) {}`);
-  await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: base }]);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
   const pg = await ctx.newPage();
   const errs = [];
   pg.on("pageerror", (e) => errs.push(String(e.message)));
@@ -10403,7 +10403,7 @@ async function g_ixboot(X) {
 
 async function g_ixrestart(X) {
   const repos = path.join(SHOTS, "ix-ontologies");
-  const env = { ...X.env, ONTO_SCHEMA: "pilot_ixfw", ONTO_CONFIG: path.join(ROOT, "examples/two-teams/firmware.yaml"), DGS_ONTOLOGY_REPOS: repos,
+  const env = { ...X.env, QUADRA_SCHEMA: "pilot_ixfw", QUADRA_CONFIG: path.join(ROOT, "examples/two-teams/firmware.yaml"), DGS_ONTOLOGY_REPOS: repos,
     DGS_ONTOLOGY_CACHE: path.join(SHOTS, "ix-ontology-cache"), DGS_CATALOG_URL: `http://127.0.0.1:${free_port(X.port + 50)}`, DGS_CATALOG_TOKEN: "pilot-catalog" };
   const fwdir = path.join(repos, "firmware");
   if (!(fs.existsSync(fwdir) && fs.statSync(fwdir).isDirectory())) {
@@ -10481,15 +10481,15 @@ End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.
 
 options:
   -h, --help       show this help message and exit
-  --groups GROUPS  comma-separated groups: ${all.join(", ")}; cutscale (opt-in) builds a scratch onto_cutscale DB of AMD-size dated ticket graphs, times Terms, term page, Facts and MCP with and without cuts, then drops it (PILOT_CS_KEEP=1 keeps it)
+  --groups GROUPS  comma-separated groups: ${all.join(", ")}; cutscale (opt-in) builds a scratch quadra_cutscale DB of AMD-size dated ticket graphs, times Terms, term page, Facts and MCP with and without cuts, then drops it (PILOT_CS_KEEP=1 keeps it)
   --budget BUDGET  fail when the run takes longer than this many seconds
   --port PORT      first port to try for the pilot server
-  --db DB          Postgres URL (default $ONTO_PG_URL or postgresql://onto@127.0.0.1:5498/onto)
+  --db DB          Postgres URL (default $QUADRA_PG_URL or postgresql://onto@127.0.0.1:5498/onto)
   --san            run the ASan+UBSan build of quadra; any sanitizer report fails the run`;
   let a;
   try {
     a = parseArgs({ options: { groups: { type: "string", default: all.join(",") }, budget: { type: "string", default: "60" }, port: { type: "string", default: "7381" },
-      db: { type: "string", default: process.env.ONTO_PG_URL || "postgresql://onto@127.0.0.1:5498/onto" }, san: { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false } } }).values;
+      db: { type: "string", default: process.env.QUADRA_PG_URL || "postgresql://onto@127.0.0.1:5498/onto" }, san: { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false } } }).values;
   } catch (e) {
     console.log(help);
     console.log(`pilot: error: ${e.message}`);
@@ -10538,7 +10538,7 @@ options:
     if (!groups.length) return summary(mono() - t0, a.budget + (MODE.cs_seeded ? 240 : 0));
   }
   process.env.PGGSSENCMODE ??= "disable";
-  process.env.ONTO_ENGINES ??= "2";
+  process.env.QUADRA_ENGINES ??= "2";
   if (MODE.san) {
     await run(["make", "-s", "SAN=1", "quadra"], { cwd: ROOT, check: true });
     const sdir = path.join(SHOTS, "san");
@@ -10565,7 +10565,7 @@ options:
     }
     tls_task = solo("tls", g_tls);
   }
-  const env = { ...process.env, ONTO_PG_URL: a.db, ONTO_SCHEMA: "pilot", ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
+  const env = { ...process.env, QUADRA_PG_URL: a.db, QUADRA_SCHEMA: "pilot", QUADRA_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
   if ((await run(["pg_isready", "-d", a.db])).returncode !== 0) await run(cli_cmd("db", "start", "--pg-port", String(new URL(a.db).port || 5498)), { cwd: ROOT, env, check: true });
   const tgroups = groups.filter((g) => TEAM_GROUPS.includes(g));
   let seeded = groups.some((g) => !EMPTY_GROUPS.includes(g) && !IX_GROUPS.includes(g)) ? await ensure_seed(env, a.db) : false;

@@ -23,110 +23,110 @@ static const char *SPARQL_DESC =
     "\"model=ID\" for loaded vectors of another model.";
 
 static const tool TOOLS[] = {
-    {"onto_session", "Who you are: person, role, groups, instance name, head version, counts.", "GET", "/api/session", "", T_GET},
-    {"onto_config", "Instance configuration history (board only).", "GET", "/api/config", "", T_GET},
-    {"onto_search", "Search terms by label, IRI or definition. Filters: prefix, type (class IRI), status. Returns a page of terms with facet counts.", "GET", "/api/search",
+    {"quadra_session", "Who you are: person, role, groups, instance name, head version, counts.", "GET", "/api/session", "", T_GET},
+    {"quadra_config", "Instance configuration history (board only).", "GET", "/api/config", "", T_GET},
+    {"quadra_search", "Search terms by label, IRI or definition. Filters: prefix, type (class IRI), status. Returns a page of terms with facet counts.", "GET", "/api/search",
      "q:s= prefix:s? type:s? status:s? sort:s=relevance page:i=1 size:i=20", T_GET},
-    {"onto_similar", "Terms with similar labels or definitions, for duplicate checks.", "GET", "/api/similar", "text:s limit:i=10", T_GET},
-    {"onto_get",
-     "Get one term: status, owner, redirects, its first 50 facts (facts.next pages on with onto_facts) and link (url of the stored source document in file storage, with #page=N "
+    {"quadra_similar", "Terms with similar labels or definitions, for duplicate checks.", "GET", "/api/similar", "text:s limit:i=10", T_GET},
+    {"quadra_get",
+     "Get one term: status, owner, redirects, its first 50 facts (facts.next pages on with quadra_facts) and link (url of the stored source document in file storage, with #page=N "
      "for a section; link.download.url fetches the original file when configured). Follows replacements of deprecated terms. version: number or release name.",
      "GET", "/api/terms", "iri:s version:s?", T_SPECIAL},
-    {"onto_facts", "Page through the facts of a term. direction: out or in. predicate filters to one property. after: the next cursor of the previous page.", "GET",
+    {"quadra_facts", "Page through the facts of a term. direction: out or in. predicate filters to one property. after: the next cursor of the previous page.", "GET",
      "/api/terms/facts", "iri:s direction:s=out@dir predicate:s?@pred version:s? after:s? size:i=50", T_GET},
-    {"onto_history", "Version history of one term, newest first: the versions and change sets that touched it. before: the next value of the previous page.", "GET",
+    {"quadra_history", "Version history of one term, newest first: the versions and change sets that touched it. before: the next value of the previous page.", "GET",
      "/api/terms/history", "iri:s before:i? size:i=50", T_GET},
-    {"onto_term_changesets", "Change sets that touch a term, newest first. before: the next value of the previous page.", "GET", "/api/terms/changesets",
+    {"quadra_term_changesets", "Change sets that touch a term, newest first. before: the next value of the previous page.", "GET", "/api/terms/changesets",
      "iri:s before:i? size:i=50", T_GET},
-    {"onto_resolve", "Resolve an IRI through alias redirects to its current term.", "GET", "/api/resolve", "iri:s version:s?", T_GET},
-    {"onto_impact", "Dependents of a term (incoming links, open change sets, consumers) or of a change set (changeset: CS-n).", "GET", "/api/impact",
+    {"quadra_resolve", "Resolve an IRI through alias redirects to its current term.", "GET", "/api/resolve", "iri:s version:s?", T_GET},
+    {"quadra_impact", "Dependents of a term (incoming links, open change sets, consumers) or of a change set (changeset: CS-n).", "GET", "/api/impact",
      "iri:s? changeset:s? after:s?", T_GET},
-    {"onto_schema", "Classes and properties, optionally for one module.", "GET", "/api/schema", "module:s? version:s?", T_GET},
-    {"onto_query", "Typed query. kind: term (iri), links (iri, direction in|out, predicate), instances (class), closure (iri, predicate, direction), select (patterns, filters).",
+    {"quadra_schema", "Classes and properties, optionally for one module.", "GET", "/api/schema", "module:s? version:s?", T_GET},
+    {"quadra_query", "Typed query. kind: term (iri), links (iri, direction in|out, predicate), instances (class), closure (iri, predicate, direction), select (patterns, filters).",
      "POST", "/api/typed-query", "kind:s iri:s? predicate:s? direction:s=out cls:s?@class patterns:a? filters:a? version:s?", T_POST},
-    {"onto_sparql", 0, "POST", "/api/query", "query:s version:s? changeset:s? page:i=1 size:i=100", T_POST},
-    {"onto_sparql_update", "Submit a SPARQL 1.1 Update. It becomes a change set that applies after approval. Name the graph in INSERT/DELETE templates with GRAPH.", "POST",
+    {"quadra_sparql", 0, "POST", "/api/query", "query:s version:s? changeset:s? page:i=1 size:i=100", T_POST},
+    {"quadra_sparql_update", "Submit a SPARQL 1.1 Update. It becomes a change set that applies after approval. Name the graph in INSERT/DELETE templates with GRAPH.", "POST",
      "/api/changesets", "update:s title:s? note:s=", T_SPECIAL},
-    {"onto_deprecations", "Deprecated terms with their replacements and remaining uses.", "GET", "/api/deprecations", "page:i=1", T_GET},
-    {"onto_validate", 0, "POST", "/api/validate", "action:s params:o", T_POST},
-    {"onto_propose", 0, "POST", "/api/changesets", "action:s params:o title:s? note:s= origin:o? workspace:i?", T_SPECIAL},
-    {"onto_request_promotion", "Request promotion of a team term to a central IRI. The change set copies the facts, deprecates the team term and adds a redirect.", "POST",
+    {"quadra_deprecations", "Deprecated terms with their replacements and remaining uses.", "GET", "/api/deprecations", "page:i=1", T_GET},
+    {"quadra_validate", 0, "POST", "/api/validate", "action:s params:o", T_POST},
+    {"quadra_propose", 0, "POST", "/api/changesets", "action:s params:o title:s? note:s= origin:o? workspace:i?", T_SPECIAL},
+    {"quadra_request_promotion", "Request promotion of a team term to a central IRI. The change set copies the facts, deprecates the team term and adds a redirect.", "POST",
      "/api/changesets", "term:s target:s note:s=", T_SPECIAL},
-    {"onto_changesets",
+    {"quadra_changesets",
      "List change sets. state: needs_me, open, proposed, approved, failing, applied, auto, rejected, withdrawn. Filters: author, kind, origin, prefix, graph, rule (R-n), "
      "workspace, q.",
      "GET", "/api/changesets", "state:s? author:s? kind:s? origin:s? prefix:s? graph:s? rule:s? workspace:i? q:s? page:i=1 size:i=25", T_GET},
-    {"onto_changeset_counts", "Change set counts per state.", "GET", "/api/changesets/counts", "", T_GET},
-    {"onto_changeset_status", "Status of a change set: state, approvals, checks, rules, edits.", "GET", "/api/changesets/{changeset}", "changeset:s", T_SPECIAL},
-    {"onto_approve",
+    {"quadra_changeset_counts", "Change set counts per state.", "GET", "/api/changesets/counts", "", T_GET},
+    {"quadra_changeset_status", "Status of a change set: state, approvals, checks, rules, edits.", "GET", "/api/changesets/{changeset}", "changeset:s", T_SPECIAL},
+    {"quadra_approve",
      "Approve a change set. Agents may approve only where the change set's approval rule lists them as an agent approver; the error names the rule otherwise.", "POST",
      "/api/changesets/{changeset}/approve", "changeset:s note:s=", T_POST},
-    {"onto_reject", "Reject a change set. Agents may reject only where the change set's approval rule lists them as an agent approver.", "POST",
+    {"quadra_reject", "Reject a change set. Agents may reject only where the change set's approval rule lists them as an agent approver.", "POST",
      "/api/changesets/{changeset}/reject", "changeset:s note:s=", T_POST},
-    {"onto_amend", "Amend your own open change set with new params, title or note. Approvals reset.", "POST", "/api/changesets/{changeset}/amend",
+    {"quadra_amend", "Amend your own open change set with new params, title or note. Approvals reset.", "POST", "/api/changesets/{changeset}/amend",
      "changeset:s params:o? title:s? note:s?", T_POST},
-    {"onto_withdraw", "Withdraw your own open change set.", "POST", "/api/changesets/{changeset}/withdraw", "changeset:s", T_POST},
-    {"onto_return", "Return a change set to review. Approvals reset.", "POST", "/api/changesets/{changeset}/return", "changeset:s note:s=", T_POST},
-    {"onto_revert", "Propose a change set that reverts an applied change set.", "POST", "/api/changesets/{changeset}/revert", "changeset:s", T_POST},
-    {"onto_post_check", "Post an external check result on a change set. state: pending, running, success, failure, neutral.", "POST", "/api/changesets/{changeset}/checks",
+    {"quadra_withdraw", "Withdraw your own open change set.", "POST", "/api/changesets/{changeset}/withdraw", "changeset:s", T_POST},
+    {"quadra_return", "Return a change set to review. Approvals reset.", "POST", "/api/changesets/{changeset}/return", "changeset:s note:s=", T_POST},
+    {"quadra_revert", "Propose a change set that reverts an applied change set.", "POST", "/api/changesets/{changeset}/revert", "changeset:s", T_POST},
+    {"quadra_post_check", "Post an external check result on a change set. state: pending, running, success, failure, neutral.", "POST", "/api/changesets/{changeset}/checks",
      "changeset:s name:s state:s summary:s= details_url:s=", T_POST},
-    {"onto_attach", "Attach a derived change set to an existing one; both apply together.", "POST", "/api/changesets/{changeset}/derived",
+    {"quadra_attach", "Attach a derived change set to an existing one; both apply together.", "POST", "/api/changesets/{changeset}/derived",
      "changeset:s action:s params:o title:s? note:s=", T_POST},
-    {"onto_comment", "Comment on a change set.", "POST", "/api/changesets/{changeset}/comment", "changeset:s body:s", T_POST},
-    {"onto_comments", "Newest comments on a target (a term IRI or cs:N), oldest first. before: a comment id to page back from.", "GET", "/api/comments",
+    {"quadra_comment", "Comment on a change set.", "POST", "/api/changesets/{changeset}/comment", "changeset:s body:s", T_POST},
+    {"quadra_comments", "Newest comments on a target (a term IRI or cs:N), oldest first. before: a comment id to page back from.", "GET", "/api/comments",
      "target:s before:i? limit:i=100", T_GET},
-    {"onto_comment_term", "Comment on a term.", "POST", "/api/comments", "iri:s@target body:s", T_POST},
-    {"onto_watch", "Watch or stop watching a term IRI or change set (cs:N).", "POST", "/api/watch", "target:s on:b=true", T_POST},
-    {"onto_events", "Events after a cursor (change set proposed, approved, applied, head moved). wait: seconds to wait for new events, up to 30.", "GET", "/api/events",
+    {"quadra_comment_term", "Comment on a term.", "POST", "/api/comments", "iri:s@target body:s", T_POST},
+    {"quadra_watch", "Watch or stop watching a term IRI or change set (cs:N).", "POST", "/api/watch", "target:s on:b=true", T_POST},
+    {"quadra_events", "Events after a cursor (change set proposed, approved, applied, head moved). wait: seconds to wait for new events, up to 30.", "GET", "/api/events",
      "since:i=0 changeset:s?@cs origin:s? wait:n=0", T_GET},
-    {"onto_artifact_upload", "Store a source artifact (text) and get its sha256 for importRdf or citations.", "POST", "/api/artifacts", "content:s", T_SPECIAL},
-    {"onto_artifact_get", "Read a stored artifact by sha256.", "GET", "/api/artifacts/{sha}", "sha:s", T_GET},
-    {"onto_versions", "Versions, newest first. releases: only named releases. breaking: only breaking versions. prefix: versions touching that prefix.", "GET",
+    {"quadra_artifact_upload", "Store a source artifact (text) and get its sha256 for importRdf or citations.", "POST", "/api/artifacts", "content:s", T_SPECIAL},
+    {"quadra_artifact_get", "Read a stored artifact by sha256.", "GET", "/api/artifacts/{sha}", "sha:s", T_GET},
+    {"quadra_versions", "Versions, newest first. releases: only named releases. breaking: only breaking versions. prefix: versions touching that prefix.", "GET",
      "/api/versions", "releases:b=false breaking:b=false prefix:s? page:i=1 size:i=50", T_GET},
-    {"onto_head", "Latest version number. wait_after: wait up to timeout seconds for a newer version.", "GET", "/api/versions/head", "wait_after:i? timeout:n=10", T_GET},
-    {"onto_diff", "Net fact changes between two versions, ordered by subject, one page per call; pass the returned next as after for the following page.", "GET", "/api/diff",
+    {"quadra_head", "Latest version number. wait_after: wait up to timeout seconds for a newer version.", "GET", "/api/versions/head", "wait_after:i? timeout:n=10", T_GET},
+    {"quadra_diff", "Net fact changes between two versions, ordered by subject, one page per call; pass the returned next as after for the following page.", "GET", "/api/diff",
      "from_version:i@from to_version:i@to after:s= size:i=200", T_GET},
-    {"onto_imports", "Bulk imports, one entry each, newest first. kind: quads (version, graphs, adds, retires; list its rows with onto_diff from version - 1 to version) or vectors (model and counts; list its rows with onto_import_rows).",
+    {"quadra_imports", "Bulk imports, one entry each, newest first. kind: quads (version, graphs, adds, retires; list its rows with quadra_diff from version - 1 to version) or vectors (model and counts; list its rows with quadra_import_rows).",
      "GET", "/api/imports", "kind:s? page:i=1", T_GET},
-    {"onto_import_rows", "Nodes and hashes written by one vector import; pass the returned next as after for the following page.", "GET", "/api/imports/rows",
+    {"quadra_import_rows", "Nodes and hashes written by one vector import; pass the returned next as after for the following page.", "GET", "/api/imports/rows",
      "id:i after:s? size:i=1000", T_GET},
-    {"onto_release", "Promote a version to a named release.", "POST", "/api/releases", "name:s version:i?", T_POST},
-    {"onto_workspaces", "Workspaces: groups of change sets that apply together.", "GET", "/api/workspaces", "page:i=1", T_GET},
-    {"onto_workspace_create", "Create a workspace; pass its id as workspace to onto_propose.", "POST", "/api/workspaces", "name:s", T_POST},
-    {"onto_rules", "Approval rules: per graph pattern, change class, writers, whether review is required, approver group, quorum and agent approvers.", "GET", "/api/rules",
+    {"quadra_release", "Promote a version to a named release.", "POST", "/api/releases", "name:s version:i?", T_POST},
+    {"quadra_workspaces", "Workspaces: groups of change sets that apply together.", "GET", "/api/workspaces", "page:i=1", T_GET},
+    {"quadra_workspace_create", "Create a workspace; pass its id as workspace to quadra_propose.", "POST", "/api/workspaces", "name:s", T_POST},
+    {"quadra_rules", "Approval rules: per graph pattern, change class, writers, whether review is required, approver group, quorum and agent approvers.", "GET", "/api/rules",
      "q:s? state:s? namespace:s? writer:s? approver:s? page:i=1", T_SPECIAL},
-    {"onto_rule", "One approval rule (R-n) with the change sets applied under it.", "GET", "/api/rules/{rule}", "rule:s", T_GET},
-    {"onto_rule_change",
+    {"quadra_rule", "One approval rule (R-n) with the change sets applied under it.", "GET", "/api/rules/{rule}", "rule:s", T_GET},
+    {"quadra_rule_change",
      "Propose a new or changed approval rule. The board approves rule changes. Pass id to change an existing rule (R-n). agent_approvers: agent ids or agent roles that may "
      "approve or reject under the rule.",
      "POST", "/api/changesets",
      "name:s pattern:s review_required:b=true approver_group:s? quorum:i=1 change_class:s=all writers:a? writer_kinds:a? agent_approvers:a? id:s?", T_SPECIAL},
-    {"onto_audit", "Audit log of API calls. Filters: person, kind (human, agent, service), action, result, rule.", "GET", "/api/audit",
+    {"quadra_audit", "Audit log of API calls. Filters: person, kind (human, agent, service), action, result, rule.", "GET", "/api/audit",
      "person:s? kind:s? action:s? result:s? rule:s? page:i=1", T_GET},
-    {"onto_saved_queries", "Saved SPARQL queries. scope: mine, team, agents, all.", "GET", "/api/queries", "scope:s=mine q:s?", T_GET},
-    {"onto_save_query", "Save a SPARQL query by name.", "POST", "/api/queries", "name:s body:s scope:s=", T_POST},
-    {"onto_migrate", "Board import of RDF artifacts as versions. items: [{message, files or artifacts}].", "POST", "/api/admin/migrate", "items:A", T_POST},
-    {"onto_admin_mark", "Dev instances: save a named reset point.", "POST", "/api/admin/mark", "name:s=default", T_POST},
-    {"onto_admin_reset", "Dev instances: reset to a mark or version.", "POST", "/api/admin/reset", "mark:s? to_version:i?", T_SPECIAL},
-    {"onto_admin_clock", "Dev instances: set or advance the service clock.", "POST", "/api/admin/clock", "set:s? advance_ms:i=0", T_SPECIAL},
-    {"onto_ontology",
+    {"quadra_saved_queries", "Saved SPARQL queries. scope: mine, team, agents, all.", "GET", "/api/queries", "scope:s=mine q:s?", T_GET},
+    {"quadra_save_query", "Save a SPARQL query by name.", "POST", "/api/queries", "name:s body:s scope:s=", T_POST},
+    {"quadra_migrate", "Board import of RDF artifacts as versions. items: [{message, files or artifacts}].", "POST", "/api/admin/migrate", "items:A", T_POST},
+    {"quadra_admin_mark", "Dev instances: save a named reset point.", "POST", "/api/admin/mark", "name:s=default", T_POST},
+    {"quadra_admin_reset", "Dev instances: reset to a mark or version.", "POST", "/api/admin/reset", "mark:s? to_version:i?", T_SPECIAL},
+    {"quadra_admin_clock", "Dev instances: set or advance the service clock.", "POST", "/api/admin/clock", "set:s? advance_ms:i=0", T_SPECIAL},
+    {"quadra_ontology",
      "The pinned ontology: repo, tag and commit of each ontology (domain and upper), term counts, and the last recheck of the data against a pin.", "GET", "/api/ontology", "",
      T_GET},
-    {"onto_ontology_check",
+    {"quadra_ontology_check",
      "Dry-run a tag of the configured ontology repo against the existing data: terms the data uses that the tag drops, and SHACL violations under the tag's shapes. Changes "
      "nothing.",
      "POST", "/api/ontology/check", "tag:s", T_POST},
-    {"onto_graphs", "Named graphs on this server with kind, label, triple count and whether they are read-only (ontology graphs are). Filter by kind.", "GET", "/api/graphs",
+    {"quadra_graphs", "Named graphs on this server with kind, label, triple count and whether they are read-only (ontology graphs are). Filter by kind.", "GET", "/api/graphs",
      "kind:s?", T_GET},
-    {"onto_catalog",
+    {"quadra_catalog",
      "The shared catalog: every registered server with its SPARQL endpoint, namespaces, graphs and ontology pins. Use an endpoint in SPARQL SERVICE to query another team's "
      "data.",
      "GET", "/api/catalog", "", T_GET},
-    {"onto_code_lint",
+    {"quadra_code_lint",
      "Lint generated code against an ontology version (read-only): changed lines without @fact tags, tags naming unknown, renamed or deprecated terms, stale shipping "
      "ranges, plus the repo's configured checks. Returns failures; by=code ones go back to the generator.",
      0, 0, "repo:s work:s code:s? base:s? ttl:s? tree:s? root:s?", T_SPECIAL},
-    {"onto_code_link",
+    {"quadra_code_link",
      "Link generated code to an ontology version without a model: apply the change set's renames to @fact tags, move shipping ranges across source commits by git diff "
      "(stored text and hash as fallback, else a gap), rebuild the gutter map from @fact tags.",
      0, 0, "repo:s work:s code:s? ttl:s? renames:o? from_tree:s? to_tree:s? exempt:a? root:s?", T_SPECIAL},
@@ -221,7 +221,7 @@ static qj *schema_for(quadra_arena *a, const tool *t) {
 static const char *desc_of(mcp *m, const tool *t) {
   quadra_arena *a = m->ap;
   if (t->desc) return t->desc;
-  if (!strcmp(t->name, "onto_sparql")) return SPARQL_DESC;
+  if (!strcmp(t->name, "quadra_sparql")) return SPARQL_DESC;
   qj *acts = qj_arr(a), *ia = qj_path(m->session, "instance.actions");
   static const char *gen[] = {"setValue", "addValue", "removeValue", "createTerm", "deprecate", "setStatus", "attachSource", "map", "edits", 0};
   for (int i = 0; gen[i]; i++) qj_push(acts, qj_str(a, gen[i]));
@@ -231,7 +231,7 @@ static const char *desc_of(mcp *m, const tool *t) {
   qj *v;
   QJ_EACH(i, v, acts) quadra_buf_printf(&b, "%s%s", i ? ", " : "", qj_s(v));
   const char *list = quadra_buf_take(&b, a);
-  if (!strcmp(t->name, "onto_validate"))
+  if (!strcmp(t->name, "quadra_validate"))
     return quadra_printf(a, "Run checks for an action without submitting it. Returns edits, checks, approval rules and required approvers. Actions: %s.", list);
   return quadra_printf(a, "Propose a typed action as a change set. Actions: %s. params names come from the action. workspace groups change sets that apply together.", list);
 }
@@ -241,7 +241,7 @@ static int allowed(mcp *m, const char *name) {
   int ok = 0;
   QJ_EACH(i, p, qj_get(cfg, "tools")) if (quadra_fnmatch(qj_s(p), name)) ok = 1;
   QJ_EACH(i, p, qj_get(cfg, "deny")) if (quadra_fnmatch(qj_s(p), name)) ok = 0;
-  if (!strcmp(name, "onto_sparql_update") && !qj_gb(cfg, "sparql_update")) ok = 0;
+  if (!strcmp(name, "quadra_sparql_update") && !qj_gb(cfg, "sparql_update")) ok = 0;
   return ok;
 }
 
@@ -422,52 +422,52 @@ static qj *run_tool(mcp *m, const tool *t, qj *args, int *is_error, int *text) {
     for (int i = 0; i < n; i++) {
       const char *ph = quadra_printf(a, "{%s}", ps[i].name);
       if (!v[i] || strstr(t->path, ph)) continue;
-      if ((!strcmp(t->name, "onto_versions")) && v[i]->t == QJ_BOOL) {
+      if ((!strcmp(t->name, "quadra_versions")) && v[i]->t == QJ_BOOL) {
         if (!v[i]->b) continue;
         quadra_buf_printf(&q, "%s%s=1", q.n ? "&" : "?", ps[i].target);
         continue;
       }
-      if (!strcmp(t->name, "onto_diff") && !strcmp(ps[i].name, "after") && !*val_text(a, v[i])) continue;
+      if (!strcmp(t->name, "quadra_diff") && !strcmp(ps[i].name, "after") && !*val_text(a, v[i])) continue;
       quadra_buf_printf(&q, "%s%s=%s", q.n ? "&" : "?", ps[i].target, quadra_urlenc(a, val_text(a, v[i])));
     }
     const char *full = quadra_printf(a, "%s%s", path, q.n ? q.p : "");
     quadra_buf_free(&q);
     qj *r = call(m, "GET", full, 0, 0, 0, text);
-    if (!strcmp(t->name, "onto_get") && qj_gs(qj_get(r, "redirect"), "iri")) {
+    if (!strcmp(t->name, "quadra_get") && qj_gs(qj_get(r, "redirect"), "iri")) {
       const char *ver = 0;
       for (int i = 0; i < n; i++)
         if (!strcmp(ps[i].name, "version") && v[i]) ver = qj_s(v[i]);
       r = call(m, "GET", quadra_printf(a, "/api/terms?iri=%s%s", quadra_urlenc(a, qj_gs(qj_get(r, "redirect"), "iri")), ver ? quadra_printf(a, "&version=%s", quadra_urlenc(a, ver)) : ""), 0,
                0, 0, text);
     }
-    if (!strcmp(t->name, "onto_changeset_status") && qj_is(qj_get(r, "edits"), QJ_ARR)) qj_set(r, "edits", qj_slice(a, qj_get(r, "edits"), 0, 100));
-    if (!strcmp(t->name, "onto_rules") && r && r->t == QJ_OBJ) qj_del(r, "graphs");
+    if (!strcmp(t->name, "quadra_changeset_status") && qj_is(qj_get(r, "edits"), QJ_ARR)) qj_set(r, "edits", qj_slice(a, qj_get(r, "edits"), 0, 100));
+    if (!strcmp(t->name, "quadra_rules") && r && r->t == QJ_OBJ) qj_del(r, "graphs");
     return r;
   }
   qj *body = qj_obj(a);
-  if (!strcmp(t->name, "onto_sparql_update")) {
+  if (!strcmp(t->name, "quadra_sparql_update")) {
     qj *p = qj_obj(a);
     qj_set(p, "update", v[0]);
     qj_set(body, "action", qj_str(a, "sparqlUpdate"));
     qj_set(body, "params", p);
     qj_set(body, "title", v[1] ? v[1] : qj_null(a));
     qj_set(body, "note", v[2]);
-  } else if (!strcmp(t->name, "onto_propose")) {
+  } else if (!strcmp(t->name, "quadra_propose")) {
     const char *act = qj_s(v[0]);
     if (!strcmp(act, "sparqlUpdate") || !strcmp(act, "setRule")) {
       qj *o = qj_obj(a);
-      qj_set(o, "error", qj_str(a, "use onto_sparql_update or onto_rule_change"));
+      qj_set(o, "error", qj_str(a, "use quadra_sparql_update or quadra_rule_change"));
       return o;
     }
     for (int i = 0; i < n; i++) qj_set(body, ps[i].target, v[i] ? v[i] : qj_null(a));
-  } else if (!strcmp(t->name, "onto_request_promotion")) {
+  } else if (!strcmp(t->name, "quadra_request_promotion")) {
     qj *p = qj_obj(a);
     qj_set(p, "term", v[0]);
     qj_set(p, "target", v[1]);
     qj_set(body, "action", qj_str(a, "promote"));
     qj_set(body, "params", p);
     qj_set(body, "note", v[2]);
-  } else if (!strcmp(t->name, "onto_rule_change")) {
+  } else if (!strcmp(t->name, "quadra_rule_change")) {
     qj *p = qj_obj(a);
     for (int i = 0; i < n; i++) {
       if (!strcmp(ps[i].name, "agent_approvers")) {
@@ -479,24 +479,24 @@ static qj *run_tool(mcp *m, const tool *t, qj *args, int *is_error, int *text) {
     }
     qj_set(body, "action", qj_str(a, "setRule"));
     qj_set(body, "params", p);
-  } else if (!strcmp(t->name, "onto_admin_reset")) {
+  } else if (!strcmp(t->name, "quadra_admin_reset")) {
     qj_set(body, "mark", v[0] ? v[0] : qj_null(a));
     if (v[1]) qj_set(body, "to_version", v[1]);
-  } else if (!strcmp(t->name, "onto_admin_clock")) {
+  } else if (!strcmp(t->name, "quadra_admin_clock")) {
     qj_set(body, "advance_ms", v[1]);
     if (v[0] && *qj_s(v[0])) qj_set(body, "set", v[0]);
-  } else if (!strcmp(t->name, "onto_artifact_upload")) {
+  } else if (!strcmp(t->name, "quadra_artifact_upload")) {
     return call(m, "POST", "/api/artifacts", 0, qj_s(v[0]), v[0]->str.len, text);
-  } else if (!strcmp(t->name, "onto_code_lint") || !strcmp(t->name, "onto_code_link")) {
+  } else if (!strcmp(t->name, "quadra_code_lint") || !strcmp(t->name, "quadra_code_link")) {
     qj *o = qj_obj(a);
     for (int i = 0; i < n; i++)
       if (v[i]) qj_set(o, ps[i].name, v[i]);
-    return quadra_code_tool(a, m->config, !strcmp(t->name, "onto_code_lint"), o);
+    return quadra_code_tool(a, m->config, !strcmp(t->name, "quadra_code_lint"), o);
   } else {
     for (int i = 0; i < n; i++) {
       const char *ph = quadra_printf(a, "{%s}", ps[i].name);
       if (strstr(t->path, ph)) continue;
-      if (!strcmp(t->name, "onto_query") && (!strcmp(ps[i].name, "patterns") || !strcmp(ps[i].name, "filters")) && !v[i]) v[i] = qj_arr(a);
+      if (!strcmp(t->name, "quadra_query") && (!strcmp(ps[i].name, "patterns") || !strcmp(ps[i].name, "filters")) && !v[i]) v[i] = qj_arr(a);
       qj_set(body, ps[i].target, v[i] ? v[i] : qj_null(a));
     }
   }
@@ -592,7 +592,7 @@ static qj *handle(mcp *m, qj *msg) {
     qj *r = qj_obj(a), *msgs = qj_arr(a), *mm = qj_obj(a), *c = qj_obj(a);
     qj_set(r, "description", qj_strf(a, "Saved %s query", qj_gs(hit, "form")));
     qj_set(c, "type", qj_str(a, "text"));
-    qj_set(c, "text", qj_strf(a, "Run this saved SPARQL query with onto_sparql:\n\n%s", qj_gs(hit, "body")));
+    qj_set(c, "text", qj_strf(a, "Run this saved SPARQL query with quadra_sparql:\n\n%s", qj_gs(hit, "body")));
     qj_set(mm, "role", qj_str(a, "user"));
     qj_set(mm, "content", c);
     qj_push(msgs, mm);
@@ -630,7 +630,7 @@ void quadra_mcp_http(quadra_ctx *x, quadra_req *r) {
     return;
   }
   qj *msg = qj_parse(&x->a, r->body ? r->body : "", r->body_len, &e);
-  if (allowed(&m, "onto_sparql")) m.queries = qj_get(call(&m, "GET", "/api/queries?scope=all", 0, 0, 0, &text), "items");
+  if (allowed(&m, "quadra_sparql")) m.queries = qj_get(call(&m, "GET", "/api/queries?scope=all", 0, 0, 0, &text), "items");
   qj *out;
   if (!msg) out = resp(&x->a, 0, 0, -32700, "Parse error");
   else if (msg->t == QJ_ARR) {
@@ -650,13 +650,13 @@ int quadra_mcp_main(int argc, char **argv) {
   memset(&m, 0, sizeof m);
   quadra_arena arena = {0};
   m.ap = &arena;
-  m.url = getenv("ONTO_URL") ? getenv("ONTO_URL") : "http://127.0.0.1:7480";
-  m.token = getenv("ONTO_TOKEN");
-  m.model = getenv("ONTO_MODEL");
-  m.prompt_hash = getenv("ONTO_PROMPT_HASH");
-  m.asof = getenv("ONTO_ASOF");
-  m.hide = getenv("ONTO_HIDE");
-  m.config = getenv("ONTO_CONFIG") ? getenv("ONTO_CONFIG") : "";
+  m.url = getenv("QUADRA_URL") ? getenv("QUADRA_URL") : "http://127.0.0.1:7480";
+  m.token = getenv("QUADRA_TOKEN");
+  m.model = getenv("QUADRA_MODEL");
+  m.prompt_hash = getenv("QUADRA_PROMPT_HASH");
+  m.asof = getenv("QUADRA_ASOF");
+  m.hide = getenv("QUADRA_HIDE");
+  m.config = getenv("QUADRA_CONFIG") ? getenv("QUADRA_CONFIG") : "";
   int list = 0;
   for (int i = 0; i < argc; i++) {
     if (!strcmp(argv[i], "--url") && i + 1 < argc) m.url = argv[++i];
@@ -668,7 +668,7 @@ int quadra_mcp_main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--list")) list = 1;
   }
   if (!m.token || !*m.token) {
-    fputs("a token is required (--token or ONTO_TOKEN)\n", stderr);
+    fputs("a token is required (--token or QUADRA_TOKEN)\n", stderr);
     return 2;
   }
   int text;
@@ -686,7 +686,7 @@ int quadra_mcp_main(int argc, char **argv) {
     QJ_EACH(i, n, names) puts(qj_s(n));
     return 0;
   }
-  if (allowed(&m, "onto_sparql")) {
+  if (allowed(&m, "quadra_sparql")) {
     qj *q = call(&m, "GET", "/api/queries?scope=all", 0, 0, 0, &text);
     m.queries = qj_get(q, "items");
   }

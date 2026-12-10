@@ -83,7 +83,7 @@ static qj *payload(quadra_ctx *x) {
   qj *ns = qj_arr(A_), *n;
   QJ_EACH(i, n, CFG->namespaces) qj_push(ns, qj_get(n, "iri"));
   qj *onto = qj_arr(A_);
-  quadra_pinned *p = quadra_onto_active(x->app);
+  quadra_pinned *p = quadra_ontology_active(x->app);
   if (p) {
     qj *pt;
     QJ_EACH(i, pt, quadra_pinned_parts(x, p)) {
@@ -272,7 +272,7 @@ qj *quadra_catalog_check_links(quadra_ctx *x, const qj *edits) {
   quadra_catalog *c = x->app->catalog;
   qj *out = qj_arr(A_);
   if (!quadra_catalog_on(x->app) || !c->check) return out;
-  quadra_pinned *onto = quadra_onto_active(x->app);
+  quadra_pinned *onto = quadra_ontology_active(x->app);
   qj *want = qj_obj(A_), *e;
   QJ_EACH(i, e, edits) {
     if (strcmp(qj_s(qj_at(e, 0)), "+")) continue;

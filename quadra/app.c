@@ -693,7 +693,7 @@ quadra_app *quadra_app_new(const quadra_app_opts *o, quadra_err *e) {
 
 static int start_reader(quadra_ctx *x) {
   quadra_app *app = x->app;
-  const char *url = getenv("ONTO_READ_PG_URL");
+  const char *url = getenv("QUADRA_READ_PG_URL");
   const char *role = 0;
   if (!url || !*url) {
     role = quadra_printf(&app->perm, "%s_reader", app->schema);
@@ -821,7 +821,7 @@ int quadra_app_start(quadra_app *app, quadra_ctx *x) {
   quadra_vis_sync(x);
   if (!Q10(x, "select 1 as x from approval_rule limit 1")) quadra_rules_seed(x);
   quadra_vectors_start(x);
-  quadra_onto_start(x);
+  quadra_ontology_start(x);
   quadra_ix_catch_up(x);
   app->graphs_v = quadra_head(x);
   quadra_catalog_start(x);
