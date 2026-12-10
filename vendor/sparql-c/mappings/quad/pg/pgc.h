@@ -33,6 +33,11 @@ typedef struct {
   long long id;
 } cterm;
 
+typedef struct {
+  char *key;
+  long long id;
+} tcent;
+
 typedef struct pgc {
   PGconn *db;
   char *base;
@@ -51,6 +56,8 @@ typedef struct pgc {
   long long *pd_p;
   unsigned char *pd_f;
   int npd, pd_loaded, pd_any;
+  tcent *tc;
+  int ntc, ctc;
   char salt[40];
   spm_quad_host qh;
   spd_pg_host dh;
@@ -72,6 +79,9 @@ long long term_lookup(pgc *c, int k, const char *v, const char *dt, const char *
 
 void pgc_init(pgc *c, PGconn *db);
 void pgc_reset(pgc *c);
+void pgc_clear(pgc *c);
+void pgc_flush(pgc *c);
+int pgc_load_stats(pgc *c);
 void pgc_spc(pgc *c, spc *k);
 int pgc_spc_err(pgc *c, spc *k);
 

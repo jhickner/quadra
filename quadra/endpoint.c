@@ -174,7 +174,7 @@ static int vis_excl(void) {
 }
 
 static long long vis_head(quadra_ctx *x) {
-  if (!x->vis_head) x->vis_head = quadra_head(x) + 1;
+  if (!x->vis_head) x->vis_head = quadra_head_fast(x) + 1;
   return x->vis_head - 1;
 }
 
@@ -367,6 +367,11 @@ static void acl_for(quadra_ctx *x, const qj *person, quadra_query_opts *o) {
   o->allow_sql = quadra_vis_sql(x, person, quadra_ro(x), &o->acl_all);
 }
 
+static int trusted(quadra_ctx *x, const qj *p) {
+  if (qj_gb(p, "admin")) return 1;
+  return !strcmp(quadra_cfg_kind_of(CFG, p), "human") && quadra_cfg_can(CFG, p, "propose");
+}
+
 static void lim_opts(quadra_ctx *x, const qj *lim, quadra_query_opts *o, int cost) {
   o->timeout_ms = (int)qj_gi(lim, "timeout_ms", 10000);
   o->max_patterns = (int)qj_gi(lim, "max_patterns", 30);
@@ -396,7 +401,7 @@ static qj *paged(quadra_ctx *x, quadra_conn *c, const quadra_idrows *pr, double 
     qj_set(o, "rows", rows);
   } else qj_set(o, "triples", rows);
   qj_set(o, "truncated", qj_bool(A_, pr->truncated));
-  qj_set(o, "cost", qj_num(A_, (double)(long long)(pr->cost * 10 + 0.5) / 10));
+  qj_set(o, "cost", pr->cost < 0 ? qj_null(A_) : qj_num(A_, (double)(long long)(pr->cost * 10 + 0.5) / 10));
   qj_set(o, "total", qj_int(A_, pr->total));
   qj_set(o, "ms", qj_int(A_, (long long)(quadra_now_ms() - t0 + 0.5)));
   return o;
@@ -427,7 +432,7 @@ static qj *app_query(quadra_ctx *x, const char *text0, const qj *person, long lo
   quadra_query_opts o;
   quadra_query_opts_init(&o);
   o.as_of = version;
-  lim_opts(x, lim, &o, 1);
+  lim_opts(x, lim, &o, !trusted(x, person));
   acl_for(x, person, &o);
   o.limit = limit > 0 ? limit : qj_gi(lim, "page_rows", 10000);
   int pg = page > 0 && !fed;
@@ -437,8 +442,8 @@ static qj *app_query(quadra_ctx *x, const char *text0, const qj *person, long lo
   if (pg ? !strstr(text, "similar") && !strstr(text, "knn") : version >= 0 && !fed) {
     quadra_buf k = {0};
     quadra_buf_printf(&k, "%s%c%lld%c%s", text, 0, version, 0, o.allow_sql);
-    quadra_buf_printf(&k, "%c%lld", 0, limit);
-    if (pg) quadra_buf_printf(&k, "%cids%c%lld%c%lld", 0, 0, quadra_head(x), 0, o.limit);
+    quadra_buf_printf(&k, "%c%lld%c%.17g", 0, limit, 0, o.max_cost);
+    if (pg) quadra_buf_printf(&k, "%cids%c%lld%c%lld", 0, 0, quadra_head_fast(x), 0, o.limit);
     char h[65];
     quadra_sha256_hex(k.p, k.n, h);
     quadra_buf_free(&k);
@@ -527,6 +532,7 @@ qj *quadra_app_explain(quadra_ctx *x, const char *text, const qj *person, long l
   quadra_query_opts_init(&o);
   o.as_of = version;
   lim_opts(x, lim, &o, 0);
+  o.cost = 1;
   acl_for(x, person, &o);
   settings(x, text, &o, person);
   quadra_conn *c = quadra_ro(x);
@@ -945,7 +951,7 @@ void quadra_sparql_stream(quadra_ctx *x, quadra_req *r, const char *text, const 
   quadra_query_opts o;
   quadra_query_opts_init(&o);
   o.as_of = version;
-  lim_opts(x, lim, &o, 1);
+  lim_opts(x, lim, &o, !trusted(x, person));
   acl_for(x, person, &o);
   settings(x, text, &o, person);
   quadra_conn *c = quadra_ro(x);

@@ -1106,6 +1106,9 @@ async function g_api(A, base) {
   check((await j(r)).rows[0][0].value === "Core array clock gating, debug only", "sparql: as-of version");
   r = await tb.post("/api/query", { json: { query: "SELECT ?l WHERE { ?x <http://www.w3.org/2000/01/rdf-schema#label> ?l } LIMIT 1", version: "2026.11-rc1" } });
   check(r.status_code === 200, "sparql: release name as version");
+  const cq = "SELECT ?s WHERE { ?s a <https://example.org/fw/Register> } LIMIT 5";
+  const [ct, ca] = [await j(await tb.post("/api/query", { json: { query: cq } })), await j(await ag.post("/api/query", { json: { query: cq } }))];
+  check(ct.cost === null && ca.cost > 0 && ct.rows?.length > 0 && ca.form === "select", `sparql: cost checked for agents, skipped for trusted roles ${ct.cost} ${ca.cost}`);
 
   const up = 'INSERT DATA { GRAPH <https://example.org/fw/graph/feature/moda> { <https://example.org/fw/moda/rail-up-gating> <http://www.w3.org/2004/02/skos/core#note> "pilot note" } }';
   r = await tb.post("/sparql", { content: up, headers: { "Content-Type": "application/sparql-update" } });
@@ -1866,7 +1869,7 @@ async function g_ui(browser, base, A) {
   s = await seq(pg);
   await pg.click("#qrun");
   await wait_ready(pg, "query-result", s);
-  check((await pg.locator("table.res tbody tr").count()) > 20 && (await pg.innerText("#cost")).includes("low"), "ui 4A: run, cost shown");
+  check((await pg.locator("table.res tbody tr").count()) > 20 && (await pg.locator("#cost").isHidden()), "ui 4A: run, cost hidden for trusted roles");
   await pg.screenshot({ path: path.join(SHOTS, "4A.png") });
   await nav(pg, base, "/versions", "versions");
   check((await pg.locator(".vrow").count()) >= 5 && (await pg.locator(".dsub").count()) >= 1, "ui 5A: versions and diff");
@@ -9342,6 +9345,13 @@ async function g_auth(S) {
     check(aud.total === 1 && aud.items[0].detail === "lock_failures: 5 -> 6", `auth: policy change audited with detail ${pyrepr(aud).slice(0, 300)}`);
     r = await adm.patch("/api/auth/policy", { json: { lock_failures: 5 } });
     check(r.status_code === 200 && (await j(r)).policy.lock_failures === 5, "auth: policy change back");
+    const lf = async (n) => {
+      await S.db1(`update ${sch}.auth_setting set policy = policy || jsonb_build_object('lock_failures', ${n}) where id = 1 returning id`);
+      let v = 0;
+      for (let i = 0; i < 200 && v !== n; i++) v = (await pub.get("/api/auth")).json().policy.lock_failures;
+      return v;
+    };
+    check((await lf(7)) === 7 && (await lf(5)) === 5, "auth: policy written outside the server shows up");
     const srow = await S.db1(`select hash from ${sch}.auth_session where user_id = 'eng'`);
     const tokv = e1.cookies.get("quadra_session");
     check(truthy(srow) && truthy(tokv) && srow[0] !== tokv && srow[0] === sha256(tokv), "auth: session token stored hashed");

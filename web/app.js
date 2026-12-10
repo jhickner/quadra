@@ -1242,7 +1242,7 @@ async function vQuery(view, p) {
     } catch (e) {
       const b = e.body || {};
       $('#qerr', view).innerHTML = `<div class="qerr">${b.line ? `${b.line}:${b.col} ` : ''}${esc(e.message)}</div>`;
-      if (b.cost) $('#cost', view).innerHTML = 'Cost <b class="high">high</b>';
+      if (b.cost) { $('#cost', view).hidden = false; $('#cost', view).innerHTML = 'Cost <b class="high">high</b>'; }
       res.innerHTML = '';
       last = null; keep();
       ready('query-error');
@@ -1251,6 +1251,7 @@ async function vQuery(view, p) {
   const show = (r) => {
       const res = $('#qres', view);
       const lvl = r.cost < 1e5 ? ['low', ''] : r.cost < 1e7 ? ['medium', 'med'] : ['high', 'high'];
+      $('#cost', view).hidden = r.cost == null;
       $('#cost', view).innerHTML = `Cost <b class="${lvl[1]}">${lvl[0]}</b>`;
       if (r.form === 'ask') { res.innerHTML = `<div class="rbar"><b>${r.boolean ? 'true' : 'false'}</b><span class="ms">${n(r.ms)} ms</span></div>`; return; }
       const dl = (fmt, label) => `<a href="#" data-dl="${fmt}">${label}</a>`;

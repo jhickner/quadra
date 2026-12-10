@@ -31,6 +31,7 @@ struct quadra_app {
   long long ev_seq, head_seq;
   long long clock_us;
   long long graphs_v, meta_n, data_gen, boot_us;
+  const void *meta_reg;
   int warmed;
   quadra_tids *tids;
   quadra_qcache *qcache;
@@ -73,6 +74,13 @@ struct quadra_app {
     int running;
     void *cancel;
   } qix;
+  struct {
+    pthread_t th;
+    int running, live, head_ok, au_ok, fd[2];
+    long long gen, head, au_gen;
+    quadra_auth_set au;
+    PGconn *pg;
+  } lsn;
   quadra_arena perm;
 };
 
@@ -118,6 +126,11 @@ qj *quadra_q(quadra_ctx *x, const char *sql, int n, const char *const *params);
 qj *quadra_q1(quadra_ctx *x, const char *sql, int n, const char *const *params);
 long long quadra_x(quadra_ctx *x, const char *sql, int n, const char *const *params);
 long long quadra_head(quadra_ctx *x);
+long long quadra_head_fast(quadra_ctx *x);
+void quadra_listen_start(quadra_app *app);
+int quadra_auth_cached(quadra_app *app, quadra_auth_set *out, long long *gen);
+void quadra_auth_cache_put(quadra_app *app, const quadra_auth_set *au, long long gen);
+void quadra_auth_changed(quadra_app *app);
 long long quadra_tid(quadra_ctx *x, const char *iri);
 qj *quadra_tids_of(quadra_ctx *x, const qj *iris);
 void quadra_begin(quadra_ctx *x);

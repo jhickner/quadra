@@ -12,6 +12,9 @@ typedef struct spg spg;
 spg *spg_open(PGconn *db);
 void spg_close(spg *g);
 void spg_reset(spg *g);
+void spg_clear(spg *g);
+void spg_flush(spg *g);
+int spg_prime(spg *g);
 const char *spg_errmsg(const spg *g);
 
 int spg_install(spg *g, const char **lib_schema);

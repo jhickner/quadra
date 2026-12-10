@@ -96,6 +96,7 @@ int quadra_conn_ok(quadra_conn *c) { return c && c->pg && PQstatus(c->pg) == CON
 
 void quadra_conn_close(quadra_conn *c) {
   if (!c) return;
+  free(c->pre);
   if (c->g) spg_close(c->g);
   if (c->pg) PQfinish(c->pg);
   free(c);

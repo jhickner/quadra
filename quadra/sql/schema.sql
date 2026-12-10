@@ -605,3 +605,13 @@ end $$;
 
 alter table pred_stats add column if not exists nd bigint;
 update pred_stats ps set nd = (select count(*) from (select 1 from quad_head q where q.p = ps.p group by q.s, q.o having count(*) > 1) d) where nd is null;
+
+create or replace function quadra_notify_trg() returns trigger language plpgsql as $$
+begin
+  perform pg_notify('qn_' || tg_table_schema, tg_table_name);
+  return null;
+end $$;
+drop trigger if exists version_notify on version;
+create trigger version_notify after insert or update or delete or truncate on version for each statement execute function quadra_notify_trg();
+drop trigger if exists auth_setting_notify on auth_setting;
+create trigger auth_setting_notify after insert or update or delete or truncate on auth_setting for each statement execute function quadra_notify_trg();
