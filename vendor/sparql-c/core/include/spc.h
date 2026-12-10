@@ -54,6 +54,10 @@ typedef struct spc spc;
 typedef struct spc_ex spc_ex;
 
 typedef struct {
+  const sp_node *bgp, *tab;
+} spc_vpair;
+
+typedef struct {
   const char *fn;
   const sp_node *a[3];
   int na, var;
@@ -154,6 +158,8 @@ struct spc {
   const sp_query *q;
   spc_alias *alias;
   int nalias;
+  spc_vpair *vp;
+  int nvp;
 };
 
 typedef struct {
@@ -222,6 +228,7 @@ void spc_src_ref(spc *c, spc_sb *b, char *sql);
 void spc_conds(spc *c, spc_sb *b, const sp_node *const *x, int nx, const spc_scope *s);
 void spc_corr(spc *c, spc_sb *w, int id, const char *const *inner, int site);
 int spc_outer_has(spc *c, const spc_scope *s, int id);
+int spc_vals(spc *c, const sp_node *bgp, int id, int k, const sp_node **tab, int *col);
 
 int spc_plan_query(spc *c, const sp_query *q, spc_plan *out);
 char *spc_template_sql(spc *c, const sp_node *quads, const sp_node *g, const spc_rel *sol, const char *solsrc, const char *bnpfx);

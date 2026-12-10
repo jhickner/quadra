@@ -165,9 +165,9 @@ static void named_check(spc *c, spc_sb *b, long long id) {
   spc_sb_appendall(b, ")");
 }
 
-static const char *dedupe(spm_quad *m, long long pid) {
-  return m->as_of < 0 && m->host->pdup && !m->host->pdup(m->host->ctx, pid) ? "" : "distinct ";
-}
+static int need_dedupe(spm_quad *m, long long pid) { return !(m->as_of < 0 && m->host->pdup && !m->host->pdup(m->host->ctx, pid)); }
+
+static const char *dedupe(int dup) { return dup ? "distinct " : ""; }
 
 static void dflt_in(spm_quad *m, spc_sb *b, const char *col) {
   if (m->dflt_rel) {
@@ -180,7 +180,7 @@ static void dflt_in(spm_quad *m, spc_sb *b, const char *col) {
   acl_cond(m, b, col);
 }
 
-static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, long long pid, int flat) {
+static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, int dup, int flat) {
   spm_quad *m = Q(c);
   char *src = spm_quad_scan_src(c, m);
   if (!src) return 0;
@@ -195,7 +195,7 @@ static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *w
   }
   if (!g) {
     if (m->dflt_rel) {
-      spc_sb_appendf(from, "(select %sx.s, x.p, x.o, 0::bigint as g from %s x where x.g in " ACL_IN ") %s", dedupe(m, pid), src, q);
+      spc_sb_appendf(from, "(select %sx.s, x.p, x.o, 0::bigint as g from %s x where x.g in " ACL_IN ") %s", dedupe(dup), src, q);
     } else if (m->ndflt == 1) {
       char col[32];
       snprintf(col, sizeof col, "%s.g", q);
@@ -206,7 +206,7 @@ static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *w
       spc_sb_appendf(from, "%s %s", src, q);
       spc_sb_appendall(where, " and false");
     } else {
-      spc_sb_appendf(from, "(select %sx.s, x.p, x.o, 0::bigint as g from %s x where x.g in (", dedupe(m, pid), src);
+      spc_sb_appendf(from, "(select %sx.s, x.p, x.o, 0::bigint as g from %s x where x.g in (", dedupe(dup), src);
       idlist(from, m->dflt, m->ndflt);
       spc_sb_appendall(from, ")");
       acl_cond(m, from, "x.g");
@@ -303,7 +303,7 @@ static void sqlstr(spc_sb *b, const char *s) {
   spc_sb_appendall(b, "'");
 }
 
-static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, long long pid, int flat);
+static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, int dup, int flat);
 
 static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
   for (const char *p = kn->tpl; *p;) {
@@ -339,7 +339,7 @@ static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
       char q[24];
       snprintf(q, sizeof q, "kv%d", ++c->al);
       spc_sb_appendall(where, "true");
-      scan(c, g, q, from, where, &gid, -1, 0);
+      scan(c, g, q, from, where, &gid, need_dedupe(Q(c), -1), 0);
       char *fs = spc_fin(c, from), *ws = spc_fin(c, where);
       spc_sb_appendf(b, "exists (select 1 from %s where %s and %s.s = %.*s offset 0)", fs ? fs : "", ws ? ws : "false", q, (int)(e - p - 5), p + 5);
       spc_free(fs);
@@ -351,8 +351,72 @@ static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
 
 static int bound(spc *c, const sp_node *x, const unsigned char *b) { return x->type != SP_N_VAR || b[spc_var_id(c, x)]; }
 
-static int order_triples(spc *c, const sp_node *n, int *ord) {
+static int vset(spc *c, const sp_node *bn, const sp_node *x, int k, const sp_node **tab, int *col) {
+  if (!bn || x->type != SP_N_VAR || (x->flags & SP_NF_HIDDEN)) return 0;
+  int v = spc_var_id(c, x);
+  return v >= 0 && spc_vals(c, bn, v, k, tab, col);
+}
+
+static int vcount(spc *c, const sp_node *bn, const sp_node *x) {
+  const sp_node *tab;
+  int col, best = -1;
+  for (int k = 0; vset(c, bn, x, k, &tab, &col); k++)
+    if (best < 0 || tab->nkids - 1 < best) best = tab->nkids - 1;
+  return best;
+}
+
+static void vin(spc *c, spc_sb *w, const char *col, const sp_node *bn, const sp_node *x) {
+  const sp_node *tab;
+  int ci;
+  for (int k = 0; vset(c, bn, x, k, &tab, &ci); k++) {
+    int any = 0;
+    for (int r = 1; r < tab->nkids && !c->rc; r++) {
+      const sp_node *t = tab->kids[r]->kids[ci];
+      long long id = t->type == SP_N_IRI || t->type == SP_N_LIT ? lookup(c, t) : -1;
+      if (id < 0) continue;
+      if (any++) spc_sb_appendf(w, ", %lld", id);
+      else spc_sb_appendf(w, " and %s in (%lld", col, id);
+    }
+    spc_sb_appendall(w, any ? ")" : " and false");
+  }
+}
+
+static void tstat(spc *c, const sp_node *bn, const sp_node *t, long long pid, double *rows, double *ns, double *no, int *dup) {
   spm_quad *m = Q(c);
+  const sp_node *p = t->kids[1], *tab;
+  int ci;
+  *rows = 0, *ns = *no = 1;
+  if (p->type == SP_N_IRI) {
+    if (pid >= 0) m->host->pstat(m->host->ctx, pid, rows, ns, no);
+    if (dup) *dup = need_dedupe(m, pid);
+    return;
+  }
+  if (!vset(c, bn, p, 0, &tab, &ci)) {
+    m->host->pstat(m->host->ctx, -1, rows, ns, no);
+    if (dup) *dup = need_dedupe(m, -1);
+    return;
+  }
+  double sn = 0, ss = 0, so = 0;
+  if (dup) *dup = 0;
+  for (int r = 1; r < tab->nkids && !c->rc; r++) {
+    const sp_node *x = tab->kids[r]->kids[ci];
+    long long id = x->type == SP_N_IRI ? lookup(c, x) : -1;
+    if (id < 0) continue;
+    double n = 0, a = 1, b = 1;
+    m->host->pstat(m->host->ctx, id, &n, &a, &b);
+    sn += n, ss += a, so += b;
+    if (dup) *dup |= need_dedupe(m, id);
+  }
+  if (sn > 0) *rows = sn, *ns = ss, *no = so;
+}
+
+static double vfrac(spc *c, const sp_node *bn, const sp_node *x, double nd) {
+  int n = vcount(c, bn, x);
+  if (n < 0 || nd <= 1) return 1;
+  return n < nd ? n / nd : 1;
+}
+
+static int order_triples(spc *c, const sp_node *n, const sp_node *bn, int *ord) {
   int nt = n->nkids, nb = c->nvn + nt * 3 + 8;
   unsigned char *used = spc_malloc((size_t)nt + 1), *bd = spc_malloc((size_t)nb);
   long long *pid = spc_malloc(sizeof *pid * (size_t)(nt + 1));
@@ -381,10 +445,12 @@ static int order_triples(spc *c, const sp_node *n, int *ord) {
       if (used[i]) continue;
       const sp_node *t = n->kids[i];
       double rows = 0, ns = 1, no = 1;
-      if (!(t->kids[1]->type == SP_N_IRI && pid[i] < 0)) m->host->pstat(m->host->ctx, pid[i], &rows, &ns, &no);
+      tstat(c, bn, t, pid[i], &rows, &ns, &no, 0);
       int sb = bound(c, t->kids[0], bd), ob = bound(c, t->kids[2], bd);
       if (sb) rows /= ns > 1 ? ns : 1;
+      else rows *= vfrac(c, bn, t->kids[0], ns);
       if (ob) rows /= no > 1 ? no : 1;
+      else rows *= vfrac(c, bn, t->kids[2], no);
       int conn = k == 0;
       for (int j = 0; j < 3; j++) conn |= t->kids[j]->type == SP_N_VAR && bd[spc_var_id(c, t->kids[j])];
       if (best < 0 || (conn && !bconn) || (conn == bconn && rows < bcost)) best = i, bcost = rows, bconn = conn;
@@ -400,7 +466,7 @@ static int order_triples(spc *c, const sp_node *n, int *ord) {
   return !c->rc;
 }
 
-static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn);
+static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *bn, const sp_node *g, knn_t *kn);
 
 static void knn_alias(spc *c, const sp_node *node, const char *iri, knn_t *kn) {
   const spm_quad_host *h = Q(c)->host;
@@ -417,7 +483,7 @@ static spc_rel *m_bgp(spc *c, const sp_node *n, const sp_node *g) {
   int any = 0;
   for (int i = 0; m->host->knn && i < n->nkids; i++)
     any |= n->kids[i]->kids[1]->type == SP_N_IRI && m->host->knn(m->host->ctx, n->kids[i]->kids[1]->s);
-  if (!any) return bgp(c, n, g, 0);
+  if (!any) return bgp(c, n, n, g, 0);
   int nt = n->nkids;
   unsigned char *drop = spc_malloc((size_t)nt + 1);
   knn_t *kn = spc_malloc(sizeof *kn * (size_t)(nt + 1)), *kk = spc_malloc(sizeof *kk * (size_t)(nt + 1));
@@ -445,18 +511,18 @@ static spc_rel *m_bgp(spc *c, const sp_node *n, const sp_node *g) {
     sp_node nn = *n;
     nn.kids = kids;
     nn.nkids = k;
-    r = bgp(c, &nn, g, kk);
+    r = bgp(c, &nn, n, g, kk);
   }
   spc_free(drop), spc_free(kn), spc_free(kk), spc_free(kids);
   return r;
 }
 
-static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
+static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *bn, const sp_node *g, knn_t *kn) {
   int nt = n->nkids;
   int *ord = spc_malloc(sizeof *ord * (size_t)(nt + 1));
   if (!ord) return spc_oom(c), (spc_rel *)0;
   for (int i = 0; i < nt; i++) ord[i] = i;
-  if (nt > 1 && !kn && !Q(c)->fixed_order && !order_triples(c, n, ord)) {
+  if (nt > 1 && !kn && !Q(c)->fixed_order && !order_triples(c, n, bn, ord)) {
     spc_free(ord);
     return 0;
   }
@@ -487,20 +553,19 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
     if (i) spc_sb_appendall(from, " cross join ");
     const knn_t *kt = kn && kn[ord[i]].tpl ? &kn[ord[i]] : 0;
     long long pid = t->kids[1]->type == SP_N_IRI ? lookup(c, t->kids[1]) : -1;
-    int mode = 0;
+    int mode = 0, dup = 1;
     if (multi && !kt) {
-      double rows = 0, ns = 1, no = 1, full, per;
-      if (!(t->kids[1]->type == SP_N_IRI && pid < 0)) m->host->pstat(m->host->ctx, pid, &rows, &ns, &no);
-      int kc[3], kb[3];
+      double rows = 0, ns = 1, no = 1, full = 1, per = 1;
+      tstat(c, bn, t, pid, &rows, &ns, &no, &dup);
       for (int k = 0; k < 3; k += 2) {
         const sp_node *x = t->kids[k];
+        double nd = k ? no : ns, d = nd > 1 ? 1 / nd : 1, f = vfrac(c, bn, x, nd);
         int v = x->type == SP_N_VAR || x->type == SP_N_BNODE ? spc_var_id(c, x) : -1;
-        kc[k] = v < 0;
-        kb[k] = kc[k] || (v < cap && first[v]);
+        full *= v < 0 ? d : f;
+        per *= v < 0 || (v < cap && first[v]) ? d : f;
       }
-      full = rows / (kc[0] && ns > 1 ? ns : 1) / (kc[2] && no > 1 ? no : 1);
-      per = rows / (kb[0] && ns > 1 ? ns : 1) / (kb[2] && no > 1 ? no : 1);
-      mode = !*dedupe(m, pid) ? 1 : i && est * per < full ? 2 : 0;
+      full *= rows, per *= rows;
+      mode = !dup ? 1 : i && est * per < full ? 2 : 0;
       est = i ? est * per : per;
       if (est < 1) est = 1;
     }
@@ -512,10 +577,11 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
     } else if (mode == 2) {
       lw = spc_sb_new();
       dflt_in(m, lw, "x.g");
-    } else if (!scan(c, g, q, from, where, &gid, pid, mode == 1)) break;
+    } else if (!scan(c, g, q, from, where, &gid, dup, mode == 1)) break;
     if (g && !kt) {
-      if (!gfirst[0]) snprintf(gfirst, sizeof gfirst, "%s.g", q);
-      else spc_sb_appendf(where, " and %s.g = %s", q, gfirst);
+      if (!gfirst[0]) {
+        snprintf(gfirst, sizeof gfirst, "%s.g", q);
+      } else spc_sb_appendf(where, " and %s.g = %s", q, gfirst);
     }
     for (int k = 0; k < (kt ? 1 : 3); k++) {
       const sp_node *x = t->kids[k];
@@ -539,6 +605,11 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
           spc_rel_add(c, r, v, 0);
           const char *in[2] = {first[v], 0};
           spc_corr(c, where, v, in, 0);
+          if (lw) {
+            char xc[8];
+            snprintf(xc, sizeof xc, "x.%s", pos[k]);
+            vin(c, lw, xc, bn, x);
+          } else if (nt > 1 || (multi && !kt && mode != 1)) vin(c, where, col, bn, x);
         } else if (lw && strncmp(first[v], col, strlen(q) + 1)) {
           spc_sb_appendf(lw, " and x.%s = %s", pos[k], first[v]);
         } else {
@@ -604,7 +675,7 @@ static void pair_src(spc *c, spc_sb *b, const char *cols, const char *pcond, con
   spc_sb *from = spc_sb_new(), *where = spc_sb_new();
   long long gid = -3;
   spc_sb_appendall(where, "true");
-  scan(c, g, "x", from, where, &gid, pid, 0);
+  scan(c, g, "x", from, where, &gid, need_dedupe(Q(c), pid), 0);
   if (pcond) spc_sb_appendf(where, " and %s", pcond);
   if (ss) spc_sb_appendf(where, " and x.s = %lld", lookup(c, ss));
   if (so) spc_sb_appendf(where, " and x.o = %lld", lookup(c, so));

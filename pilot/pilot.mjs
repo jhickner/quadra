@@ -8754,6 +8754,7 @@ async function g_qjoin(Q) {
   const fwd = `SELECT ?s ?st WHERE { ?s <${L}> "Ticket 777 item 1" . ?s a <${QP_KB}Ticket> . ?s <${QP_KB}status> ?st }`;
   const rev = `SELECT ?s ?st WHERE { ?s a <${QP_KB}Ticket> . ?s <${QP_KB}status> ?st . ?s <${L}> "Ticket 777 item 1" }`;
   const want = [[S, ST(777, 1)]];
+  await qp_migrated(Q);
   const probe = async (db, q, tag) => {
     const sql = splitlines((await Q.sql(q)).trim()).at(-1) ?? "";
     const plan = (await db.one("explain (format json) " + sql))[0][0]["Plan"];
@@ -8804,6 +8805,22 @@ async function g_qjoin(Q) {
     const [s2, r] = await Q.sel(q);
     check(s2 === 200 && eq(r, w), `qjoin: ${tag} sees each triple once ${s2} ${pyrepr(r).slice(0, 300)}`);
   }
+  const I = (n) => `<${K}T-777/i${n}>`, PS = [T, `${K}status`];
+  const vq = `SELECT ?s ?p ?o WHERE { VALUES ?s { ${I(0)} ${I(1)} } VALUES ?p { <${T}> <${K}status> } ?s ?p ?o }`;
+  const uq = `SELECT ?s ?p ?o WHERE { ${[0, 1].flatMap((i) => PS.map((p) => `{ ${I(i)} <${p}> ?o BIND(${I(i)} AS ?s) BIND(<${p}> AS ?p) }`)).join(" UNION ")} }`;
+  const oq = `SELECT ?s ?p ?o WHERE { VALUES ?s { ${I(0)} ${I(1)} } ?s a <${K}Ticket> OPTIONAL { VALUES ?p { <${K}status> } ?s ?p ?o } }`;
+  await with_db(Q.db, { autocommit: true }, async (db) => {
+    await db.execute(`set search_path = ${Q.schema}, ${Q.lib}`);
+    await db.execute("set join_collapse_limit = 1");
+    const sql = splitlines((await Q.sql(vq)).trim()).at(-1) ?? "";
+    const plan = (await db.one("explain (format json) " + sql))[0][0]["Plan"];
+    const scans = [...qp_plan_nodes(plan)].filter((x) => x["Relation Name"] === "quad_head").map((x) => `${x["Node Type"]}:${x["Index Name"] ?? ""}:${x["Index Cond"] ?? ""}`);
+    check(/q\d+\.s in \(\d+, \d+\)/.test(sql) && /q\d+\.p in \(\d+, \d+\)/.test(sql) && scans.length && scans.every((x) => /^Index (Only )?Scan:quad_head_(spog|posg):.*ANY/.test(x)),
+      `qjoin: VALUES-bound subject and predicate key the quad_head index scan ${pyrepr(scans)} ${sql.slice(-400)}`);
+  });
+  const [sv, rv] = await Q.sel(vq), [, ru] = await Q.sel(uq), [so, ro] = await Q.sel(oq);
+  check(sv === 200 && rv.length === 4 && eq(rv, ru), `qjoin: VALUES-bound subject and predicate answer like the UNION of constants ${pyrepr(rv)} ${pyrepr(ru)}`);
+  check(so === 200 && eq(ro, [[I(0).slice(1, -1), `${K}status`, ST(777, 0)], [I(1).slice(1, -1), `${K}status`, ST(777, 1)]]), `qjoin: VALUES inside OPTIONAL binds only there ${pyrepr(ro)}`);
 }
 
 async function run_qperf(groups, db, port) {
