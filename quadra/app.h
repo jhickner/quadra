@@ -68,6 +68,11 @@ struct quadra_app {
       long long n, tick;
     } e[8];
   } vis;
+  struct {
+    pthread_t th;
+    int running;
+    void *cancel;
+  } qix;
   quadra_arena perm;
 };
 

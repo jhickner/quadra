@@ -370,7 +370,7 @@ qj *quadra_load(quadra_conn *c, const quadra_load_req *r, quadra_arena *a, quadr
     if (lx(c, "commit", e)) goto bad;
     applied = 1;
     qj *st = quadra_exec(a, c->pg, quadra_printf(a, "select %lld > 50 + 0.1 * greatest(reltuples, 0) as s from pg_class where oid = 'quad_head'::regclass", adds + rets), 0, 0, e);
-    if (st && qj_gb(qj_at(st, 0), "s")) lx(c, "analyze quad_head; analyze term", e);
+    if (st && qj_gb(qj_at(st, 0), "s") && !lx(c, "vacuum (analyze) quad_head", e)) lx(c, "analyze term", e);
   } else if (lx(c, "rollback", e)) goto bad;
   out = qj_obj(a);
   qj_set(out, "version", qj_int(a, applied ? v : -1));

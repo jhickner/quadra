@@ -5083,7 +5083,9 @@ async function g_bulk(B) {
                             from pilot_bulk.cs c join pilot_bulk.vmeta m on m.cs = c.id join pilot_bulk.version v on v.id = m.version
                             join pilot_bulk.changeset ch on ch.id = v.id where c.applied_version = %s`, [res.version ?? -1]);
     [esize, erows] = await db.one("select pg_total_relation_size('pilot_bulk.edit'), (select count(*) from pilot_bulk.edit)");
+    B.vac = await db.one(`select s.last_vacuum >= c.created, s.last_analyze >= c.created from pg_stat_user_tables s, pilot_bulk.changeset c where s.relid = 'pilot_bulk.quad_head'::regclass and c.id = %s`, [res.version ?? -1]);
   });
+  check(eq(B.vac, [true, true]), `bulk: a bulk load vacuums and analyses quad_head after it commits ${pyrepr(B.vac)}`);
   console.log(`  edit log after a ${want}-quad import: ${erows} rows, ${(esize / 1024).toFixed(0)} KB`);
   check(truthy(row) && row[0] === "bulkLoad" && row[1] === 0 && row[2] === want && eq(row[3], res.hash) && row[4] === "load" && row[5] === want
     && row[6] === want && eq(row[7], res.hash) && row[8] === 1 && row[9] === 0 && row[10] === 1 && (truthy(row[11]) ? row[11] : "").endsWith(".nt"),
@@ -8502,6 +8504,7 @@ async function run_query(groups, db, port) {
   }
 }
 const QP_G = 20000, QP_NS = 3;
+const QP_IDX = [["quad_head_spo", "quad_head_spog", ["s", "p", "o", "g"]], ["quad_head_pos", "quad_head_posg", ["p", "o", "s", "g"]], ["quad_head_osp", "quad_head_ospg", ["o", "s", "p", "g"]]];
 const QP_KB = "https://example.org/kb/";
 const QP_T0 = new Date(Date.UTC(2024, 0, 1));
 const QP_CUT = new Date(QP_T0.getTime() + 5 * Math.trunc(QP_G * 0.84) * 60000).toISOString().replace(".000Z", "+00:00");
@@ -8572,7 +8575,28 @@ function* qp_plan_nodes(n) {
   for (const k of n.Plans ?? []) yield* qp_plan_nodes(k);
 }
 
+async function qp_migrated(Q) {
+  const log = path.join(SHOTS, `server-${Q.name}.log`);
+  for (let w = 0.02, t = mono(); mono() - t < 30; w = Math.min(w * 2, 1)) {
+    const m = read(log).match(/quad indexes migrated (\d+)ms/);
+    if (m) return parseInt(m[1], 10);
+    await asleep(w);
+  }
+  return null;
+}
+
 async function g_qperf(Q) {
+  const mig = await qp_migrated(Q);
+  await with_db(Q.db, { autocommit: true }, async (db) => {
+    const ix = Object.fromEntries(await db.all("select indexname, indexdef from pg_indexes where schemaname = %s and tablename = 'quad_head'", [Q.schema]));
+    check(mig !== null && QP_IDX.every(([o, n, cols]) => !(o in ix) && (ix[n] ?? "").endsWith(`(${cols.join(", ")})`)),
+      `qperf: a populated store migrates the (s,p,o), (p,o,s), (o,s,p) indexes to covering ones with g at startup (${mig}ms) ${pyrepr(ix)}`);
+    const st = await db.all(`select e.stxname, e.stxkind::text, d.stxdmcv is not null and d.stxdndistinct is not null from pg_statistic_ext e join pg_namespace n on n.oid = e.stxnamespace
+                             left join pg_statistic_ext_data d on d.stxoid = e.oid where n.nspname = %s order by 1`, [Q.schema]);
+    const tg = await db.all(`select attname, attstattarget from pg_attribute where attrelid = '${Q.schema}.quad_head'::regclass and attname in ('p', 'o') order by 1`);
+    check(eq(st, [["quad_head_po", "{d,m}", true], ["quad_head_sp", "{d,m}", true]]) && eq(tg, [["o", 1000], ["p", 1000]]),
+      `qperf: quad_head carries analysed (p,o) and (s,p) statistics and a raised target on p and o ${pyrepr(st)} ${pyrepr(tg)}`);
+  });
   const n = Q.seeded;
   check(n === QP_G, `qperf: ${QP_G.toLocaleString("en-US")} prefix graphs carry a validity row, one does not ${n}`);
   const mid = Math.floor(QP_G / 2), last = QP_G + 1;
@@ -8599,10 +8623,23 @@ async function g_qperf(Q) {
       const seqs = sorted(new Set([...qp_plan_nodes(plan)].filter((x) => x["Node Type"] === "Seq Scan" || x["Node Type"] === "CTE Scan").map((x) => x["Relation Name"] ?? null).filter((x) => x !== null)));
       check(!seqs.length, `qperf: ${k} at an asof cut reads graphs, validity rows and quads by index, no full scan ${pyrepr(seqs)}`);
       const times = [];
-      for (const _ of range(3)) times.push((await db.one("explain (analyze, format json) " + sql))[0][0]["Execution Time"]);
+      let qh = [];
+      for (const _ of range(3)) {
+        const ex = (await db.one("explain (analyze, format json) " + sql))[0][0];
+        times.push(ex["Execution Time"]);
+        qh = [...qp_plan_nodes(ex["Plan"])].filter((x) => x["Relation Name"] === "quad_head").map((x) => [x["Node Type"], x["Index Name"], x["Heap Fetches"] ?? null]);
+      }
+      const [pages, vis] = await db.one(`select relpages, relallvisible from pg_class where oid = '${Q.schema}.quad_head'::regclass`);
+      check(qh.length && qh.every(([t, , hf]) => t === "Index Only Scan" && (hf === 0 || vis < pages)), `qperf: ${k} reads quad_head by index only, no heap fetches on all-visible pages ${pyrepr(qh)} ${vis}/${pages}`);
       const best = Math.min(...times);
       check(best < 50, `qperf: ${k} runs in ${best.toFixed(1)} ms against ${QP_G.toLocaleString("en-US")} graphs (under 50 ms)`);
     }
+    const est = [];
+    for (const q of [`SELECT ?s WHERE { ?s <${QP_KB}status> <${QP_KB}status/S3> }`, `SELECT ?s WHERE { ?s a <${QP_KB}Ticket> }`, `SELECT ?o WHERE { <${S}> <${L}> ?o }`]) {
+      const ex = (await db.one("explain (analyze, format json) " + splitlines((await Q.sql(q)).trim()).at(-1)))[0][0];
+      for (const x of qp_plan_nodes(ex["Plan"])) if (x["Relation Name"] === "quad_head") est.push([x["Plan Rows"], x["Actual Rows"] * x["Actual Loops"]]);
+    }
+    check(est.length === 3 && est.every(([e, a]) => e <= 2 * Math.max(a, 1) && a <= 2 * Math.max(e, 1)), `qperf: quad_head row estimates sit within 2x of actual rows ${pyrepr(est)}`);
     const bplan = qp_pydumps((await db.one("explain (format json) " + splitlines((await Q.sql(qs.bind)).trim()).at(-1)))[0]);
     check(!bplan.includes("sp_intern") && /"Index Cond": "\(s = '?\d+/.test(bplan), `qperf: a BIND constant becomes the subject key of the triple pattern ${bplan.slice(0, 400)}`);
   });
@@ -8708,6 +8745,11 @@ async function run_qperf(groups, db, port) {
 
   async function seed(Q) {
     [Q.seeded, Q.lib] = await qp_seed_sync(db, Q.schema);
+    await with_db(db, { autocommit: true }, async (c) => {
+      await c.execute(`set search_path = ${Q.schema}`);
+      for (const [o, n, cols] of QP_IDX) await c.execute(`drop index ${n}; create index ${o} on quad_head (${cols.slice(0, 3).join(", ")})`);
+      await c.execute("drop statistics quad_head_po; drop statistics quad_head_sp; delete from meta where key = 'app_schema'");
+    });
   }
   try {
     let t = mono();

@@ -286,7 +286,21 @@ create table if not exists ix_state (
 
 
 
-create index if not exists quad_head_spo on quad_head (s, p, o);
+do $$ begin
+  if not exists (select 1 from quad_head) then
+    drop index if exists quad_head_spo;
+    drop index if exists quad_head_pos;
+    drop index if exists quad_head_osp;
+    create index if not exists quad_head_spog on quad_head (s, p, o, g);
+    create index if not exists quad_head_posg on quad_head (p, o, s, g);
+    create index if not exists quad_head_ospg on quad_head (o, s, p, g);
+  end if;
+end $$;
+create statistics if not exists quad_head_po (mcv, ndistinct) on p, o from quad_head;
+create statistics if not exists quad_head_sp (mcv, ndistinct) on s, p from quad_head;
+alter statistics quad_head_po set statistics 200;
+alter statistics quad_head_sp set statistics 200;
+alter table quad_head alter column p set statistics 1000, alter column o set statistics 1000;
 create index if not exists edit_s on edit (s, version);
 create index if not exists edit_vkey on edit (version, s, p, o, g, seq);
 create index if not exists edit_key on edit (s, p, o, g, version, seq);
