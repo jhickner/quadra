@@ -4428,6 +4428,7 @@ async function g_wb_graph(browser, base, theme, w, h) {
     check(g.sel === other && (await pg.locator("#wbout .qg-sel a[data-nav]").count()) === 2, `${tag}: clicking a node selects it ${g.sel}`);
     if (w === 1440 && theme === "dark") {
       const lw = await pg.evaluate(WB_LAYWORKER_JS);
+      console.log("  layout", lw.map((r) => `${r.n} nodes: in-thread ${r.sync}ms, worker mount ${r.mount}ms, longest frame ${r.gap}ms, ready ${r.ready}ms`).join("; "));
       check(lw.every((r) => r.same && r.lay && r.lw === 0 && r.mount < 40), `${tag}: big layouts run in a worker, keep the main thread free and match the in-thread layout ${pyrepr(lw.map((r) => `${r.n}: in-thread ${r.sync}ms, worker mount ${r.mount}ms, longest frame ${r.gap}ms, ready ${r.ready}ms`))}`);
     }
     await pg.screenshot({ path: path.join(SHOTS, "wb", `graph-${w}-${theme}.png`) });
