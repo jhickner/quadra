@@ -71,14 +71,31 @@ quadra_conn *quadra_conn_open(const quadra_conn_opts *o, const char **lib, quadr
 int quadra_conn_use(quadra_conn *c, const char *schema, const char *fns, const char *knn_iri, const char *knn_sql, quadra_err *e) {
   if (!spg_store_use(c->g, schema)) return quadra_conn_fail(c, e);
   if (fns && *fns && (!c->fns || strcmp(c->fns, fns))) {
-    const char *eq = strrchr(fns, '=');
-    char iri[1024];
-    snprintf(iri, sizeof iri, "%.*s", (int)(eq - fns), fns);
-    if (!spg_register_function(c->g, iri, eq + 1, -1)) return quadra_conn_fail(c, e);
+    for (const char *p = fns; *p;) {
+      const char *end = strchr(p, '\n');
+      if (!end) end = p + strlen(p);
+      char ent[1024], *eq, *col;
+      snprintf(ent, sizeof ent, "%.*s", (int)(end - p), p);
+      p = *end ? end + 1 : end;
+      if (!(eq = strchr(ent, '='))) continue;
+      *eq++ = 0;
+      if ((col = strchr(eq, '='))) *col = 0;
+      if (!spg_register_function(c->g, ent, eq, -1)) return quadra_conn_fail(c, e);
+    }
     c->fns = fns;
   }
   if (knn_iri && knn_sql && (!c->knn_sql || strcmp(c->knn_sql, knn_sql))) {
     if (!spg_register_knn(c->g, knn_iri, knn_sql) || !spg_register_knn_score(c->g, knn_iri, "urn:quadra:similar")) return quadra_conn_fail(c, e);
+    for (const char *p = fns ? fns : ""; *p;) {
+      const char *end = strchr(p, '\n');
+      if (!end) end = p + strlen(p);
+      char ent[1024], *eq, *col;
+      snprintf(ent, sizeof ent, "%.*s", (int)(end - p), p);
+      p = *end ? end + 1 : end;
+      if (!(eq = strchr(ent, '=')) || !(col = strchr(eq + 1, '='))) continue;
+      *eq = 0;
+      if (!spg_register_knn_column(c->g, knn_iri, ent, col + 1)) return quadra_conn_fail(c, e);
+    }
     c->knn_iri = knn_iri;
     c->knn_sql = knn_sql;
   }

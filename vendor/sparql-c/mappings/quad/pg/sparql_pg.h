@@ -25,6 +25,7 @@ int spg_register_closure(spg *g, const char *iri);
 int spg_register_function(spg *g, const char *iri, const char *sql_name, int nargs);
 int spg_register_knn(spg *g, const char *iri, const char *sql_template);
 int spg_register_knn_score(spg *g, const char *iri, const char *fn_iri);
+int spg_register_knn_column(spg *g, const char *iri, const char *fn_iri, const char *col);
 
 long long spg_iri_id(spg *g, const char *iri, int intern);
 

@@ -7475,12 +7475,19 @@ async function start_embedder(port) {
     req.on("end", () => {
       const b = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const inp = Array.isArray(b.input) ? b.input : [b.input];
+      if (inp.length > 1) srv.docs += inp.length;
       const out = Buffer.from(JSON.stringify({ data: inp.map((t, i) => ({ index: i, embedding: word_vec(t) })), model: b.model ?? null }));
-      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": String(out.length) });
-      res.end(out);
+      const send = () => {
+        res.writeHead(200, { "Content-Type": "application/json", "Content-Length": String(out.length) });
+        res.end(out);
+      };
+      if (inp.length > 1 && srv.slow) setTimeout(send, srv.slow);
+      else send();
     });
   });
   srv.hits = 0;
+  srv.docs = 0;
+  srv.slow = 0;
   srv.shutdown = () => {
     srv.close();
     srv.closeAllConnections?.();
@@ -8431,7 +8438,127 @@ async function g_vbusy(V) {
   }
 }
 
-const VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts", "novec", "vbusy"];
+const CH_FILL = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed eiusmod tempor incididunt ut labore et dolore magna aliqua.";
+const CH_COMMENT = "https://example.org/vec/ticket/notes";
+
+function ch_doc(id, label, parts) {
+  return `<${VEC}doc/${id}> <http://www.w3.org/2000/01/rdf-schema#label> "${label}" ; a <${VEC}doc/Doc> .\n` + (parts ? `<${VEC}doc/${id}> <${CH_COMMENT}> "${parts.join(" ")}" .\n` : "");
+}
+
+async function g_chunks(V) {
+  const L = V.lead, R = V.reader;
+  const ld = async (g, ttl, replace = false) => {
+    const r = await L.post(`/api/load?graph=${g}${replace ? "&replace=1" : ""}`, { content: ttl, headers: { "Content-Type": "text/turtle" } });
+    check(r.status_code === 201, `chunks: load ${g} ${r.status_code} ${r.text.slice(0, 200)}`);
+  };
+  const embed = async () => j(await L.post("/api/admin/embed?chunks=1"));
+  const id = (x) => tail(x);
+  const triples = async () => {
+    const r = await V.sel(L, "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }");
+    return Array.isArray(r) ? parseInt(r[0].n, 10) : -1;
+  };
+  const docs = async (c, text, k = 400) => {
+    const r = await V.sel(c, `SELECT ?t ?s ?p WHERE { ?t quadra:knn (${JSON.stringify(text)} ${k}) . FILTER(STRSTARTS(STR(?t), "${VEC}doc/")) BIND(quadra:similar(?t, ${JSON.stringify(text)}) AS ?s) BIND(quadra:snippet(?t, ${JSON.stringify(text)}) AS ?p) } ORDER BY DESC(?s)`);
+    return Array.isArray(r) ? r.map((x) => ({ id: id(x.t), s: parseFloat(x.s), p: x.p ?? null })) : r;
+  };
+  const usb = "The usb port will drop after a while.";
+  await ld("docs", ch_doc("D-1", "Doc one", [CH_FILL, usb, CH_FILL, CH_FILL, usb, CH_FILL]) + ch_doc("D-2", "Doc two") + ch_doc("D-4", "Doc four", [CH_FILL, "Quiet hum near the vents.", CH_FILL]));
+  await ld("sealed", `<${VEC}doc/D-2> <${CH_COMMENT}> "${[CH_FILL, "Boot hang seen twice.", CH_FILL].join(" ")}" .\n`);
+  await ld("docs3", ch_doc("D-3", "Doc three", [CH_FILL, "Display flicker at night.", CH_FILL]));
+  const n0 = await triples();
+  let t = mono();
+  let e = await embed();
+  const ms = (mono() - t) * 1000;
+  const c = e.chunks ?? {};
+  const rows = await V.db1("select count(*), count(distinct term), max(length(body)), count(*) filter (where src = 0) from pilot_vec.chunk_vec");
+  console.log(`  chunks: ${rows[0]} passages for ${rows[1]} terms embedded in ${ms.toFixed(0)} ms`);
+  check(!truthy(c.error) && c.size === 120 && c.overlap === 20 && eq(c.properties, [CH_COMMENT]) && rows[0] >= 10 && rows[1] === 4 && rows[2] <= 120 && rows[3] === rows[0],
+    `chunks: notes values split into passages of at most 120 characters beside their terms ${pyrepr(c)} ${pyrepr(rows)}`);
+  check(n0 === (await triples()), `chunks: no chunk nodes or triples enter the graph ${n0}`);
+  let d = await docs(R, "usb drop");
+  const d1 = Array.isArray(d) ? d.filter((x) => x.id === "D-1") : [];
+  check(Array.isArray(d) && d[0]?.id === "D-1" && d1.length === 1 && d1[0].s > 0.95 && (d1[0].p ?? "").includes("usb port will drop") && d1[0].p.length <= 120,
+    `chunks: knn returns the term once, scored by its best passage, with the passage as snippet ${pyrepr(d).slice(0, 400)}`);
+  const sa = await V.sel(R, `SELECT ?s ?p WHERE { BIND(quadra:similar(<${VEC}doc/D-1>, "usb drop") AS ?s) BIND(quadra:snippet(<${VEC}doc/D-1>, "usb drop") AS ?p) }`);
+  check(Array.isArray(sa) && d1.length === 1 && Math.abs(parseFloat(sa[0].s) - d1[0].s) < 1e-6 && sa[0].p === d1[0].p,
+    `chunks: similar() and snippet() without knn agree with the knn hit ${pyrepr(sa)} ${pyrepr(d1)}`);
+  const ex = await V.explain(R, 'SELECT ?t WHERE { ?t quadra:knn ("usb drop" 5) }');
+  check(!truthy(ex.error) && (ex.sql ?? "").includes("chunk_vec"), `chunks: knn searches passages in the same statement ${pyrepr(ex).slice(0, 300)}`);
+  d = await docs(R, "boot hang");
+  const dl = await docs(L, "boot hang");
+  const r2 = Array.isArray(d) ? d.find((x) => x.id === "D-2") : null, l2 = Array.isArray(dl) ? dl.find((x) => x.id === "D-2") : null;
+  check(Array.isArray(d) && !(r2?.p ?? "").includes("Boot") && (l2?.p ?? "").includes("Boot hang seen twice") && l2.s > 0.95,
+    `chunks: passages follow the graph of their text: the sealed passage reaches the lead only ${pyrepr(r2)} ${pyrepr(l2)}`);
+  const sb = await V.sel(R, `SELECT ?s ?p WHERE { BIND(quadra:similar(<${VEC}doc/D-2>, "boot hang") AS ?s) BIND(quadra:snippet(<${VEC}doc/D-2>, "boot hang") AS ?p) }`);
+  check(Array.isArray(sb) && !(sb[0]?.p ?? "").includes("Boot") && !(parseFloat(sb[0]?.s) > 0.95), `chunks: similar() and snippet() skip passages the reader cannot read ${pyrepr(sb)}`);
+  await ld("docs3", ch_doc("D-3", "Doc three", [CH_FILL, "Audio crackle at night.", CH_FILL]), true);
+  e = await embed();
+  d = await docs(R, "audio crackle");
+  const dd = await docs(R, "display flicker");
+  const a3 = Array.isArray(d) ? d.find((x) => x.id === "D-3") : null, f3 = Array.isArray(dd) ? dd.find((x) => x.id === "D-3") : null;
+  const left = await V.db1("select count(*) from pilot_vec.chunk_vec where body like '%flicker%'");
+  check((a3?.p ?? "").includes("Audio crackle") && !(f3?.p ?? "").includes("flicker") && left[0] === 0, `chunks: a changed text rebuilds its passages ${pyrepr(a3)} ${pyrepr(f3)} ${left}`);
+  const hum = "Quiet hum near the vents.";
+  const body = [{ node: `${VEC}doc/D-4`, property: CH_COMMENT, text: hum, vector: word_vec("fan noise") },
+    { node: `${VEC}doc/D-4`, property: CH_COMMENT, text: "not in the text", vector: word_vec("fan noise") }].map((x) => JSON.stringify(x) + "\n").join("");
+  let r = await V.A.as_("dev-vec-loader").post("/api/vectors?model=pilot-words-16&chunks=1", { content: body, headers: { "Content-Type": "application/x-ndjson" } });
+  const im = await j(r);
+  const docs0 = V.emb.docs;
+  e = await embed();
+  const own = await V.db1(`select count(*), min(src), min(body) from pilot_vec.chunk_vec c join pilot_vec.term t on t.id = c.term where t.lex = '${VEC}doc/D-4'`);
+  d = await docs(R, "fan noise");
+  const f4 = Array.isArray(d) ? d.find((x) => x.id === "D-4") : null;
+  check(r.status_code === 207 && im.inserted === 1 && im.rejected === 1 && im.values === 1 && (im.errors ?? [])[0]?.error?.includes("not part of") && eq(own, [1, 1, hum])
+    && f4?.p === hum && f4.s > 0.95 && V.emb.docs === docs0, `chunks: precomputed passage vectors load as they are and replace the term's own passages ${r.status_code} ${pyrepr(im).slice(0, 300)} ${pyrepr(own)} ${pyrepr(f4)}`);
+  r = await V.A.as_("dev-vec-loader").request("DELETE", "/api/vectors?model=pilot-words-16", { json: { nodes: [`${VEC}doc/D-4`] } });
+  e = await embed();
+  const back = await V.db1(`select count(*), max(src) from pilot_vec.chunk_vec c join pilot_vec.term t on t.id = c.term where t.lex = '${VEC}doc/D-4'`);
+  check(back[0] >= 1 && back[1] === 0, `chunks: dropping loaded passages hands the text back to Quadra's chunking ${pyrepr(back)}`);
+  const long = range(60).map((i) => `Part ${i} of a long note about nothing much.`);
+  V.emb.slow = 400;
+  await ld("docs5", ch_doc("D-5", "Doc five", long));
+  const qms = [];
+  let st = {};
+  try {
+    for (const _ of range(4)) {
+      t = mono();
+      const q = await V.sel(R, 'SELECT ?t WHERE { ?t quadra:knn ("memory leak" 5) }');
+      qms.push((mono() - t) * 1000);
+      check(Array.isArray(q) && q.length === 5, `chunks: knn answers while passages embed ${pyrepr(q).slice(0, 200)}`);
+    }
+    st = (await j(await R.get("/api/embeddings"))).chunks ?? {};
+  } finally {
+    V.emb.slow = 0;
+  }
+  console.log(`  chunks: knn during background chunk embedding ${qms.map((x) => x.toFixed(0)).join(", ")} ms`);
+  check(Math.max(...qms) < 300, `chunks: queries do not wait on chunk embedding ${pyrepr(qms.map((x) => Math.round(x)))} ${pyrepr(st)}`);
+  e = await embed();
+  const n5 = await V.db1(`select count(*) from pilot_vec.chunk_vec c join pilot_vec.term t on t.id = c.term where t.lex = '${VEC}doc/D-5'`);
+  check(n5[0] >= 20 && (st.chunks ?? 0) < (e.chunks?.chunks ?? 0), `chunks: the background queue embeds the long note ${n5} ${st.chunks} -> ${e.chunks?.chunks}`);
+  const browser = await launch();
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    ctx.setDefaultTimeout(8000);
+    await ctx.addCookies([{ name: "quadra_token", value: "dev-vec-reader", url: V.base }]);
+    await ctx.addInitScript("if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); }");
+    const pg = await ctx.newPage();
+    await wb_open(pg, V.base);
+    await pg.waitForFunction("() => document.querySelector('#wbmodel').textContent.length > 0");
+    const sq = await pseq(pg, "vector");
+    await pg.fill("#wbvq", "usb drop");
+    await pg.press("#wbvq", "Enter");
+    await wait_p(pg, "vector", sq);
+    const m = await pg.evaluate("() => [...document.querySelectorAll('.wb-match')].map((e) => [e.dataset.m, (e.querySelector('.l3') || {}).textContent || ''])");
+    const hit = m.filter((x) => x[0] === `${VEC}doc/D-1`);
+    check(hit.length === 1 && hit[0][1].includes("usb port will drop") && m[0][0] === `${VEC}doc/D-1`, `chunks: the Workbench vector search shows the term once with its passage ${pyrepr(m.slice(0, 4))}`);
+    await pg.screenshot({ path: path.join(V.dir, "chunks-wb.png") });
+    await ctx.close();
+  } finally {
+    await browser.close();
+  }
+}
+
+const VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts", "novec", "vbusy", "chunks"];
 
 async function run_vec(groups, db, port) {
   const V = new Vec(db, port);
@@ -8439,7 +8566,7 @@ async function run_vec(groups, db, port) {
     let t = mono();
     await V.start();
     console.log(`vec setup ${(mono() - t).toFixed(1)}s, server ${V.base}`);
-    for (const [g, fn] of [["hnsw", g_hnsw], ["readonly", g_readonly], ["extvec", g_extvec], ["cuts", g_cuts], ["novec", g_novec], ["vbusy", g_vbusy]]) {
+    for (const [g, fn] of [["hnsw", g_hnsw], ["readonly", g_readonly], ["extvec", g_extvec], ["cuts", g_cuts], ["novec", g_novec], ["vbusy", g_vbusy], ["chunks", g_chunks]]) {
       if (!py_in(g, groups)) continue;
       t = mono();
       try {

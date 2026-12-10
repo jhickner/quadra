@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
+#include "endpoint.h"
 #include "http.h"
 #include "ix.h"
 #include "yaml.h"
@@ -30,7 +32,18 @@ struct quadra_vectors {
   vc_ent *cache;
   int ncache;
   long long seen_head;
+  int chunk_on, csize, coverlap, cbatch, cvals;
+  const char *chunk_url, *ccfg;
+  qj *cprops;
+  long long chunks, chunked;
+  int qbusy, url_down, crun;
+  pthread_mutex_t chunk_mu;
+  pthread_t cth;
+  char *cerror;
 };
+
+#define XSD_DOUBLE "'http://www.w3.org/2001/XMLSchema#double'"
+#define XSD_STRING "'http://www.w3.org/2001/XMLSchema#string'"
 
 static quadra_vectors *V(quadra_ctx *x) { return x->app->vectors; }
 int quadra_vectors_on(quadra_app *app) { return app->vectors && app->vectors->on; }
@@ -52,11 +65,12 @@ static const char *index_name(quadra_ctx *x, const char *model) {
 
 static void ensure_index(quadra_ctx *x, const char *model) {
   X0(x, quadra_printf(A_, "create index if not exists %s on node_vec using hnsw (vec public.vector_cosine_ops) where model = %s", index_name(x, model), lit(x, model)));
+  if (V(x)->chunk_on)
+    X0(x, quadra_printf(A_, "create index if not exists chunk_%s on chunk_vec using hnsw (vec public.vector_cosine_ops) where model = %s", index_name(x, model) + 5, lit(x, model)));
   X(x, "insert into vec_model (model, dim, idx) values ($1, $2, $3) on conflict (model) do nothing", model, quadra_i(x, V(x)->dim), index_name(x, model));
 }
 
-static int http_embed(void *self, int task, const char *const *texts, int n, float *out, quadra_err *e) {
-  quadra_vectors *v = self;
+static int http_embed_at(quadra_vectors *v, const char *url, int task, const char *const *texts, int n, float *out, quadra_err *e) {
   quadra_arena a = {0};
   int rc = 0;
   for (int i = 0; i < n && !rc; i += v->batch) {
@@ -64,7 +78,7 @@ static int http_embed(void *self, int task, const char *const *texts, int n, flo
     qj_set(body, "model", qj_str(&a, v->model));
     for (int k = i; k < n && k < i + v->batch; k++) qj_push(inp, qj_strf(&a, "%s%s", task == QUADRA_EMBED_QUERY ? v->query_prefix : v->doc_prefix, texts[k]));
     qj_set(body, "input", inp);
-    qj *r = quadra_http_json(&a, "POST", quadra_printf(&a, "%s/embeddings", v->url), 0, body, (int)(v->timeout * 1000), e);
+    qj *r = quadra_http_json(&a, "POST", quadra_printf(&a, "%s/embeddings", url), 0, body, (int)(v->timeout * 1000), e);
     if (!r) {
       rc = -1;
       break;
@@ -83,6 +97,11 @@ static int http_embed(void *self, int task, const char *const *texts, int n, flo
   }
   quadra_arena_reset(&a);
   return rc;
+}
+
+static int http_embed(void *self, int task, const char *const *texts, int n, float *out, quadra_err *e) {
+  quadra_vectors *v = self;
+  return http_embed_at(v, v->url, task, texts, n, out, e);
 }
 
 int quadra_embed(quadra_embedder *em, int task, const char *const *texts, int n, float *out, quadra_err *e) {
@@ -115,11 +134,142 @@ static int embed_texts(quadra_ctx *x, int task, const char *const *texts, int n,
   return http_embed(v, task, texts, n, out, e);
 }
 
+static void nap_ms(int ms) {
+  struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+  nanosleep(&ts, 0);
+}
+
+static int embed_chunks(quadra_ctx *x, const char *const *texts, int n, float *out, quadra_err *e) {
+  quadra_vectors *v = V(x);
+  for (int i = 0; i < n; i += v->cbatch) {
+    int k = n - i < v->cbatch ? n - i : v->cbatch;
+    for (int w = 0; w < 30000 && __atomic_load_n(&v->qbusy, __ATOMIC_ACQUIRE) > 0 && v->running; w++) nap_ms(1);
+    float *o = out + (size_t)i * (size_t)v->dim;
+    int rc = -1;
+    if (*v->chunk_url && !(v->url_down && x->app->embedder)) {
+      rc = http_embed_at(v, v->chunk_url, QUADRA_EMBED_DOCUMENT, texts + i, k, o, e);
+      if (rc && x->app->embedder) {
+        quadra_log(QUADRA_WARN, "chunks: %s; embedding with the built-in model", e->msg);
+        v->url_down = 1;
+      }
+    }
+    if (!__atomic_load_n(&v->crun, __ATOMIC_ACQUIRE) && v->running) return quadra_fail(e, 503, "stopping");
+    if (rc && x->app->embedder) rc = quadra_embed(x->app->embedder, QUADRA_EMBED_DOCUMENT, texts + i, k, o, e);
+    else if (rc && !*v->chunk_url) rc = quadra_fail(e, 400, "chunks need an embedding url or model_path in the config");
+    if (rc) return rc;
+  }
+  return 0;
+}
+
+static size_t adv_chars(const char *s, size_t n, size_t i, int k) {
+  while (i < n && k-- > 0) {
+    i++;
+    while (i < n && ((unsigned char)s[i] & 0xC0) == 0x80) i++;
+  }
+  return i;
+}
+
+static size_t back_chars(const char *s, size_t i, int k) {
+  while (i > 0 && k-- > 0) {
+    i--;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) i--;
+  }
+  return i;
+}
+
+static int wsp(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+static void split_text(const char *s, int size, int overlap, void (*emit)(void *ctx, const char *p, size_t n), void *ctx) {
+  size_t n = strlen(s), pos = 0;
+  while (pos < n && wsp(s[pos])) pos++;
+  while (n > pos && wsp(s[n - 1])) n--;
+  while (pos < n) {
+    size_t lim = adv_chars(s, n, pos, size);
+    if (lim >= n) {
+      emit(ctx, s + pos, n - pos);
+      break;
+    }
+    size_t lo = adv_chars(s, n, pos, size / 2), end = 0;
+    for (size_t i = lim; i > lo && !end; i--)
+      if (s[i - 1] == '\n') end = i;
+    for (size_t i = lim; i > lo && !end; i--)
+      if (wsp(s[i]) && strchr(".!?;:", s[i - 1])) end = i;
+    for (size_t i = lim; i > lo && !end; i--)
+      if (wsp(s[i])) end = i;
+    if (!end) end = lim;
+    size_t e = end;
+    while (e > pos && wsp(s[e - 1])) e--;
+    emit(ctx, s + pos, e - pos);
+    size_t ns = overlap > 0 ? back_chars(s, end, overlap) : end;
+    if (ns > pos && ns < end && !wsp(s[ns - 1])) {
+      size_t k = ns;
+      while (k < end && !wsp(s[k])) k++;
+      ns = k < end ? k : end;
+    }
+    if (ns <= pos) ns = end;
+    pos = ns;
+    while (pos < n && wsp(s[pos])) pos++;
+  }
+}
+
 static void *loop(void *arg);
+static void *cloop(void *arg);
 
 #define VG_PRUNE                                                                    \
   "delete from vec_graph vg using c where vg.model = c.model and vg.g = c.g " \
-  "and not exists (select 1 from quad_head q join node_vec v on v.term = q.s and v.model = c.model where q.g = c.g)"
+  "and not exists (select 1 from quad_head q join node_vec v on v.term = q.s and v.model = c.model where q.g = c.g) " \
+  "and not exists (select 1 from quad_head q join chunk_vec k on k.term = q.s and k.p = q.p and k.o = q.o and k.model = c.model where q.g = c.g)"
+#define VG_ALL \
+  "insert into vec_graph (model, g) select distinct v.model, q.g from node_vec v join quad_head q on q.s = v.term " \
+  "union select distinct k.model, q.g from chunk_vec k join quad_head q on q.s = k.term and q.p = k.p and q.o = k.o order by 1, 2 on conflict do nothing"
+
+static const char *knn_nodes(quadra_ctx *x, const char *k, const char *m, const char *q) {
+  const char *pre = quadra_printf(A_, "(case when current_setting('quadra.knn_pre', true) <> '' then greatest(current_setting('quadra.knn_pre', true)::bigint, %s * 300) end)", k);
+  return quadra_printf(A_,
+                       "with p as materialized (select n.s from {nodes} n where %s is not null limit coalesce(%s, 0) + 1), "
+                       "f as materialized (select (select count(*) from p) <= coalesce(%s, -1) as y), "
+                       "a as materialized (select v.term as s, v.vec operator(public.<=>) (select %s) as d from node_vec v where v.model = %s and not {exact} "
+                       "and not (select y from f) and {vis(v.term)} order by v.vec operator(public.<=>) %s limit %s) "
+                       "select a.s, a.d from a where (select count(*) from a) >= %s "
+                       "union all (select e.s, e.d from (select c.s, w.d from (select distinct p.s from p) c cross join lateral "
+                       "(select (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v where v.term = c.s and v.model = %s) w) e "
+                       "where (select y from f) order by e.d limit %s) "
+                       "union all (select z.s, z.d from (select v.term as s, (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v "
+                       "where v.model = %s order by d offset 0) z where not (select y from f) and (select count(*) from a) < %s and {vis(z.s)} order by z.d limit %s)",
+                       q, pre, pre, q, m, q, k, k, q, m, k, q, m, k, k);
+}
+
+#define CVIS(t) "exists (select 1 from {quads} w where w.s = " t ".s and w.p = " t ".p and w.o = " t ".o)"
+
+static const char *knn_chunks(quadra_ctx *x, const char *k, const char *m, const char *q) {
+  return quadra_printf(A_,
+                       "with ca as materialized (select c.term as s, c.body as sn, c.vec operator(public.<=>) (select %s) as d from chunk_vec c where c.model = %s and not {exact} "
+                       "and exists (select 1 from {quads} w where w.s = c.term and w.p = c.p and w.o = c.o) order by c.vec operator(public.<=>) %s limit %s) "
+                       "select ca.s, ca.d, ca.sn from ca where (select count(*) from ca) >= %s "
+                       "union all (select z.s, z.d, z.sn from (select c.term as s, c.p, c.o, c.body as sn, (c.vec operator(public.<=>) (select %s)) + 0 as d from chunk_vec c "
+                       "where c.model = %s order by d offset 0) z where (select count(*) from ca) < %s and " CVIS("z") " order by z.d limit %s)",
+                       q, m, q, k, k, q, m, k, k);
+}
+
+static const char *knn_template(quadra_ctx *x) {
+  quadra_vectors *v = V(x);
+  const char *m = quadra_printf(A_, "coalesce(nullif({model}, ''), %s)", lit(x, v->model));
+  const char *q = quadra_printf(A_, "quadra_vec(row({kind}, {arg}, '', '')::rt, %s)", m);
+  const char *sc = "case when b.d is not null then row(3, (1 - b.d)::float8::text, " XSD_DOUBLE ", '')::rt end as sc";
+  if (!v->chunk_on) return quadra_printf(A_, "select b.s, %s from (%s) b", sc, knn_nodes(x, "{k}", m, q));
+  return quadra_printf(A_,
+                       "with n1 as materialized (%s), "
+                       "c1 as materialized (%s), "
+                       "y1 as materialized (select count(distinct c1.s) >= {k} or count(*) < {k} * 10 as y from c1), "
+                       "c2 as materialized (select * from (%s) z where not (select y from y1)), "
+                       "y2 as materialized (select (select y from y1) or count(distinct c2.s) >= {k} or count(*) < {k} * 100 as y from c2), "
+                       "c3 as materialized (select distinct on (z.s) z.s, z.d, z.sn from (select c.term as s, c.p, c.o, c.body as sn, "
+                       "(c.vec operator(public.<=>) (select %s)) + 0 as d from chunk_vec c where c.model = %s and not (select y from y2)) z where " CVIS("z") " order by z.s, z.d), "
+                       "h as (select n1.s, n1.d, null::text as sn from n1 union all select * from c1 union all select * from c2 union all select * from c3), "
+                       "b as (select distinct on (h.s) h.s, h.d, h.sn from h order by h.s, h.d, h.sn) "
+                       "select b.s, %s, case when b.sn is not null then row(3, b.sn, " XSD_STRING ", '')::rt end as snip from (select * from b order by b.d limit {k}) b",
+                       knn_nodes(x, "{k}", m, q), knn_chunks(x, "{k} * 10", m, q), knn_chunks(x, "{k} * 100", m, q), q, m, sc);
+}
 
 void quadra_vectors_start(quadra_ctx *x) {
   quadra_app *app = x->app;
@@ -127,6 +277,7 @@ void quadra_vectors_start(quadra_ctx *x) {
   if (!v) abort();
   pthread_mutex_init(&v->mu, 0);
   pthread_mutex_init(&v->sync_mu, 0);
+  pthread_mutex_init(&v->chunk_mu, 0);
   app->vectors = v;
   qj *e = qj_get(CFG->raw, "embeddings");
   if (!qj_is(e, QJ_OBJ)) e = 0;
@@ -150,6 +301,37 @@ void quadra_vectors_start(quadra_ctx *x) {
   v->exact_below = qj_gi(e, "exact_below", 20000);
   if (v->exact_below <= 0) v->exact_below = 20000;
   v->ef = (int)qj_gi(e, "ef_search", 40);
+  qj *ch = qj_get(e, "chunks");
+  if (ch && !qj_is(ch, QJ_OBJ)) quadra_raise(x, 400, "embeddings.chunks must be a map with properties, size and overlap");
+  if (ch) {
+    qj *ps = qj_get(ch, "properties"), *pi;
+    if (qj_is(ps, QJ_STR)) {
+      qj *one = qj_arr(A_);
+      qj_push(one, ps);
+      ps = one;
+    }
+    v->cprops = qj_arr(a);
+    QJ_EACH(i, pi, ps) {
+      const char *iri = qj_s(pi);
+      if (!iri || !strchr(iri, ':') || strchr(iri, ' ') || strchr(iri, '<')) quadra_raise(x, 400, "embeddings.chunks.properties takes full IRIs, e.g. http://www.w3.org/2000/01/rdf-schema#comment");
+      qj_push(v->cprops, qj_str(a, iri));
+    }
+    if (!v->cprops->n) quadra_raise(x, 400, "embeddings.chunks.properties names no property");
+    v->csize = (int)qj_gi(ch, "size", 300);
+    v->coverlap = (int)qj_gi(ch, "overlap", 50);
+    if (v->csize < 40 || v->csize > 100000) quadra_raise(x, 400, "embeddings.chunks.size must be 40..100000 characters");
+    if (v->coverlap < 0 || v->coverlap * 2 > v->csize) quadra_raise(x, 400, "embeddings.chunks.overlap must be 0..size/2 characters");
+    v->cbatch = (int)qj_gi(ch, "batch", 16);
+    if (v->cbatch < 1) v->cbatch = 1;
+    v->cvals = (int)qj_gi(ch, "values_batch", 256);
+    if (v->cvals < 1) v->cvals = 1;
+    char *cu = quadra_strdup(a, qj_gs(ch, "url") ? qj_gs(ch, "url") : url);
+    size_t cl = strlen(cu);
+    while (cl && cu[cl - 1] == '/') cu[--cl] = 0;
+    v->chunk_url = cu;
+    v->ccfg = quadra_printf(a, "%d/%d", v->csize, v->coverlap);
+    v->chunk_on = 1;
+  } else v->chunk_url = "";
   if (mp && *mp) {
     quadra_embed_opts eo = {0};
     eo.model_path = quadra_env_expand(A_, mp);
@@ -163,30 +345,14 @@ void quadra_vectors_start(quadra_ctx *x) {
     if (!app->embedder) quadra_raise(x, 500, "embeddings: %s", er.msg);
   }
   if (!v->on) return;
-  app->fns = QUADRA_FN_SIMILAR "=quadra_similar";
-  const char *m = quadra_printf(A_, "coalesce(nullif({model}, ''), %s)", lit(x, v->model));
-  const char *q = quadra_printf(A_, "quadra_vec(row({kind}, {arg}, '', '')::rt, %s)", m);
-  const char *sc = "case when %s.d is not null then row(3, (1 - %s.d)::float8::text, 'http://www.w3.org/2001/XMLSchema#double', '')::rt end as sc";
-  const char *pre = "(case when current_setting('quadra.knn_pre', true) <> '' then greatest(current_setting('quadra.knn_pre', true)::bigint, {k} * 300) end)";
-  app->knn_sql = quadra_printf(&app->perm,
-                               "with p as materialized (select n.s from {nodes} n where %s is not null limit coalesce(%s, 0) + 1), "
-                               "f as materialized (select (select count(*) from p) <= coalesce(%s, -1) as y), "
-                               "a as materialized (select v.term as s, v.vec operator(public.<=>) (select %s) as d from node_vec v where v.model = %s and not {exact} "
-                               "and not (select y from f) and {vis(v.term)} "
-                               "order by v.vec operator(public.<=>) %s limit {k}) "
-                               "select a.s, %s from a where (select count(*) from a) >= {k} "
-                               "union all (select e.s, %s from (select c.s, w.d from (select distinct p.s from p) c cross join lateral "
-                               "(select (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v where v.term = c.s and v.model = %s) w) e "
-                               "where (select y from f) order by e.d limit {k}) "
-                               "union all (select z.s, %s from (select v.term as s, (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v "
-                               "where v.model = %s order by d offset 0) z where not (select y from f) and (select count(*) from a) < {k} and {vis(z.s)} order by z.d limit {k})",
-                               pre, pre, pre, q, m, q, quadra_printf(A_, sc, "a", "a"), quadra_printf(A_, sc, "e", "e"), q, m, quadra_printf(A_, sc, "z", "z"), q, m);
+  app->fns = v->chunk_on ? QUADRA_FN_SIMILAR "=quadra_similar\n" QUADRA_FN_SNIPPET "=quadra_snippet=snip" : QUADRA_FN_SIMILAR "=quadra_similar";
+  app->knn_sql = quadra_strdup(&app->perm, knn_template(x));
   X0(x, "select pg_advisory_xact_lock(7275617762)");
   X0(x, "create extension if not exists vector with schema public");
   X0(x, "create table if not exists vec_state (id integer primary key, model text not null, dim integer not null)");
   qj *cur = Q10(x, "select model, dim from vec_state where id = 1");
   if (cur && qj_gi(cur, "dim", 0) != v->dim)
-    X0(x, "drop table if exists node_vec; drop table if exists vec_model; drop table if exists term_vec; drop table if exists text_vec; drop table if exists vec_graph");
+    X0(x, "drop table if exists node_vec; drop table if exists vec_model; drop table if exists term_vec; drop table if exists text_vec; drop table if exists vec_graph; drop table if exists chunk_vec; drop table if exists chunk_src");
   X0(x, quadra_printf(A_, "create table if not exists node_vec (term bigint not null, model text not null, h text not null, src smallint not null default 0, "
                           "vec public.vector(%d) not null, primary key (term, model)); create table if not exists vec_model (model text primary key, dim integer not null, idx text not null)",
                       v->dim));
@@ -198,6 +364,13 @@ void quadra_vectors_start(quadra_ctx *x) {
   X0(x, "drop table if exists text_vec");
   X0(x, "alter table node_vec add column if not exists imp bigint; create index if not exists node_vec_imp on node_vec (imp, term) where imp is not null");
   X0(x, "alter table node_vec add column if not exists th text");
+  X0(x, quadra_printf(A_, "create table if not exists chunk_vec (term bigint not null, p bigint not null, o bigint not null, model text not null, n integer not null, "
+                          "h text not null, body text not null, src smallint not null default 0, imp bigint, vec public.vector(%d) not null, primary key (term, p, o, model, n)); "
+                          "create index if not exists chunk_vec_h on chunk_vec (model, h); "
+                          "create index if not exists chunk_vec_imp on chunk_vec (imp) where imp is not null; "
+                          "create table if not exists chunk_src (term bigint not null, p bigint not null, o bigint not null, model text not null, cfg text not null, "
+                          "primary key (term, p, o, model))",
+                      v->dim));
   int fresh = !Q10(x, "select 1 as x from information_schema.tables where table_schema = current_schema() and table_name = 'vec_graph'");
   X0(x, "create table if not exists vec_graph (model text not null, g bigint not null, primary key (model, g)); "
         "create or replace function quadra_vg_vec_trg() returns trigger language plpgsql as $$ begin "
@@ -208,9 +381,11 @@ void quadra_vectors_start(quadra_ctx *x) {
         "else delete from vec_graph; end if; return null; end $$; "
         "create or replace function quadra_vg_quad_trg() returns trigger language plpgsql as $$ begin "
         "if tg_op in ('DELETE', 'UPDATE') then "
-        "with c as (select distinct v.model, o.g from (select distinct g, s from vg_old) o join node_vec v on v.term = o.s) " VG_PRUNE "; end if; "
+        "with c as (select distinct v.model, o.g from (select distinct g, s from vg_old) o join node_vec v on v.term = o.s "
+        "union select distinct k.model, o.g from vg_old o join chunk_vec k on k.term = o.s and k.p = o.p and k.o = o.o) " VG_PRUNE "; end if; "
         "if tg_op in ('INSERT', 'UPDATE') then "
-        "insert into vec_graph (model, g) select distinct v.model, n.g from (select distinct g, s from vg_new) n join node_vec v on v.term = n.s order by 1, 2 on conflict do nothing; end if; "
+        "insert into vec_graph (model, g) select distinct v.model, n.g from (select distinct g, s from vg_new) n join node_vec v on v.term = n.s "
+        "union select distinct k.model, n.g from vg_new n join chunk_vec k on k.term = n.s and k.p = n.p and k.o = n.o order by 1, 2 on conflict do nothing; end if; "
         "if tg_op = 'TRUNCATE' then delete from vec_graph; end if; return null; end $$; "
         "drop trigger if exists vg_ins on node_vec; "
         "create trigger vg_ins after insert on node_vec referencing new table as vg_new for each statement execute function quadra_vg_vec_trg(); "
@@ -218,7 +393,20 @@ void quadra_vectors_start(quadra_ctx *x) {
         "create trigger vg_del after delete on node_vec referencing old table as vg_old for each statement execute function quadra_vg_vec_trg(); "
         "drop trigger if exists vg_trunc on node_vec; "
         "create trigger vg_trunc after truncate on node_vec for each statement execute function quadra_vg_vec_trg(); "
-        "drop trigger if exists vg_ins on quad_head; "
+        "select 1");
+  X0(x, "create or replace function quadra_vg_chunk_trg() returns trigger language plpgsql as $$ begin "
+        "if tg_op = 'INSERT' then "
+        "insert into vec_graph (model, g) select distinct n.model, q.g from vg_new n join quad_head q on q.s = n.term and q.p = n.p and q.o = n.o order by 1, 2 on conflict do nothing; "
+        "elsif tg_op = 'DELETE' then "
+        "with c as (select distinct o.model, q.g from vg_old o join quad_head q on q.s = o.term and q.p = o.p and q.o = o.o) " VG_PRUNE "; "
+        "else delete from vec_graph; " VG_ALL "; end if; return null; end $$; "
+        "drop trigger if exists vg_ins on chunk_vec; "
+        "create trigger vg_ins after insert on chunk_vec referencing new table as vg_new for each statement execute function quadra_vg_chunk_trg(); "
+        "drop trigger if exists vg_del on chunk_vec; "
+        "create trigger vg_del after delete on chunk_vec referencing old table as vg_old for each statement execute function quadra_vg_chunk_trg(); "
+        "drop trigger if exists vg_trunc on chunk_vec; "
+        "create trigger vg_trunc after truncate on chunk_vec for each statement execute function quadra_vg_chunk_trg()");
+  X0(x, "drop trigger if exists vg_ins on quad_head; "
         "create trigger vg_ins after insert on quad_head referencing new table as vg_new for each statement execute function quadra_vg_quad_trg(); "
         "drop trigger if exists vg_upd on quad_head; "
         "create trigger vg_upd after update on quad_head referencing new table as vg_new old table as vg_old for each statement execute function quadra_vg_quad_trg(); "
@@ -226,7 +414,7 @@ void quadra_vectors_start(quadra_ctx *x) {
         "create trigger vg_del after delete on quad_head referencing old table as vg_old for each statement execute function quadra_vg_quad_trg(); "
         "drop trigger if exists vg_trunc on quad_head; "
         "create trigger vg_trunc after truncate on quad_head for each statement execute function quadra_vg_quad_trg()");
-  if (fresh) X0(x, "insert into vec_graph (model, g) select distinct v.model, q.g from node_vec v join quad_head q on q.s = v.term order by 1, 2 on conflict do nothing");
+  if (fresh) X0(x, VG_ALL);
   X(x, "insert into vec_state (id, model, dim) values (1, $1, $2) on conflict (id) do update set model = excluded.model, dim = excluded.dim", v->model, quadra_i(x, v->dim));
   ensure_index(x, v->model);
   X0(x, "drop function if exists quadra_vec(rt)");
@@ -244,21 +432,44 @@ void quadra_vectors_start(quadra_ctx *x) {
                       "from (select quadra_vec(a, quadra_model(o)) as x, quadra_vec(b, quadra_model(o)) as y) z $$; "
                       "create or replace function quadra_similar(a rt, b rt) returns rt language sql stable as $$ select quadra_similar(a, b, null::rt) $$",
                       lit(x, v->model)));
-  if (app->reader_role) X0(x, quadra_printf(A_, "grant select on node_vec, vec_model, vec_state, vec_graph to %s", app->reader_role));
+  if (v->chunk_on)
+    X0(x, "create or replace function quadra_vis_g() returns bigint[] language sql stable as $$ select nullif(current_setting('quadra.vis_g', true), '')::bigint[] $$; "
+          "create or replace function quadra_vecs(r rt, m text) returns table (vec public.vector, sn text) language sql stable as $$ "
+          "select v.vec, null::text from term t join node_vec v on v.term = t.id and v.model = m where r.k in (1, 2) and t.h = sp_hash(r.k, r.v, r.dt, r.lang) "
+          "union all select c.vec, c.body from term t join chunk_vec c on c.term = t.id and c.model = m where r.k in (1, 2) and t.h = sp_hash(r.k, r.v, r.dt, r.lang) "
+          "and exists (select 1 from quad_head q where q.s = c.term and q.p = c.p and q.o = c.o and (quadra_vis_g() is null or q.g = any(quadra_vis_g()))) "
+          "union all select x.v, null::text from (select quadra_qvec(m, r.v) as v) x where r.k = 3 and x.v is not null $$; "
+          "create or replace function quadra_similar(a rt, b rt, o rt) returns rt language sql stable as $$ "
+          "select case when z.d is null then null::rt else row(3, (1 - z.d)::float8::text, " XSD_DOUBLE ", '')::rt end "
+          "from (select min(x.vec operator(public.<=>) y.vec) as d from quadra_vecs(a, quadra_model(o)) x, quadra_vecs(b, quadra_model(o)) y) z $$; "
+          "create or replace function quadra_snippet(a rt, b rt, o rt) returns rt language sql stable as $$ "
+          "select case when z.sn is null then null::rt else row(3, z.sn, " XSD_STRING ", '')::rt end "
+          "from (select coalesce(x.sn, y.sn) as sn from quadra_vecs(a, quadra_model(o)) x, quadra_vecs(b, quadra_model(o)) y order by x.vec operator(public.<=>) y.vec, 1 limit 1) z $$; "
+          "create or replace function quadra_snippet(a rt, b rt) returns rt language sql stable as $$ select quadra_snippet(a, b, null::rt) $$");
+  if (app->reader_role) X0(x, quadra_printf(A_, "grant select on node_vec, vec_model, vec_state, vec_graph, chunk_vec, chunk_src to %s", app->reader_role));
   if (v->autoidx) {
     v->running = 1;
     pthread_create(&v->th, 0, loop, app);
+    if (v->chunk_on) {
+      v->crun = 1;
+      pthread_create(&v->cth, 0, cloop, app);
+    }
   }
 }
+
+int quadra_vectors_chunks_on(quadra_app *app) { return app->vectors && app->vectors->chunk_on; }
 
 void quadra_vectors_stop(quadra_app *app) {
   quadra_vectors *v = app->vectors;
   if (!v || !v->running) return;
   pthread_mutex_lock(&app->mu);
   v->running = 0;
+  __atomic_store_n(&v->crun, 0, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&app->cv);
   pthread_mutex_unlock(&app->mu);
   pthread_join(v->th, 0);
+  if (v->chunk_on) pthread_join(v->cth, 0);
+  v->running = 0;
 }
 
 #define TH_SQL "(select encode(sha256(convert_to(" BODY ", 'UTF8')), 'hex') from ix where ix.term = v.term)"
@@ -348,6 +559,162 @@ qj *quadra_vectors_sync(quadra_ctx *x) {
   return quadra_vectors_state(x);
 }
 
+typedef struct {
+  quadra_buf *cb;
+  long long term, p, o;
+  int n;
+} chunk_emit;
+
+static void put_chunk(void *ctx, const char *s, size_t n) {
+  chunk_emit *c = ctx;
+  char h[65];
+  quadra_sha256_hex(s, n, h);
+  quadra_copy_row(c->cb, 6);
+  quadra_copy_int8(c->cb, c->term);
+  quadra_copy_int8(c->cb, c->p);
+  quadra_copy_int8(c->cb, c->o);
+  quadra_copy_int8(c->cb, c->n++);
+  quadra_copy_text(c->cb, h, 64);
+  quadra_copy_text(c->cb, s, n);
+}
+
+static void set_cerror(quadra_vectors *v, const char *m) {
+  pthread_mutex_lock(&v->mu);
+  free(v->cerror);
+  v->cerror = m ? strdup(m) : 0;
+  pthread_mutex_unlock(&v->mu);
+}
+
+qj *quadra_chunks_sync(quadra_ctx *x) {
+  quadra_vectors *v = V(x);
+  if (!v->chunk_on) return quadra_vectors_state(x);
+  pthread_mutex_lock(&v->chunk_mu);
+  jmp_buf jb, *old = x->jb;
+  quadra_arena outer = x->a;
+  int batch = 0;
+  quadra_buf cb = {0};
+  if (setjmp(jb)) {
+    x->jb = old;
+    quadra_buf_free(&cb);
+    if (batch) {
+      quadra_err keep = x->err;
+      keep.extra = 0;
+      quadra_arena_reset(&x->a);
+      x->a = outer;
+      x->err = keep;
+    }
+    set_cerror(v, quadra_printf(A_, "%.500s", x->err.msg));
+    quadra_log(QUADRA_WARN, "chunks: %s", x->err.msg);
+    pthread_mutex_unlock(&v->chunk_mu);
+    quadra_rollback(x);
+    return quadra_vectors_state(x);
+  }
+  x->jb = &jb;
+  qj *ids = Q(x, "select coalesce(array_agg(t.id order by t.id), '{}')::text as a from term t join unnest($1::text[]) p(iri) on t.h = sp_hash(1, p.iri, '', '')",
+              quadra_pg_array(A_, v->cprops));
+  const char *pa = qj_gs(qj_at(ids, 0), "a") ? qj_gs(qj_at(ids, 0), "a") : "{}";
+  X(x, "delete from chunk_vec c where c.src = 0 and (c.model <> $1 or not (c.p = any($2::bigint[])))", v->model, pa);
+  X(x, "delete from chunk_src c where c.cfg <> 'import' and (c.model <> $1 or not (c.p = any($2::bigint[])))", v->model, pa);
+  X0(x, "delete from chunk_vec c where not exists (select 1 from quad_head q where q.s = c.term and q.p = c.p and q.o = c.o)");
+  X0(x, "delete from chunk_src c where not exists (select 1 from quad_head q where q.s = c.term and q.p = c.p and q.o = c.o)");
+  X0(x, "create temp table if not exists chunk_in (term bigint, p bigint, o bigint, n bigint, h text, body text, vec public.vector); "
+        "create temp table if not exists chunk_new (h text, vec public.vector)");
+  long long made = 0;
+  for (;;) {
+    outer = x->a;
+    memset(&x->a, 0, sizeof x->a);
+    batch = 1;
+    qj *part = Q(x, "select q.s, q.p, q.o, t.lex from quad_head q join term t on t.id = q.o and t.kind = 3 where q.p = any($2::bigint[]) "
+                    "and not exists (select 1 from chunk_src c where c.term = q.s and c.p = q.p and c.o = q.o and c.model = $1 and (c.cfg = $3 or c.cfg = 'import')) "
+                    "group by q.s, q.p, q.o, t.lex limit $4",
+                 v->model, pa, v->ccfg, quadra_i(x, v->cvals));
+    int k = qj_len(part);
+    if (k) {
+      quadra_copy_start(&cb);
+      qj *r;
+      QJ_EACH(i, r, part) {
+        chunk_emit ce = {&cb, qj_gi(r, "s", 0), qj_gi(r, "p", 0), qj_gi(r, "o", 0), 0};
+        split_text(qj_gs(r, "lex"), v->csize, v->coverlap, put_chunk, &ce);
+        if (!ce.n) {
+          quadra_copy_row(&cb, 6);
+          quadra_copy_int8(&cb, ce.term);
+          quadra_copy_int8(&cb, ce.p);
+          quadra_copy_int8(&cb, ce.o);
+          quadra_copy_int8(&cb, -1);
+          quadra_copy_text(&cb, "", 0);
+          quadra_copy_text(&cb, "", 0);
+        }
+      }
+      quadra_err e = {0};
+      X0(x, "truncate chunk_in; truncate chunk_new");
+      int rc = quadra_copy_send(quadra_wr(x)->pg, "copy chunk_in (term, p, o, n, h, body) from stdin (format binary)", &cb, &e);
+      quadra_buf_free(&cb);
+      if (rc) quadra_raise(x, 500, "%s", e.msg);
+      X(x, "update chunk_in i set vec = c.vec from (select distinct on (h) h, vec from chunk_vec where model = $1 and h in (select h from chunk_in where n >= 0)) c where c.h = i.h",
+        v->model);
+      qj *need = Q0(x, "select h, min(body) as body from chunk_in where vec is null and n >= 0 group by h");
+      int nn = qj_len(need);
+      if (nn) {
+        const char **texts = quadra_alloc(A_, sizeof *texts * (size_t)nn);
+        float *vecs = quadra_alloc(A_, sizeof *vecs * (size_t)nn * (size_t)v->dim);
+        QJ_EACH(i, r, need) texts[i] = qj_gs(r, "body");
+        if (embed_chunks(x, texts, nn, vecs, &e)) quadra_raise(x, 500, "%s", e.msg);
+        quadra_copy_start(&cb);
+        QJ_EACH(i, r, need) {
+          quadra_copy_row(&cb, 2);
+          quadra_copy_text(&cb, qj_gs(r, "h"), strlen(qj_gs(r, "h")));
+          quadra_copy_vec(&cb, vecs + (size_t)i * (size_t)v->dim, v->dim);
+        }
+        rc = quadra_copy_send(quadra_wr(x)->pg, "copy chunk_new (h, vec) from stdin (format binary)", &cb, &e);
+        quadra_buf_free(&cb);
+        if (rc) quadra_raise(x, 500, "%s", e.msg);
+        X0(x, "update chunk_in i set vec = n.vec from chunk_new n where n.h = i.h and i.vec is null");
+      }
+      quadra_begin(x);
+      X(x, "delete from chunk_vec c using (select distinct term, p, o from chunk_in) z where c.term = z.term and c.p = z.p and c.o = z.o and c.model = $1 and c.src = 0", v->model);
+      X(x, "insert into chunk_vec (term, p, o, model, n, h, body, src, vec) select term, p, o, $1, n, h, body, 0, vec from chunk_in where n >= 0 and vec is not null "
+           "and not exists (select 1 from chunk_src s where s.term = chunk_in.term and s.p = chunk_in.p and s.o = chunk_in.o and s.model = $1 and s.cfg = 'import')",
+        v->model);
+      X(x, "insert into chunk_src (term, p, o, model, cfg) select distinct term, p, o, $1, $2 from chunk_in on conflict (term, p, o, model) do update set cfg = excluded.cfg "
+           "where chunk_src.cfg <> 'import'",
+        v->model, v->ccfg);
+      quadra_commit(x);
+      made += nn;
+    }
+    quadra_arena_reset(&x->a);
+    x->a = outer;
+    batch = 0;
+    if (!k) break;
+  }
+  long long total = qj_gi(Q1(x, "select count(*) as n from chunk_vec where model = $1", v->model), "n", 0);
+  x->jb = old;
+  pthread_mutex_lock(&v->mu);
+  v->chunks = total;
+  v->chunked += made;
+  free(v->cerror);
+  v->cerror = 0;
+  pthread_mutex_unlock(&v->mu);
+  pthread_mutex_unlock(&v->chunk_mu);
+  return quadra_vectors_state(x);
+}
+
+static void *cloop(void *arg) {
+  quadra_app *app = arg;
+  quadra_vectors *v = app->vectors;
+  quadra_ctx x;
+  quadra_ctx_init(&x, app);
+  long long seq = -1;
+  while (__atomic_load_n(&v->crun, __ATOMIC_ACQUIRE) && !app->stopping) {
+    jmp_buf jb;
+    x.jb = &jb;
+    if (!setjmp(jb)) quadra_chunks_sync(&x);
+    quadra_ctx_reset(&x);
+    quadra_wait_seq(app, &seq, 1, 60000, &v->crun);
+  }
+  quadra_ctx_free(&x);
+  return 0;
+}
+
 qj *quadra_vectors_state(quadra_ctx *x) {
   quadra_vectors *v = V(x);
   qj *o = qj_obj(A_);
@@ -358,6 +725,18 @@ qj *quadra_vectors_state(quadra_ctx *x) {
   qj_set(o, "terms", qj_int(A_, v->terms));
   qj_set(o, "embedded", qj_int(A_, v->embedded));
   qj_set(o, "error", v->error ? qj_str(A_, v->error) : qj_null(A_));
+  if (v->chunk_on) {
+    qj *c = qj_obj(A_), *pr = qj_arr(A_), *pi;
+    QJ_EACH(i, pi, v->cprops) qj_push(pr, qj_str(A_, qj_s(pi)));
+    qj_set(c, "properties", pr);
+    qj_set(c, "size", qj_int(A_, v->csize));
+    qj_set(c, "overlap", qj_int(A_, v->coverlap));
+    qj_set(c, "url", qj_str(A_, v->chunk_url));
+    qj_set(c, "chunks", qj_int(A_, v->chunks));
+    qj_set(c, "embedded", qj_int(A_, v->chunked));
+    qj_set(c, "error", v->cerror ? qj_str(A_, v->cerror) : qj_null(A_));
+    qj_set(o, "chunks", c);
+  }
   pthread_mutex_unlock(&v->mu);
   return o;
 }
@@ -519,6 +898,10 @@ static void query_calls(quadra_ctx *x, const char *text, const char *model, qj *
   size_t n = strlen(text);
   for (int pass = 0; pass < 2; pass++) {
     qj *names = call_names(x, text, pass ? QUADRA_FN_KNN : QUADRA_FN_SIMILAR), *nm;
+    if (!pass && V(x)->chunk_on) {
+      qj *more = call_names(x, text, QUADRA_FN_SNIPPET), *mm;
+      QJ_EACH(k, mm, more) qj_push(names, mm);
+    }
     for (size_t i = 0; i < n; i++) {
       int l = 0;
       QJ_EACH(k, nm, names) if ((l = name_at(text, i, qj_s(nm)))) break;
@@ -638,7 +1021,7 @@ static void cache_put(quadra_vectors *v, const char *key, const char *vec) {
 
 void quadra_vectors_gate(quadra_ctx *x, quadra_conn *c, const char *text, const qj *person, const char *allow_sql, int acl_all) {
   quadra_vectors *v = V(x);
-  if (!v || !v->on || !person || acl_all || !allow_sql || (!strstr(text, "similar") && !strstr(text, "knn"))) return;
+  if (!v || !v->on || !person || acl_all || !allow_sql || (!strstr(text, "similar") && !strstr(text, "knn") && !strstr(text, "snippet"))) return;
   qj *models = qj_arr(A_), *m;
   query_calls(x, text, v->model, qj_arr(A_), qj_arr(A_), models);
   QJ_EACH(i, m, models) {
@@ -653,7 +1036,7 @@ void quadra_vectors_gate(quadra_ctx *x, quadra_conn *c, const char *text, const 
 qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person) {
   quadra_vectors *v = V(x);
   qj *out = qj_arr(A_);
-  if (!v || !v->on || (!strstr(text, "similar") && !strstr(text, "knn"))) return out;
+  if (!v || !v->on || (!strstr(text, "similar") && !strstr(text, "knn") && !strstr(text, "snippet"))) return out;
   qj *want = qj_arr(A_), *ks = qj_arr(A_);
   query_calls(x, text, v->model, want, ks, 0);
   qj *uniq = qj_arr(A_), *keys = qj_arr(A_), *w;
@@ -677,7 +1060,10 @@ qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person) {
     float *vv = quadra_alloc(A_, sizeof *vv * (size_t)nn * (size_t)v->dim);
     for (int i = 0; i < nn; i++) texts[i] = qj_s(qj_at(uniq->v[qj_i(need->v[i])], 1));
     quadra_err e = {0};
-    if (embed_texts(x, QUADRA_EMBED_QUERY, texts, nn, vv, &e)) quadra_raise(x, 400, "embeddings: %.480s", e.msg);
+    __atomic_add_fetch(&v->qbusy, 1, __ATOMIC_ACQ_REL);
+    int erc = embed_texts(x, QUADRA_EMBED_QUERY, texts, nn, vv, &e);
+    __atomic_sub_fetch(&v->qbusy, 1, __ATOMIC_ACQ_REL);
+    if (erc) quadra_raise(x, 400, "embeddings: %.480s", e.msg);
     for (int i = 0; i < nn; i++) {
       const char *key = qj_s(keys->v[qj_i(need->v[i])]);
       const char *l = vec_lit(x, vv + (size_t)i * (size_t)v->dim, v->dim);
@@ -720,6 +1106,12 @@ qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person) {
       qj_push(out, p);
     }
   }
+  if (v->chunk_on && person) {
+    qj *p = qj_arr(A_);
+    qj_push(p, qj_str(A_, "quadra.vis_g"));
+    qj_push(p, qj_str(A_, quadra_vis_ids(x, person)));
+    qj_push(out, p);
+  }
   return out;
 }
 
@@ -736,6 +1128,8 @@ typedef struct {
   qj *errors;
   quadra_buf cb;
   float *fv;
+  int chunks;
+  long long values;
 } vload;
 
 static float to_f4(double d) {
@@ -749,10 +1143,15 @@ static float to_f4(double d) {
 
 static void add_row(quadra_ctx *x, quadra_arena *a, const qj *r, long long row, vload *t) {
   quadra_vectors *v = V(x);
-  const char *node = qj_gs(r, "node"), *h = qj_gs(r, "hash");
+  const char *node = qj_gs(r, "node"), *h = t->chunks ? qj_gs(r, "text") : qj_gs(r, "hash"), *prop = qj_gs(r, "property");
   qj *vec = qj_get(r, "vector");
   qj *b = 0;
-  if (bad_node(node)) {
+  if (t->chunks && bad_node(prop) && !bad_node(node)) {
+    b = qj_obj(a);
+    qj_set(b, "row", qj_int(a, row));
+    qj_set(b, "node", qj_str(a, node));
+    qj_set(b, "error", qj_str(a, "property must be an IRI"));
+  } else if (bad_node(node)) {
     b = qj_obj(a);
     qj_set(b, "row", qj_int(a, row));
     qj_set(b, "error", qj_str(a, "node must be an IRI"));
@@ -760,7 +1159,7 @@ static void add_row(quadra_ctx *x, quadra_arena *a, const qj *r, long long row, 
     b = qj_obj(a);
     qj_set(b, "row", qj_int(a, row));
     qj_set(b, "node", qj_str(a, node));
-    qj_set(b, "error", qj_str(a, "hash is required"));
+    qj_set(b, "error", qj_str(a, t->chunks ? "text is required" : "hash is required"));
   } else {
     int ok = qj_is(vec, QJ_ARR) && vec->n == v->dim;
     for (int k = 0; ok && k < vec->n; k++)
@@ -773,8 +1172,9 @@ static void add_row(quadra_ctx *x, quadra_arena *a, const qj *r, long long row, 
     } else {
       if (!t->good) quadra_copy_start(&t->cb);
       for (int k = 0; k < vec->n; k++) t->fv[k] = to_f4(qj_d(vec->v[k]));
-      quadra_copy_row(&t->cb, 4);
+      quadra_copy_row(&t->cb, t->chunks ? 5 : 4);
       quadra_copy_text(&t->cb, node, strlen(node));
+      if (t->chunks) quadra_copy_text(&t->cb, prop, strlen(prop));
       quadra_copy_text(&t->cb, h, strlen(h));
       quadra_copy_int8(&t->cb, row);
       quadra_copy_vec(&t->cb, t->fv, v->dim);
@@ -787,8 +1187,51 @@ static void add_row(quadra_ctx *x, quadra_arena *a, const qj *r, long long row, 
   }
 }
 
+static void flush_chunks(quadra_ctx *x, const char *model, vload *t) {
+  quadra_begin(x);
+  X0(x, "create temp table if not exists chunk_load (iri text, prop text, body text, n bigint, vec public.vector); "
+        "create temp table if not exists chunk_lm (term bigint, p bigint, o bigint, n bigint, body text, h text, vec public.vector, iri text); truncate chunk_load; truncate chunk_lm");
+  quadra_err e = {0};
+  int rc = quadra_copy_send(quadra_wr(x)->pg, "copy chunk_load (iri, prop, body, n, vec) from stdin (format binary)", &t->cb, &e);
+  t->cb.n = 0;
+  t->good = 0;
+  if (rc) quadra_raise(x, 400, "%s", e.msg);
+  X0(x, "insert into chunk_lm select t.id, pt.id, (select q.o from quad_head q join term ot on ot.id = q.o and ot.kind = 3 where q.s = t.id and q.p = pt.id "
+        "and (position(l.body in ot.lex) > 0 or position(regexp_replace(l.body, '\\s+', ' ', 'g') in regexp_replace(ot.lex, '\\s+', ' ', 'g')) > 0) order by q.o limit 1), "
+        "l.n, l.body, encode(sha256(convert_to(l.body, 'UTF8')), 'hex'), l.vec, l.iri from chunk_load l "
+        "left join term t on t.h = sp_hash(1, l.iri, '', '') left join term pt on pt.h = sp_hash(1, l.prop, '', '')");
+  qj *bad = Q0(x, "select n, iri from chunk_lm where o is null order by n"), *r;
+  QJ_EACH(i, r, bad) {
+    t->rejected++;
+    if (t->errors->n >= 50) continue;
+    qj *b = qj_obj(t->outer);
+    qj_set(b, "row", qj_int(t->outer, qj_gi(r, "n", 0)));
+    qj_set(b, "node", qj_str(t->outer, qj_gs(r, "iri")));
+    qj_set(b, "error", qj_str(t->outer, "text is not part of any value of that property on that node"));
+    qj_push(t->errors, b);
+  }
+  X(x, "delete from chunk_vec c using (select distinct term, p, o from chunk_lm where o is not null) z where c.term = z.term and c.p = z.p and c.o = z.o "
+       "and c.model = $1 and (c.src = 0 or c.imp is distinct from $2::bigint)",
+    model, quadra_i(x, t->imp));
+  qj *got = Q1(x, "with w as (insert into chunk_vec (term, p, o, model, n, h, body, src, imp, vec) select z.term, z.p, z.o, $1, "
+                  "coalesce((select max(c.n) + 1 from chunk_vec c where c.term = z.term and c.p = z.p and c.o = z.o and c.model = $1), 0) "
+                  "+ (row_number() over (partition by z.term, z.p, z.o order by z.n))::int - 1, z.h, z.body, 1, $2::bigint, z.vec from chunk_lm z where z.o is not null returning 1) "
+                  "select (select count(*) from w) as n, (select count(*) from (select distinct term, p, o from chunk_lm where o is not null) d) as vals",
+               model, quadra_i(x, t->imp));
+  X(x, "insert into chunk_src (term, p, o, model, cfg) select distinct term, p, o, $1, 'import' from chunk_lm where o is not null "
+       "on conflict (term, p, o, model) do update set cfg = 'import'",
+    model);
+  quadra_commit(x);
+  t->inserted += qj_gi(got, "n", 0);
+  t->values += qj_gi(got, "vals", 0);
+}
+
 static void flush_rows(quadra_ctx *x, const char *model, vload *t) {
   if (!t->good) return;
+  if (t->chunks) {
+    flush_chunks(x, model, t);
+    return;
+  }
   quadra_begin(x);
   X0(x, "create temp table if not exists vec_load (iri text, h text, n bigint, vec public.vector)");
   X0(x, "truncate vec_load");
@@ -812,7 +1255,18 @@ static void flush_rows(quadra_ctx *x, const char *model, vload *t) {
   t->unchanged += qj_gi(got, "uniq", 0) - n;
 }
 
+static qj *load_lines(quadra_ctx *x, int chunks, const char *model, const char *author, const char *source, long (*next)(void *ctx, char *buf, size_t n), void *ctx);
+
 qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, const char *author, const char *source, long (*next)(void *ctx, char *buf, size_t n), void *ctx) {
+  return load_lines(x, 0, model, author, source, next, ctx);
+}
+
+qj *quadra_chunks_load_lines(quadra_ctx *x, const char *model, const char *author, const char *source, long (*next)(void *ctx, char *buf, size_t n), void *ctx) {
+  if (!V(x)->chunk_on) quadra_raise(x, 400, "embeddings.chunks is not in the config");
+  return load_lines(x, 1, model, author, source, next, ctx);
+}
+
+static qj *load_lines(quadra_ctx *x, int chunks, const char *model, const char *author, const char *source, long (*next)(void *ctx, char *buf, size_t n), void *ctx) {
   quadra_vectors *v = V(x);
   if (!v->on) quadra_raise(x, 400, "embeddings are off in the config");
   int ok = model && *model && strlen(model) <= 200;
@@ -820,6 +1274,7 @@ qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, const char *auth
     if (!(namechar(*p) || strchr(".:/@+-", *p))) ok = 0;
   if (!ok) quadra_raise(x, 400, "model must be 1-200 characters of letters, digits and . : / @ + - _");
   vload t = {0};
+  t.chunks = chunks;
   t.imp = qj_gi(Q1(x, "insert into vec_import (model, author, source, at) values ($1, $2, $3, $4::timestamptz) returning id", model, author ? author : "",
                    source ? source : "", quadra_now(x)),
                 "id", 0);
@@ -885,8 +1340,9 @@ qj *quadra_vectors_load_lines(quadra_ctx *x, const char *model, const char *auth
   qj_set(tot, "unchanged", qj_int(A_, t.unchanged));
   qj_set(tot, "rejected", qj_int(A_, t.rejected));
   qj_set(tot, "errors", t.errors);
+  if (chunks) qj_set(tot, "values", qj_int(A_, t.values));
   ensure_index(x, model);
-  X0(x, "analyze node_vec");
+  X0(x, chunks ? "analyze chunk_vec" : "analyze node_vec");
   return tot;
 }
 
@@ -902,6 +1358,17 @@ qj *quadra_vectors_hashes(quadra_ctx *x, const char *model, const char *after, l
 }
 
 long long quadra_vectors_drop(quadra_ctx *x, const char *model, const qj *nodes) {
+  if (V(x)->chunk_on) {
+    if (qj_len(nodes)) {
+      X(x, "delete from chunk_vec c using term t where t.id = c.term and c.model = $1 and c.src = 1 and t.h = any(select sp_hash(1, x, '', '') from unnest($2::text[]) x)", model,
+        quadra_pg_array(A_, nodes));
+      X(x, "delete from chunk_src c using term t where t.id = c.term and c.model = $1 and c.cfg = 'import' and t.h = any(select sp_hash(1, x, '', '') from unnest($2::text[]) x)",
+        model, quadra_pg_array(A_, nodes));
+    } else {
+      X(x, "delete from chunk_vec where model = $1 and src = 1", model);
+      X(x, "delete from chunk_src where model = $1 and cfg = 'import'", model);
+    }
+  }
   if (qj_len(nodes))
     return qj_len(Q(x, "delete from node_vec v using term t where t.id = v.term and v.model = $1 and v.src = 1 and t.h = any(select sp_hash(1, x, '', '') from unnest($2::text[]) x) "
                        "returning v.term", model, quadra_pg_array(A_, nodes)));

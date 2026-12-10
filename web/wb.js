@@ -1160,7 +1160,9 @@ function vecQuery() {
   const cls = f.cls ? `\n  FILTER(?class = ${iri(f.cls)})` : '';
   const min = f.min != null ? ` && ?score >= ${Number(f.min)}` : '';
   const knn = W.vec.asc ? '' : `?node quadra:knn (${lit(W.vec.text)} ${VKNN}) .\n  `;
-  return `PREFIX quadra: <urn:quadra:>\nSELECT DISTINCT ?node ?score\nWHERE {\n  ${knn}${pat} .${cls}\n  BIND(quadra:similar(?node, ${lit(W.vec.text)}) AS ?score)\n  FILTER(BOUND(?score)${min})\n}\nORDER BY ${W.vec.asc ? 'ASC' : 'DESC'}(?score) ?node`;
+  const ch = W.vec.emb && W.vec.emb.chunks;
+  const snip = ch ? `\n  BIND(quadra:snippet(?node, ${lit(W.vec.text)}) AS ?passage)` : '';
+  return `PREFIX quadra: <urn:quadra:>\nSELECT DISTINCT ?node ?score${ch ? ' ?passage' : ''}\nWHERE {\n  ${knn}${pat} .${cls}\n  BIND(quadra:similar(?node, ${lit(W.vec.text)}) AS ?score)${snip}\n  FILTER(BOUND(?score)${min})\n}\nORDER BY ${W.vec.asc ? 'ASC' : 'DESC'}(?score) ?node`;
 }
 
 function vecBusy(ctl, id) {
@@ -1230,7 +1232,7 @@ function drawMatches(r) {
     const s = row[1] ? +row[1].value : 0;
     const name = c.qname || qname(c.iri);
     const on = W.vec.sel === c.iri;
-    return `<div class="wb-match${top && i === 0 ? ' first' : ''}${on ? ' sel' : ''}" data-m="${esc(c.iri)}" tabindex="0" role="option" aria-selected="${on}"><div class="l1"><a class="nm mono" href="${esc(C.termHref(c.iri))}" data-nav title="${esc(c.iri)}">${esc(name)}</a><span class="sc mono">${s.toFixed(2)}</span></div>${c.label && c.label !== name ? `<div class="l2">${esc(c.label)}</div>` : ''}</div>`;
+    return `<div class="wb-match${top && i === 0 ? ' first' : ''}${on ? ' sel' : ''}" data-m="${esc(c.iri)}" tabindex="0" role="option" aria-selected="${on}"><div class="l1"><a class="nm mono" href="${esc(C.termHref(c.iri))}" data-nav title="${esc(c.iri)}">${esc(name)}</a><span class="sc mono">${s.toFixed(2)}</span></div>${c.label && c.label !== name ? `<div class="l2">${esc(c.label)}</div>` : ''}${row[2] && row[2].value ? `<div class="l3">${esc(row[2].value)}</div>` : ''}</div>`;
   }).join('') || '<div class="wb-none">0 matches</div>';
   pg.classList.remove('hidden');
   const pages = Math.max(1, Math.ceil(r.total / VPAGE));

@@ -12,6 +12,7 @@ typedef struct {
   const char *(*knn)(void *ctx, const char *iri);
   int (*pdup)(void *ctx, long long p);
   const char *(*knn_score)(void *ctx, const char *iri);
+  const char *(*knn_col)(void *ctx, const char *iri, int i, const char **col);
 } spm_quad_host;
 
 typedef struct {

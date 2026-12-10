@@ -246,6 +246,9 @@ typedef struct {
   const char *model;
   const sp_node *mnode;
   int sv;
+  int cv[4];
+  const char *col[4];
+  int ncol;
 } knn_t;
 
 static int same_node(const sp_node *a, const sp_node *b) { return a->type == b->type && a->s && b->s && !strcmp(a->s, b->s); }
@@ -325,6 +328,18 @@ static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
       scan(c, g, q, from, where, &gid, -1, 1);
       char *fs = spc_fin(c, from), *ws = spc_fin(c, where);
       spc_sb_appendf(b, "(select %s.s from %s where %s)", q, fs ? fs : "", ws ? ws : "false");
+      spc_free(fs);
+      spc_free(ws);
+      p += 7;
+    } else if (!strncmp(p, "{quads}", 7)) {
+      spc_sb *from = spc_sb_new(), *where = spc_sb_new();
+      long long gid = -3;
+      char q[24];
+      snprintf(q, sizeof q, "kv%d", ++c->al);
+      spc_sb_appendall(where, "true");
+      scan(c, g, q, from, where, &gid, -1, 1);
+      char *fs = spc_fin(c, from), *ws = spc_fin(c, where);
+      spc_sb_appendf(b, "(select %s.s, %s.p, %s.o from %s where %s)", q, q, q, fs ? fs : "", ws ? ws : "false");
       spc_free(fs);
       spc_free(ws);
       p += 7;
@@ -471,10 +486,17 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *bn, const sp_node *
 static void knn_alias(spc *c, const sp_node *node, const char *iri, knn_t *kn) {
   const spm_quad_host *h = Q(c)->host;
   const char *fn = h->knn_score ? h->knn_score(h->ctx, iri) : 0;
-  if (!fn || node->type != SP_N_VAR || (node->flags & SP_NF_HIDDEN)) return;
-  if ((kn->sv = spc_var_synthetic(c)) < 0) return;
+  if (node->type != SP_N_VAR || (node->flags & SP_NF_HIDDEN)) return;
   const sp_node *a[3] = {node, kn->arg, kn->mnode};
-  spc_alias_add(c, fn, a, kn->mnode ? 3 : 2, kn->sv);
+  if (fn && (kn->sv = spc_var_synthetic(c)) >= 0) spc_alias_add(c, fn, a, kn->mnode ? 3 : 2, kn->sv);
+  const char *col = 0;
+  for (int i = 0; h->knn_col && i < 4 && (fn = h->knn_col(h->ctx, iri, i, &col)); i++) {
+    int v = spc_var_synthetic(c);
+    if (v < 0) return;
+    kn->cv[kn->ncol] = v;
+    kn->col[kn->ncol++] = col;
+    spc_alias_add(c, fn, a, kn->mnode ? 3 : 2, v);
+  }
 }
 
 static spc_rel *m_bgp(spc *c, const sp_node *n, const sp_node *g) {
@@ -628,6 +650,7 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *bn, const sp_node *
       spc_free(src);
     }
     if (kt && kt->sv >= 0 && !c->rc) first[kt->sv] = spc_mprintf("%s.sc", q), spc_rel_addf(c, r, kt->sv, 0, 1);
+    for (int j = 0; kt && j < kt->ncol && !c->rc; j++) first[kt->cv[j]] = spc_mprintf("%s.%s", q, kt->col[j]), spc_rel_addf(c, r, kt->cv[j], 0, 1);
   }
   spc_sb *b = spc_sb_new();
   spc_sb_appendall(b, "select ");
