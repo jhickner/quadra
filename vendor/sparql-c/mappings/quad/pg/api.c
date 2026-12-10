@@ -237,6 +237,14 @@ static int set_opts(spg *g, const spg_opts *o) {
   return 1;
 }
 
+#define DECODE_OF(c)                                                                                             \
+  "coalesce((select case t.kind when 1 then '<' || t.lex || '>' when 2 then '_:' || t.lex "                      \
+  "when 3 then '\"' || sp_nt_esc(t.lex) || '\"' || case when t.lang <> '' then '@' || t.lang "                    \
+  "when d.lex = '" XSD "string' then '' else '^^<' || d.lex || '>' end end "                                     \
+  "from term t left join term d on d.id = t.dt where t.id = " c "), sp_ntid(" c "))"
+
+const char *spg_decode_ids_sql(void) { return "select u.i, " DECODE_OF("u.i") " from unnest($1::bigint[]) u(i)"; }
+
 int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
   pgc *c = &g->c;
   memset(out, 0, sizeof *out);
@@ -305,35 +313,40 @@ int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
     cerr(c, "out of memory");
     goto done;
   }
-  buf b = {0};
+  buf b = {0}, d = {0};
   if (q->form == SP_Q_ASK) {
     bput(&b, out->sql);
+    bput(&d, out->sql);
   } else {
     static const char *const spo[] = {"s", "p", "o"};
     int sel = q->form == SP_Q_SELECT, n = sel ? p.nids : 3;
+    out->ncols = n;
+    out->decoded = calloc((size_t)n + 1, 1);
     bput(&b, "select ");
+    bput(&d, "select ");
     for (int i = 0; i < n; i++) {
       int f = sel && p.forms ? p.forms[i] : 0;
       char col[24];
       if (sel) snprintf(col, sizeof col, "z.c%d", i);
       else snprintf(col, sizeof col, "z.%s", spo[i]);
-      if (i) bput(&b, ", ");
-      if (f == 1) bprintf(&b, "sp_nt(%s)", col);
-      else if (f == 2) bprintf(&b, "'\"' || %s || '\"^^<" XSD "integer>'", col);
+      if (i) bput(&b, ", "), bput(&d, ", ");
+      if (f == 1) bprintf(&b, "sp_nt(%s)", col), bprintf(&d, "sp_nt(%s)", col);
+      else if (f == 2) bprintf(&b, "'\"' || %s || '\"^^<" XSD "integer>'", col), bprintf(&d, "'\"' || %s || '\"^^<" XSD "integer>'", col);
       else {
-        bprintf(&b, "coalesce((select case t.kind when 1 then '<' || t.lex || '>' when 2 then '_:' || t.lex "
-                    "when 3 then '\"' || sp_nt_esc(t.lex) || '\"' || case when t.lang <> '' then '@' || t.lang "
-                    "when d.lex = '" XSD "string' then '' else '^^<' || d.lex || '>' end end "
-                    "from term t left join term d on d.id = t.dt where t.id = %s), sp_ntid(%s))", col, col);
+        bprintf(&b, DECODE_OF("%s"), col, col);
+        bput(&d, col);
       }
+      if (out->decoded && f) out->decoded[i] = 1;
     }
-    if (!n) bput(&b, "1");
+    if (!n) bput(&b, "1"), bput(&d, "1");
     bprintf(&b, " from (%s) z", sel ? base : out->sql);
+    bprintf(&d, " from (%s) z", sel ? base : out->sql);
   }
   free(w.p);
   out->decode_sql = b.p;
+  out->ids_sql = d.p;
   out->vars = calloc((size_t)p.nids + 1, sizeof *out->vars);
-  if (!out->decode_sql || !out->vars) {
+  if (!out->decode_sql || !out->ids_sql || !out->vars || (out->ncols && !out->decoded)) {
     cerr(c, "out of memory");
     goto done;
   }
@@ -356,6 +369,8 @@ void spg_plan_free(spg_plan *p) {
   if (!p) return;
   spc_free(p->sql);
   free(p->decode_sql);
+  free(p->ids_sql);
+  free(p->decoded);
   for (int i = 0; p->vars && i < p->nvars; i++) free(p->vars[i]);
   free(p->vars);
   memset(p, 0, sizeof *p);
