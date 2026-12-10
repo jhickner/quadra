@@ -55,6 +55,11 @@ struct quadra_app {
     pthread_t th;
     int running;
   } cnt;
+  struct {
+    pthread_t th;
+    int running;
+    void *cancel;
+  } qix;
   quadra_arena perm;
 };
 
