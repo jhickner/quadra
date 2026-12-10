@@ -3230,10 +3230,20 @@ async function g_nav(browser, base, A) {
   await Promise.all(jobs);
 }
 
-async function g_account(browser, base) {
+const ACCT_BOX = `() => {
+  const r = (s) => { const e = document.querySelector(s); return e ? e.getBoundingClientRect() : null; };
+  const rail = r('.qr-rail'), panel = r('.au-apanel'), nav = r('.au-anav');
+  const links = [...document.querySelectorAll('.au-alinks a')].map((a) => Math.round(a.getBoundingClientRect().top));
+  return { railR: rail && rail.width ? rail.right : 0, pl: panel.left, pr: panel.right, pt: panel.top, nl: nav.left, nb: nav.bottom, w: innerWidth,
+    over: document.documentElement.scrollWidth - innerWidth, row: new Set(links).size === 1, secs: [...document.querySelectorAll('[data-asec]')].map((a) => a.dataset.asec),
+    on: [...document.querySelectorAll('[data-asec].on')].map((a) => a.dataset.asec) };
+}`;
+
+async function g_account(browser, base, env) {
   const out = path.join(SHOTS, "account");
   makedirs(out);
-  const one = async (w, h, theme) => {
+  const box_ok = (b, phone) => phone ? b.pl >= 12 && b.pr <= b.w - 12 && b.pt > b.nb : b.nl - b.railR >= 16 && b.pl > b.nl && b.pr <= b.w - 16;
+  const fixture = async (w, h, theme) => {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
     ctx.setDefaultTimeout(8000);
     await ctx.addCookies([{ name: "onto_token", value: "dev-steward2", url: base }]);
@@ -3241,23 +3251,105 @@ async function g_account(browser, base) {
     const pg = await ctx.newPage();
     const errs = [];
     pg.on("pageerror", (e) => errs.push(e.message.slice(0, 200)));
-    const tag = `account ${w} ${theme}`;
+    const tag = `account fixture ${w} ${theme}`;
     try {
       await nav(pg, base, "/account", "account");
       const ms = await pg.evaluate("fetch('/api/me/sessions').then((r) => r.json())");
       check(ms.total === 1 && ms.items.length === 1 && ms.items[0].current === true, `${tag}: fixture sign-in lists its own session ${pyrepr(ms)}`);
-      check((await pg.locator("[data-sessions] [data-sid]").count()) === 1, `${tag}: sessions list shows the current session`);
-      const sw = await pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1");
-      check(sw, `${tag}: no horizontal overflow`);
-      await pg.screenshot({ path: path.join(out, `account-${w}-${theme}.png`), fullPage: true });
+      const b = await pg.evaluate(ACCT_BOX);
+      check(eq(b.secs, ["sessions"]) && eq(b.on, ["sessions"]), `${tag}: fixture sign-in shows only Sessions ${pyrepr(b.secs)}`);
+      check((await pg.locator("[data-sessions] .au-arow.cur .au-this").count()) === 1 && (await pg.locator("[data-sessions] .au-arow").count()) === 1, `${tag}: the current session is listed as this device`);
+      check(!(await pg.isVisible("[data-others]")), `${tag}: no sign-out-others with one session`);
+      check(b.over <= 1 && box_ok(b, w <= 860), `${tag}: padded layout inside the viewport ${pyrepr(b)}`);
+      await pg.screenshot({ path: path.join(out, `fixture-${w}-${theme}.png`), fullPage: true });
       check(!truthy(errs), `${tag}: no page errors ${pyrepr(errs.slice(0, 3))}`);
     } finally {
       await ctx.close();
     }
   };
-  const jobs = [];
-  for (const [w, h] of [[1440, 900], [1024, 768], [390, 844]]) for (const th of ["dark", "light"]) jobs.push(one(w, h, th));
-  await Promise.all(jobs);
+  const logins = [];
+  const uid = "acct" + Date.now().toString(36);
+  try {
+    const r = await run(cli_cmd("user", "add", uid, "--name", "Alex Moreno", "--role", "steward", "--role", "contributor", "--password-stdin"), { cwd: ROOT, env, input: PW + "\n" });
+    check(r.returncode === 0, `account: create user ${r.stderr.slice(-200)}`);
+    for (let i = 0; i < 4; i++) {
+      const c = new Http({ base_url: base, timeout: 60, headers: { "User-Agent": i ? "Mozilla/5.0 (Windows NT 10.0) Firefox/120.0" : "pilot" } });
+      const lr = await c.post("/api/login", { json: { username: uid, password: PW } });
+      c.hdrs["X-CSRF-Token"] = (await j(lr)).csrf;
+      logins.push(c);
+    }
+    const me = logins[0];
+    const ids = [];
+    for (let i = 0; i < 25; i++) ids.push((await j(await me.post("/api/tokens", { json: { name: `tok-${String(i).padStart(2, "0")}`, roles: ["contributor"], expires_days: 30 } }))).id);
+    for (const id of ids.slice(0, 2)) await me.delete(`/api/tokens/${id}`);
+    const tl = (await me.get("/api/tokens?state=active&size=20")).json();
+    check(tl.total === 23 && tl.items.length === 20 && tl.counts.active === 23 && tl.counts.revoked === 2 && tl.counts.all === 25, `account: token list pages with per-state counts ${pyrepr({ ...tl, items: tl.items.length })}`);
+    const tq = (await me.get("/api/tokens?q=TOK-2")).json();
+    check(tq.total === 5 && tq.counts.all === 5, `account: token search by name ${pyrepr(tq).slice(0, 300)}`);
+    const cookie = me.cookies.get("quadra_session");
+    const one = async (w, h, flow) => {
+      const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+      ctx.setDefaultTimeout(8000);
+      await ctx.addCookies([{ name: "quadra_session", value: cookie, url: base }]);
+      const pg = await ctx.newPage();
+      const errs = [];
+      pg.on("pageerror", (e) => errs.push(e.message.slice(0, 200)));
+      const tag = `account ${w}`;
+      const phone = w <= 860;
+      try {
+        await nav(pg, base, "/account", "account");
+        let b = await pg.evaluate(ACCT_BOX);
+        check(eq(b.secs, ["password", "tokens", "sessions"]) && eq(b.on, ["password"]) && (await pg.isVisible("[data-pwform] #cp-cur")), `${tag}: Password opens first ${pyrepr(b)}`);
+        check(b.over <= 1 && box_ok(b, phone) && (!phone || b.row), `${tag}: padded layout ${phone ? "with section tabs" : "with section list"} ${pyrepr(b)}`);
+        check((await pg.innerText("[data-n=tokens]")) === "25" && (await pg.innerText("[data-n=sessions]")) === "4", `${tag}: section counts`);
+        await pg.screenshot({ path: path.join(out, `password-${w}.png`), fullPage: true });
+        await click_wait(pg, "[data-asec=tokens]", "account");
+        check(pg.url().endsWith("/account?s=tokens") && (await pg.locator("[data-tokens] .au-arow").count()) === 20 && (await pg.isVisible("[data-tpager]")), `${tag}: tokens page 1 of 2`);
+        check((await pg.innerText("[data-tseg]")).replace(/\s+/g, " ").trim() === "Active 23 Expired 0 Revoked 2", `${tag}: state counts ${await pg.innerText("[data-tseg]")}`);
+        b = await pg.evaluate(ACCT_BOX);
+        check(b.over <= 1, `${tag}: tokens fit ${b.over}`);
+        await pg.screenshot({ path: path.join(out, `tokens-${w}.png`), fullPage: true });
+        if (flow) {
+          await click_wait(pg, "[data-tpager] [data-pg='2']", "account");
+          check((await pg.locator("[data-tokens] .au-arow").count()) === 3, `${tag}: page 2 has the rest`);
+          await click_wait(pg, "[data-ts=revoked]", "account");
+          check((await pg.locator("[data-tokens] .au-arow").count()) === 2 && (await pg.locator("[data-revtok]").count()) === 0 && !(await pg.isVisible("[data-tpager]")), `${tag}: revoked filter ${await pg.locator("[data-tokens] .au-arow").count()} ${await pg.locator("[data-revtok]").count()} ${await pg.isVisible("[data-tpager]")}`);
+          await click_wait(pg, "[data-ts=active]", "account");
+          let s = await seq(pg);
+          await pg.fill("[data-tq]", "tok-1");
+          await wait_ready(pg, "account", s);
+          check((await pg.locator("[data-tokens] .au-arow").count()) === 10, `${tag}: search narrows the list`);
+          s = await seq(pg);
+          await pg.fill("[data-tq]", "");
+          await wait_ready(pg, "account", s);
+          await click_wait(pg, "[data-tokens] [data-revtok] >> nth=0", "account");
+          check((await pg.innerText("[data-tseg] [data-ts=revoked]")).includes("3") && (await pg.innerText("[data-n=tokens]")) === "25", `${tag}: revoke moves a token to Revoked`);
+          await pg.click("[data-issue]");
+          await pg.fill("#tk-name", "pilot-issued");
+          await click_wait(pg, "[data-tokform] button[type=submit]", "account");
+          check((await pg.isVisible("[data-newtok] [data-secret]")) && (await pg.innerText("[data-n=tokens]")) === "26", `${tag}: issue shows the secret once and updates counts`);
+        }
+        await click_wait(pg, "[data-asec=sessions]", "account");
+        check((await pg.locator("[data-sessions] .au-arow").count()) === 4 && (await pg.locator("[data-sessions] .au-arow.cur").count()) === 1, `${tag}: sessions list marks this device`);
+        check((await pg.innerText("[data-others]")) === "Sign out 3 others", `${tag}: sign-out-others names the count`);
+        await pg.screenshot({ path: path.join(out, `sessions-${w}.png`), fullPage: true });
+        if (flow) {
+          await click_wait(pg, "[data-others]", "account");
+          check((await pg.locator("[data-sessions] .au-arow").count()) === 1 && !(await pg.isVisible("[data-others]")) && (await pg.innerText("[data-n=sessions]")) === "1", `${tag}: sign out others leaves this device`);
+        }
+        check(!truthy(errs), `${tag}: no page errors ${pyrepr(errs.slice(0, 3))}`);
+      } finally {
+        await ctx.close();
+      }
+    };
+    const jobs = [];
+    for (const [w, h] of [[1440, 900], [1024, 768], [390, 844]]) for (const th of ["dark", "light"]) jobs.push(fixture(w, h, th));
+    jobs.push(one(390, 844, false), one(1024, 768, false));
+    await Promise.all(jobs);
+    await one(1440, 900, true);
+  } finally {
+    for (const c of logins) c.aclose();
+  }
 }
 
 async function g_narrow(browser, base, A) {
@@ -10222,7 +10314,7 @@ options:
         const t = mono();
         const browser = await launch();
         try {
-          const fns = { ui: () => g_ui(browser, base, A), nav: () => g_nav(browser, base, A), account: () => g_account(browser, base), narrow: () => g_narrow(browser, base, A), mcp: () => g_mcp(base),
+          const fns = { ui: () => g_ui(browser, base, A), nav: () => g_nav(browser, base, A), account: () => g_account(browser, base, env), narrow: () => g_narrow(browser, base, A), mcp: () => g_mcp(base),
             busy: () => g_busy(browser, base, A, a.db), detail: () => g_detail(browser, base, A), offline: () => g_offline(browser, base), fmt: () => g_fmt(browser, base, A),
             qback: () => g_qback(browser, base), sclear: () => g_sclear(browser, base), inst: () => g_inst(browser, base), selects: () => g_selects(browser, base),
             termload: () => g_termload(browser, base, A), rowclick: () => g_rowclick(browser, base), vdiff: () => g_vdiff(browser, base, A, a.db), terms: () => g_terms(browser, base, A, a.db) };

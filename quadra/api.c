@@ -2834,21 +2834,31 @@ static qj *h_tokens(call *c) {
   }
   const char *uid = qp(c, "user") && *qp(c, "user") ? qp(c, "user") : S(c->p, "id");
   if (strcmp(uid, S(c->p, "id"))) admin_only(c);
-  quadra_params pr = {.a = A_};
-  quadra_buf w = {0};
-  quadra_buf_printf(&w, "user_id = %s", quadra_param(&pr, uid));
-  const char *st = qp(c, "state");
-  if (st && !strcmp(st, "active")) quadra_buf_printf(&w, " and revoked is null and (expires is null or expires > %s::timestamptz)", quadra_param(&pr, quadra_now(x)));
-  long long page = page_of(c);
-  const char *wh = quadra_buf_take(&w, A_);
-  long long total = qj_gi(qj_at(quadra_qp(x, quadra_printf(A_, "select count(*) as n from auth_token where %s", wh), &pr), 0), "n", 0);
-  const char *off = quadra_param(&pr, quadra_i(x, (page - 1) * 50));
-  qj *rows = quadra_qp(x, quadra_printf(A_, "select * from auth_token where %s order by id desc limit 50 offset %s", wh, off), &pr), *t, *items = qj_arr(A_);
+  const char *q = qp(c, "q"), *st = qp(c, "state"), *now = quadra_now(x);
+  if (st && *st && strcmp(st, "active") && strcmp(st, "expired") && strcmp(st, "revoked")) quadra_raise(x, 400, "state must be active, expired or revoked");
+  quadra_params cp = {.a = A_}, rp = {.a = A_};
+  const char *cw = quadra_printf(A_, "user_id = %s", quadra_param(&cp, uid)), *rw = quadra_printf(A_, "user_id = %s", quadra_param(&rp, uid));
+  if (q && *q) {
+    cw = quadra_printf(A_, "%s and strpos(lower(name), lower(%s)) > 0", cw, quadra_param(&cp, q));
+    rw = quadra_printf(A_, "%s and strpos(lower(name), lower(%s)) > 0", rw, quadra_param(&rp, q));
+  }
+  const char *cn_ = quadra_param(&cp, now);
+  qj *cn = qj_at(quadra_qp(x, quadra_printf(A_, "select count(*) filter (where revoked is null and (expires is null or expires > %s::timestamptz)) as active, count(*) filter (where revoked is null and expires <= %s::timestamptz) as expired, count(*) filter (where revoked is not null) as revoked, count(*) as n from auth_token where %s", cn_, cn_, cw), &cp), 0);
+  if (st && !strcmp(st, "active")) rw = quadra_printf(A_, "%s and revoked is null and (expires is null or expires > %s::timestamptz)", rw, quadra_param(&rp, now));
+  else if (st && !strcmp(st, "expired")) rw = quadra_printf(A_, "%s and revoked is null and expires <= %s::timestamptz", rw, quadra_param(&rp, now));
+  else if (st && !strcmp(st, "revoked")) rw = quadra_printf(A_, "%s and revoked is not null", rw);
+  paging g = paging_of(c);
+  long long total = qj_gi(cn, !st || !*st ? "n" : st, 0);
+  const char *lim = quadra_param(&rp, quadra_i(x, g.size)), *off = quadra_param(&rp, quadra_i(x, g.off));
+  qj *rows = quadra_qp(x, quadra_printf(A_, "select * from auth_token where %s order by id desc limit %s::bigint offset %s::bigint", rw, lim, off), &rp), *t, *items = qj_arr(A_);
   QJ_EACH(i, t, rows) qj_push(items, quadra_auth_token_view(x, t));
-  qj *o = obj(x);
-  qj_set(o, "total", qj_int(A_, total));
-  qj_set(o, "page", qj_int(A_, page));
-  qj_set(o, "items", items);
+  qj *o = obj(x), *counts = obj(x);
+  qj_set(counts, "active", qj_int(A_, qj_gi(cn, "active", 0)));
+  qj_set(counts, "expired", qj_int(A_, qj_gi(cn, "expired", 0)));
+  qj_set(counts, "revoked", qj_int(A_, qj_gi(cn, "revoked", 0)));
+  qj_set(counts, "all", qj_int(A_, qj_gi(cn, "n", 0)));
+  paged(x, o, g, total, items);
+  qj_set(o, "counts", counts);
   return o;
 }
 

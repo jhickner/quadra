@@ -102,7 +102,7 @@ function acctMenu(anchor) {
   m.setAttribute('role', 'menu');
   m.innerHTML = `<div class="au-menu-who"><b>${esc(me.name)}</b><span class="mono">${esc((me.roles || []).join(' · '))}</span></div>
     <a href="/account" data-nav role="menuitem">My account</a>
-    <a href="/account#tokens" data-nav role="menuitem">My API tokens</a>
+    <a href="/account?s=tokens" data-nav role="menuitem">My API tokens</a>
     ${me.admin ? '<a href="/settings/users" data-nav role="menuitem">Settings</a>' : ''}
     <div class="au-menu-sep"></div>
     <button type="button" data-signout role="menuitem">Sign out</button>`;
@@ -714,100 +714,203 @@ async function roles(main) {
   ready('roles');
 }
 
+const ACCT_SIZE = 20;
+const TOK_STATES = [['active', 'Active'], ['expired', 'Expired'], ['revoked', 'Revoked']];
+
+function acctTokRow(t, st) {
+  const meta = [(t.roles || []).join(', ') || 'no roles', t.last_used ? 'used ' + agoLong(t.last_used).toLowerCase() : 'unused', t.revoked ? 'revoked ' + day(t.revoked) : t.expires ? 'expires ' + day(t.expires) : 'no expiry'];
+  const soon = !t.revoked && t.expires && new Date(t.expires).getTime() - nowMs() < 7 * 86400000 && new Date(t.expires).getTime() > nowMs();
+  return `<div class="au-arow" data-tid="${esc(t.id)}"><span class="au-ac nm"><span class="t">${esc(t.name)}</span></span><span class="au-ac">${esc((t.roles || []).join(', ') || '—')}</span><span class="au-ac">${t.last_used ? esc(agoLong(t.last_used)) : '<span class="faint">Unused</span>'}</span><span class="au-ac${soon ? ' warn' : ''}">${t.revoked ? esc(day(t.revoked)) : t.expires ? esc(day(t.expires)) : 'Never'}</span><span class="au-ac m">${esc(meta.join(' · '))}</span><span class="au-ac act">${st === 'active' ? `<button class="au-btn link danger" type="button" data-revtok="${esc(t.id)}">Revoke</button>` : ''}</span></div>`;
+}
+function acctSessRow(s) {
+  return `<div class="au-arow${s.current ? ' cur' : ''}" data-sid="${esc(s.id)}"><span class="au-ac nm"><span class="t">${esc(uaLabel(s.user_agent))}</span>${s.current ? '<span class="au-this">This device</span>' : ''}</span><span class="au-ac">${esc(s.ip || '—')}</span><span class="au-ac">${esc(cap(agoLong(s.seen)))}</span><span class="au-ac">${esc(day(s.created))}</span><span class="au-ac m">${esc([s.ip, agoLong(s.seen).toLowerCase()].filter(Boolean).join(' · '))}</span><span class="au-ac act">${s.current ? '' : `<button class="au-btn link danger" type="button" data-revsess="${esc(s.id)}">Revoke</button>`}</span></div>`;
+}
+
 async function account(el, params) {
   if (C.auth !== 'users' || !C.me) {
     history.replaceState({}, '', C.me && C.me.admin ? '/settings/access' : '/');
     return C.reroute();
   }
-  el.innerHTML = `<div class="au">${topbar()}<main class="au-acct-page" data-view="account"></main></div>`;
-  const pg = el.querySelector('.au-acct-page');
   const me = C.me;
-  let toks, sess;
-  try {
-    [toks, sess] = await Promise.all([api('/api/tokens?state=active'), api('/api/me/sessions').catch(() => ({ items: [] }))]);
-  } catch (e) {
-    pg.innerHTML = `<div class="au-alert err">${SVG.alert}<span>${esc(errText(e))}</span></div>`;
-    ready('account');
-    return;
-  }
-  const held = (A.roles || (await rolesList().catch(() => []))).filter((r) => (me.roles || []).includes(r.id));
-  pg.innerHTML = `
-    <div class="au-prof"><span class="au-av xl">${esc(initials(me.name))}</span><div><h1>${esc(me.name)}</h1><div class="au-prof-sub"><span class="mono">${esc(me.id)}</span>${roleChips(me.roles)}</div></div></div>
-    <div class="au-cols">
-      <section class="au-card" data-sec="password">
-        <div class="au-ch"><h3>Change password</h3></div>
-        <form class="au-form" data-pwform novalidate>
-          ${pwField('cp-cur', 'Current password', 'current-password')}
-          ${pwField('cp-new', 'New password', 'new-password')}
-          ${pwField('cp-new2', 'Confirm new password', 'new-password')}
-          <div class="au-alert err hidden" role="alert" data-pwerr></div>
-          <div class="au-alert ok hidden" role="status" data-pwok></div>
-          <div class="au-acts end"><button class="au-btn primary" type="submit">Update password</button></div>
-        </form>
-      </section>
-      <div class="au-stack">
-        <section class="au-card" data-sec="tokens" id="tokens" data-view="account">
-          <div class="au-ch"><h3>My API tokens <span class="mono">${n(toks.total || 0)}</span></h3><button class="au-btn primary sm" type="button" data-issue>Issue token</button></div>
-          <div data-issueform></div>
-          <div class="au-alert err hidden" role="alert" data-tkerr></div>
-          <div class="au-list" data-tokens>${tokRows(toks.items || [])}</div>
-        </section>
-        <section class="au-card" data-sec="sessions">
-          <div class="au-ch"><h3>Sessions <span class="mono">${n((sess.items || []).length)}</span></h3><button class="au-btn link" type="button" data-others ${(sess.items || []).length > 1 ? '' : 'disabled'}>Sign out others</button></div>
-          <div class="au-list" data-sessions>${sessRows(sess.items || [], true)}</div>
-        </section>
+  const acct = me.via === 'session' || me.via === 'token';
+  const secs = (acct ? ['password', 'tokens'] : []).concat(['sessions']);
+  const want = (params && params.get ? params.get('s') : '') || (location.hash === '#tokens' ? 'tokens' : '');
+  const S = { sec: secs.includes(want) ? want : secs[0], ts: 'active', tq: '', tp: 1, sp: 1, tc: null, sn: 0 };
+  el.innerHTML = `<div class="au">${topbar()}<main class="au-acct" data-view="account"><div class="au-acct-in">
+    <nav class="au-anav" aria-label="Account">
+      <div class="au-aprof"><span class="au-av xl">${esc(initials(me.name))}</span><div class="au-aprof-t"><h1>${esc(me.name)}</h1><div class="au-prof-sub"><span>${esc(me.id)}</span>${roleChips(me.roles)}</div></div></div>
+      <div class="au-alinks" role="tablist">
+        ${acct ? '<a href="/account?s=password" role="tab" data-asec="password"><span>Password</span></a>' : ''}
+        ${acct ? '<a href="/account?s=tokens" role="tab" data-asec="tokens"><span>API tokens</span><span class="au-n" data-n="tokens"></span></a>' : ''}
+        <a href="/account?s=sessions" role="tab" data-asec="sessions"><span>Sessions</span><span class="au-n" data-n="sessions"></span></a>
       </div>
-    </div>`;
-  bindEyes(pg);
-  const pf = pg.querySelector('[data-pwform]');
-  const pe = pg.querySelector('[data-pwerr]');
-  const po = pg.querySelector('[data-pwok]');
-  pf.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    setErr(pe, ''); setErr(po, '');
-    $$('input', pf).forEach((i) => i.classList.remove('bad'));
-    const cur = pf.querySelector('#cp-cur').value;
-    const nw = pf.querySelector('#cp-new').value;
-    if (nw !== pf.querySelector('#cp-new2').value) { pf.querySelector('#cp-new2').classList.add('bad'); setErr(pe, 'Passwords do not match'); ready('account'); return; }
-    const b = pf.querySelector('button[type=submit]');
-    b.disabled = true;
+      <button class="au-aout" type="button" data-signout>Sign out</button>
+    </nav>
+    <section class="au-apanel" data-panel></section>
+  </div></main></div>`;
+  const pg = el.querySelector('.au-acct');
+  const panel = pg.querySelector('[data-panel]');
+  const held = acct ? (A.roles || (await rolesList().catch(() => []))).filter((r) => (me.roles || []).includes(r.id)) : [];
+  const setN = (k, v) => { const b = pg.querySelector(`[data-n=${k}]`); if (b) b.textContent = n(v); };
+  const fail = (box, x) => { setErr(box, errText(x)); ready('account'); };
+
+  const tokQuery = () => `/api/tokens?state=${S.ts}&page=${S.tp}&size=${ACCT_SIZE}${S.tq ? '&q=' + enc(S.tq) : ''}`;
+  const loadTokens = async () => {
+    const t = await api(tokQuery());
+    if (!S.tq) { S.tc = t.counts; setN('tokens', t.counts.all); }
+    return t;
+  };
+  const loadSessions = async () => {
+    const s = await api(`/api/me/sessions?page=${S.sp}&size=${ACCT_SIZE}`);
+    S.sn = s.total || 0;
+    setN('sessions', S.sn);
+    return s;
+  };
+
+  const renderPassword = () => {
+    panel.innerHTML = `<div class="au-aph"><h2>Password</h2></div>
+      <form class="au-form au-apw" data-pwform novalidate>
+        ${pwField('cp-cur', 'Current password', 'current-password')}
+        ${pwField('cp-new', 'New password', 'new-password')}
+        ${pwField('cp-new2', 'Confirm new password', 'new-password')}
+        <div class="au-alert err hidden" role="alert" data-pwerr></div>
+        <div class="au-alert ok hidden" role="status" data-pwok></div>
+        <div class="au-acts"><button class="au-btn primary" type="submit">Update password</button></div>
+      </form>`;
+    bindEyes(panel);
+    const pf = panel.querySelector('[data-pwform]');
+    const pe = panel.querySelector('[data-pwerr]');
+    const po = panel.querySelector('[data-pwok]');
+    pf.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      setErr(pe, ''); setErr(po, '');
+      $$('input', pf).forEach((i) => i.classList.remove('bad'));
+      const cur = pf.querySelector('#cp-cur').value;
+      const nw = pf.querySelector('#cp-new').value;
+      if (nw !== pf.querySelector('#cp-new2').value) { pf.querySelector('#cp-new2').classList.add('bad'); setErr(pe, 'Passwords do not match'); ready('account'); return; }
+      const b = pf.querySelector('button[type=submit]');
+      b.disabled = true;
+      try {
+        await api('/api/me/password', { body: { current: cur, password: nw } });
+        pf.reset();
+        setErr(po, 'Password updated');
+        await loadSessions();
+      } catch (x) {
+        if (x.status === 403) pf.querySelector('#cp-cur').classList.add('bad');
+        else if (x.status === 400) pf.querySelector('#cp-new').classList.add('bad');
+        setErr(pe, errText(x));
+      }
+      b.disabled = false;
+      ready('account');
+    });
+  };
+
+  const drawTokens = (t) => {
+    const c = S.tc || { active: 0, expired: 0, revoked: 0, all: 0 };
+    panel.querySelector('[data-tseg]').innerHTML = TOK_STATES.map(([k, l]) => `<button type="button" role="tab" data-ts="${k}" class="${S.ts === k ? 'on' : ''}" aria-selected="${S.ts === k}">${l} <span>${n(c[k] || 0)}</span></button>`).join('');
+    const items = t.items || [];
+    panel.querySelector('[data-tokens]').innerHTML = items.length ? items.map((x) => acctTokRow(x, S.ts)).join('') : `<div class="au-arow none">${S.tq ? 'No matches' : 'No ' + S.ts + ' tokens'}</div>`;
+    const f = panel.querySelector('[data-tpager]');
+    f.innerHTML = pagerHtml(t.total || 0, t.page || S.tp, ACCT_SIZE);
+    f.classList.toggle('hidden', (t.total || 0) <= ACCT_SIZE);
+  };
+  const renderTokens = async () => {
+    const t = await loadTokens();
+    panel.innerHTML = `<div class="au-aph"><h2>API tokens</h2><button class="au-btn primary" type="button" data-issue>Issue token</button></div>
+      <div class="au-atools"><div class="au-seg" role="tablist" data-tseg></div><label class="au-search">${SVG.search}<input type="search" placeholder="Search tokens" aria-label="Search tokens" data-tq value="${esc(S.tq)}"></label></div>
+      <div data-issueform></div>
+      <div class="au-alert err hidden" role="alert" data-tkerr></div>
+      <div class="au-atbl tok"><div class="au-arow head"><span class="au-ac nm">Name</span><span class="au-ac">Roles</span><span class="au-ac">Last used</span><span class="au-ac">${S.ts === 'revoked' ? 'Revoked' : 'Expires'}</span><span class="au-ac act"></span></div><div data-tokens></div></div>
+      <div class="au-foot au-afoot" data-tpager></div>`;
+    drawTokens(t);
+    const err = panel.querySelector('[data-tkerr]');
+    const reload = async () => { const r = await loadTokens(); drawTokens(r); panel.querySelector('.au-arow.head .au-ac:nth-child(4)').textContent = S.ts === 'revoked' ? 'Revoked' : 'Expires'; ready('account'); };
+    panel.querySelector('[data-tseg]').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-ts]');
+      if (!b || b.dataset.ts === S.ts) return;
+      S.ts = b.dataset.ts; S.tp = 1;
+      try { await reload(); } catch (x) { fail(err, x); }
+    });
+    let tmr = 0;
+    panel.querySelector('[data-tq]').addEventListener('input', (e) => {
+      clearTimeout(tmr);
+      tmr = setTimeout(async () => { S.tq = e.target.value.trim(); S.tp = 1; try { await reload(); } catch (x) { fail(err, x); } }, 200);
+    });
+    panel.querySelector('[data-tpager]').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-pg]');
+      if (!b || b.disabled) return;
+      S.tp = +b.dataset.pg;
+      try { await reload(); } catch (x) { fail(err, x); }
+    });
+    panel.querySelector('[data-tokens]').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-revtok]');
+      if (!b) return;
+      try { await api('/api/tokens/' + enc(b.dataset.revtok), { method: 'DELETE' }); S.tq = ''; await reload(); } catch (x) { fail(err, x); }
+    });
+    panel.dataset.view = 'account';
+    bindTokens(panel, me, held, (x) => fail(err, x), async () => { S.ts = 'active'; S.tp = 1; await reload(); });
+  };
+
+  const drawSessions = (s) => {
+    const items = s.items || [];
+    panel.querySelector('[data-sessions]').innerHTML = items.length ? items.map(acctSessRow).join('') : '<div class="au-arow none">No sessions</div>';
+    const o = panel.querySelector('[data-others]');
+    o.classList.toggle('hidden', S.sn < 2);
+    panel.classList.toggle('noact', S.sn < 2);
+    o.textContent = `Sign out ${S.sn - 1 === 1 ? 'other session' : n(S.sn - 1) + ' others'}`;
+    const f = panel.querySelector('[data-spager]');
+    f.innerHTML = pagerHtml(s.total || 0, s.page || S.sp, ACCT_SIZE);
+    f.classList.toggle('hidden', (s.total || 0) <= ACCT_SIZE);
+  };
+  const renderSessions = async () => {
+    const s = await loadSessions();
+    panel.innerHTML = `<div class="au-aph"><h2>Sessions</h2><button class="au-btn danger hidden" type="button" data-others></button></div>
+      <div class="au-alert err hidden" role="alert" data-serr></div>
+      <div class="au-atbl sess"><div class="au-arow head"><span class="au-ac nm">Device</span><span class="au-ac">Address</span><span class="au-ac">Last seen</span><span class="au-ac">Signed in</span><span class="au-ac act"></span></div><div data-sessions></div></div>
+      <div class="au-foot au-afoot" data-spager></div>`;
+    drawSessions(s);
+    const err = panel.querySelector('[data-serr]');
+    const reload = async () => { const r = await loadSessions(); drawSessions(r); ready('account'); };
+    panel.querySelector('[data-others]').addEventListener('click', async () => { try { await api('/api/me/sessions', { method: 'DELETE' }); S.sp = 1; await reload(); } catch (x) { fail(err, x); } });
+    panel.querySelector('[data-spager]').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-pg]');
+      if (!b || b.disabled) return;
+      S.sp = +b.dataset.pg;
+      try { await reload(); } catch (x) { fail(err, x); }
+    });
+    panel.querySelector('[data-sessions]').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-revsess]');
+      if (!b) return;
+      try { await api('/api/sessions/' + enc(b.dataset.revsess), { method: 'DELETE' }); await reload(); } catch (x) { fail(err, x); }
+    });
+  };
+
+  const show = async (sec) => {
+    S.sec = sec;
+    panel.dataset.sec = sec;
+    panel.classList.remove('noact');
+    $$('[data-asec]', pg).forEach((a) => { const on = a.dataset.asec === sec; a.classList.toggle('on', on); a.setAttribute('aria-selected', on); });
     try {
-      await api('/api/me/password', { body: { current: cur, password: nw } });
-      pf.reset();
-      setErr(po, 'Password updated');
-      await reloadSessions();
+      if (sec === 'password') renderPassword();
+      else if (sec === 'tokens') await renderTokens();
+      else await renderSessions();
     } catch (x) {
-      if (x.status === 403) pf.querySelector('#cp-cur').classList.add('bad');
-      else if (x.status === 400) pf.querySelector('#cp-new').classList.add('bad');
-      setErr(pe, errText(x));
+      panel.innerHTML = `<div class="au-alert err">${SVG.alert}<span>${esc(errText(x))}</span></div>`;
     }
-    b.disabled = false;
     ready('account');
-  });
-  const tkErr = pg.querySelector('[data-tkerr]');
-  const tsec = pg.querySelector('[data-sec=tokens]');
-  const reloadTokens = async () => {
-    const t = await api('/api/tokens?state=active');
-    tsec.querySelector('[data-tokens]').innerHTML = tokRows(t.items || []);
-    tsec.querySelector('.au-ch h3 .mono').textContent = n(t.total || 0);
   };
-  const reloadSessions = async () => {
-    const s = await api('/api/me/sessions').catch(() => ({ items: [] }));
-    const sec = pg.querySelector('[data-sec=sessions]');
-    sec.querySelector('[data-sessions]').innerHTML = sessRows(s.items || [], true);
-    sec.querySelector('.au-ch h3 .mono').textContent = n((s.items || []).length);
-    sec.querySelector('[data-others]').disabled = (s.items || []).length < 2;
-  };
-  bindTokens(tsec, me, held, (x) => { setErr(tkErr, errText(x)); ready('account'); }, reloadTokens);
-  pg.querySelector('[data-others]').addEventListener('click', async () => { try { await api('/api/me/sessions', { method: 'DELETE' }); await reloadSessions(); } catch (x) { setErr(tkErr, errText(x)); } ready('account'); });
-  pg.querySelector('[data-sessions]').addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-revsess]');
-    if (!b) return;
-    try { await api('/api/sessions/' + enc(b.dataset.revsess), { method: 'DELETE' }); await reloadSessions(); } catch (x) { setErr(tkErr, errText(x)); }
-    ready('account');
+  pg.querySelector('.au-alinks').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-asec]');
+    if (!a) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (a.dataset.asec === S.sec) return;
+    history.pushState({}, '', '/account?s=' + a.dataset.asec);
+    show(a.dataset.asec);
   });
-  if (location.hash === '#tokens') tsec.scrollIntoView({ block: 'start' });
-  ready('account');
+  pg.querySelector('[data-signout]').addEventListener('click', () => signOut());
+  await Promise.all([acct && S.sec !== 'tokens' ? loadTokens().catch(() => {}) : null, S.sec !== 'sessions' ? loadSessions().catch(() => {}) : null]);
+  await show(S.sec);
 }
 
 window.QuadraAuth = { signIn, mount, closeMenu, acctMenu, signOut, get state() { return A; } };
