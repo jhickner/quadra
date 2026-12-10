@@ -316,7 +316,19 @@ static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
     else if (!strncmp(p, "{k}", 3)) spc_sb_appendf(b, "%lld", kn->k), p += 3;
     else if (!strncmp(p, "{exact}", 7)) spc_sb_appendall(b, kn->exact ? "true" : "false"), p += 7;
     else if (!strncmp(p, "{model}", 7)) sqlstr(b, kn->model ? kn->model : ""), p += 7;
-    else if (!strncmp(p, "{vis(", 5)) {
+    else if (!strncmp(p, "{nodes}", 7)) {
+      spc_sb *from = spc_sb_new(), *where = spc_sb_new();
+      long long gid = -3;
+      char q[24];
+      snprintf(q, sizeof q, "kv%d", ++c->al);
+      spc_sb_appendall(where, "true");
+      scan(c, g, q, from, where, &gid, -1, 1);
+      char *fs = spc_fin(c, from), *ws = spc_fin(c, where);
+      spc_sb_appendf(b, "(select %s.s from %s where %s)", q, fs ? fs : "", ws ? ws : "false");
+      spc_free(fs);
+      spc_free(ws);
+      p += 7;
+    } else if (!strncmp(p, "{vis(", 5)) {
       const char *e = strstr(p, ")}");
       if (!e) {
         spc_error(c, spc_mprintf("internal: vector search template has an open {vis("));
