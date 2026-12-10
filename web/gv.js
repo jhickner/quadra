@@ -574,6 +574,8 @@ function setFocus(u, quiet, trail) {
 }
 function resetFocus(u) {
   const S = V.S;
+  V.carry = null;
+  if (V.qg && S.mode === 'a' && S.focus && S.focus !== u && V.el.querySelector('#gvstage .gv-qg')) V.carry = { from: S.focus, to: u, view: V.qg.view(), pos: V.qg.world(), nodes: V.qg.nodes(), edges: V.qg.edges() };
   S.focus = u;
   S.sel = null;
   S.exp = [];
@@ -753,6 +755,7 @@ function sheetPad() {
 }
 
 function done() {
+  if (V.animP) { if (!V.animW) { V.animW = true; V.animP.then(() => { V.animW = false; done(); }); } return; }
   sheetPad();
   const k = curK(), nm = V.S.focus && V.names && V.names[V.S.focus];
   if (k && nm) { const L = vlog(), e = L.log.find((x) => x.k === k); if (e && e.iri === V.S.focus && e.n !== nm) { e.n = nm; vput(L); } }
@@ -1279,16 +1282,47 @@ function layoutA(m) {
 function drawA(m) {
   const host = $('#gvstage');
   const d = layoutA(m);
+  const cy = V.carry;
+  V.carry = null;
+  let anim = null, view = V.view;
+  if (cy && cy.to === V.S.focus && cy.pos[cy.to] && !V.view) {
+    const U = cy.pos[cy.to], O = cy.pos[cy.from], pf = d.nodes.find((x) => x.id === cy.from);
+    const rot = O && pf && (pf.x || pf.y) ? Math.atan2(O[1] - U[1], O[0] - U[0]) - Math.atan2(pf.y, pf.x) : 0;
+    const c = Math.cos(rot), s = Math.sin(rot);
+    const from = {}, born = {};
+    for (const p of d.nodes) {
+      const x = p.x, y = p.y;
+      p.x = U[0] + x * c - y * s;
+      p.y = U[1] + x * s + y * c;
+      const o = !p.chip && cy.pos[p.id];
+      if (o) { p.x = o[0]; p.y = o[1]; from[p.id] = o; } else { from[p.id] = U; born[p.id] = 1; }
+    }
+    anim = { from, born, dur: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450 };
+    view = cy.view;
+    V.gstep = (V.gstep || 0) + 1;
+    const have = new Set(d.nodes.map((x) => x.id));
+    const gh = (cy.nodes || []).filter((x) => !have.has(x.id) && (x.gen == null ? V.gstep - 1 : x.gen) > V.gstep - 6).sort((a, b) => (b.gen || 0) - (a.gen || 0)).slice(0, 400);
+    for (const x of gh) { const g = Object.assign({}, x, { ghost: true, gen: x.gen == null ? V.gstep - 1 : x.gen }); from[g.id] = [g.x, g.y]; d.nodes.push(g); have.add(g.id); }
+    const ghs = new Set(gh.map((x) => x.id)), seen = new Set(d.edges.map((e) => e.s + ' ' + e.t));
+    for (const e of cy.edges || []) if (have.has(e.s) && have.has(e.t) && (ghs.has(e.s) || ghs.has(e.t)) && !seen.has(e.s + ' ' + e.t)) { seen.add(e.s + ' ' + e.t); d.edges.push({ s: e.s, t: e.t, ghost: true }); }
+  } else V.gstep = 0;
+  for (const p of d.nodes) if (!p.ghost) p.gen = V.gstep;
+  const at = new Map(d.nodes.filter((x) => !x.chip).map((x) => [x.id, x]));
+  const tr = V.S.trail.concat([V.S.focus]).filter((u) => at.has(u));
+  for (const u of tr) if (u !== V.S.focus) at.get(u).trail = true;
+  for (let i = 1; i < tr.length; i++) d.edges.push({ s: tr[i - 1], t: tr[i], trail: true });
   const box = document.createElement('div');
   box.className = 'gv-qg';
   host.prepend(box);
   V.qg = QuadraGraph.mount(box, { nodes: d.nodes, edges: d.edges, groups: [] }, {
-    fixed: true, controls: false, keepLabels: true, sel: V.S.sel, view: V.view, labelColor: true, allEdgeLabels: true, halo: narrow() ? '--bg' : '--panel',
+    fixed: true, controls: false, keepLabels: true, sel: V.S.sel, view, anim, labelColor: true, allEdgeLabels: true, halo: narrow() ? '--bg' : '--panel',
     onSelect: (id, p) => { if (!id) return; if (id.startsWith('chip:')) { const g = m.groups.find((x) => x.key === id.slice(5)); if (g) more(g); return; } select(id); },
     onOpen: (id) => { if (!id.startsWith('chip:')) setFocus(id); },
   });
   V.view = null;
-  const drawn = d.nodes.filter((x) => !x.chip && x.id !== V.S.focus).length;
+  V.animP = null;
+  if (V.qg.anim) { host.dataset.anim = ''; V.animP = V.qg.anim.then(() => { V.animP = null; delete host.dataset.anim; }); }
+  const drawn = d.nodes.filter((x) => !x.chip && !x.ghost && x.id !== V.S.focus).length;
   V.drawn = drawn;
   countText();
 }
@@ -1378,7 +1412,7 @@ function drawB(m) {
         const th = a0 + span * ((i + 0.5) / slots);
         const [px, py] = pt(R1, th);
         pos.set(x.iri, [px, py, th]);
-        spokes.push(`<line class="gv-sp" data-e="${esc(x.iri)}" x1="0" y1="0" x2="${f1(px)}" y2="${f1(py)}"/>`);
+        spokes.push(`<line class="gv-sp${V.S.trail[V.S.trail.length - 1] === x.iri ? ' tr' : ''}" data-e="${esc(x.iri)}" x1="0" y1="0" x2="${f1(px)}" y2="${f1(py)}"/>`);
         nodesSvg.push(nodeSvg(x, px, py, th, look(x.cls), r1, g.pq));
         L.nodes.push({ id: x.iri, th, R: R1, r: r1, hop: 1, full: disp(x).t, deg: x.deg || 0, i: L.nodes.length });
         drawn++;
@@ -1582,7 +1616,7 @@ function ringFix(L, u) {
 function nodeSvg(x, px, py, th, lk, r, pq) {
   const right = Math.cos(th) >= 0;
   const deg = (th * 180 / Math.PI) + (right ? 0 : 180);
-  return `<g class="gv-n" data-id="${esc(x.iri)}" data-full="${esc(disp(x).t)}" data-ty="${esc(x.clsName || '')}" data-pq="${esc(pq || '')}" transform="translate(${f1(px)} ${f1(py)})" style="--c:var(${lk.color})"><rect class="selbox" x="${-r - 5}" y="${-r - 5}" width="${2 * r + 10}" height="${2 * r + 10}" rx="5"/>${svgShape(lk.shape, r, 'fill')}<text class="nl" transform="rotate(${f1(deg)})" x="${right ? r + 8 : -r - 8}" dy=".35em" text-anchor="${right ? 'start' : 'end'}"></text></g>`;
+  return `<g class="gv-n${V.S.trail.includes(x.iri) ? ' tr' : ''}" data-id="${esc(x.iri)}" data-full="${esc(disp(x).t)}" data-ty="${esc(x.clsName || '')}" data-pq="${esc(pq || '')}" transform="translate(${f1(px)} ${f1(py)})" style="--c:var(${lk.color})"><rect class="selbox" x="${-r - 5}" y="${-r - 5}" width="${2 * r + 10}" height="${2 * r + 10}" rx="5"/>${svgShape(lk.shape, r, 'fill')}<text class="nl" transform="rotate(${f1(deg)})" x="${right ? r + 8 : -r - 8}" dy=".35em" text-anchor="${right ? 'start' : 'end'}"></text></g>`;
 }
 
 function arcRev(r, a0, a1) {
@@ -1708,7 +1742,7 @@ function drawCols(cols) {
     const page = x.c.page || 0;
     const a = r.total ? page * size + 1 : 0, b = Math.min(r.total, page * size + r.rows.length);
     const next = cols[i + 1];
-    return `<div class="gv-col gv-lst" data-ci="${i}"${colW(i)}>${nw ? '' : rzHtml('c', i)}<div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(r.total)}</span></div><div class="gv-ct"><span class="t mono">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(g.pq)}</span></div><label class="gv-cf">${IC.search(12)}<input placeholder="Filter" data-cfilter="${i}" value="${esc(x.c.text || '')}" autocomplete="off"></label><div class="gv-sortr"><span>Sort</span>${r.sort === 'deg' || g.n <= BIG ? `<button data-csort="${i}">${r.sort === 'deg' ? 'Degree ↓' : 'Name ↑'}</button>` : '<span>Name ↑</span>'}</div></div><div class="gv-colb">${r.rows.map((row) => `<button class="gv-ci${next && next.c.iri === row.iri && !next.c.key ? ' on' : S.sel === row.iri ? ' on' : ''}" data-col="${i}" data-pick="${esc(row.iri)}" title="${esc(row.name + (row.name !== row.qname ? ' · ' + row.qname : ''))}">${swatch(row.cls)}${nmHtml(row, 'nm mono')}${row.deg != null ? `<span class="n mono">${n(row.deg)}</span>` : ''}</button>`).join('') || '<div class="wb-none">0</div>'}</div><div class="gv-colf"><span class="mono">${a ? n(a) + '–' + n(b) : 0} of ${n(r.total)}</span><span class="gv-pgs"><button class="wb-pg step" data-cpg="${i}" data-to="${page - 1}" ${page <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-cpg="${i}" data-to="${page + 1}" ${b >= r.total ? 'disabled' : ''} aria-label="Next page">›</button></span></div></div>`;
+    return `<div class="gv-col gv-lst" data-ci="${i}"${colW(i)}>${nw ? '' : rzHtml('c', i)}<div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(r.total)}</span></div><div class="gv-ct"><span class="t mono">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(g.pq)}</span></div><label class="gv-cf">${IC.search(12)}<input placeholder="Filter" data-cfilter="${i}" value="${esc(x.c.text || '')}" autocomplete="off"></label><div class="gv-sortr"><span>Sort</span>${r.sort === 'deg' || g.n <= BIG ? `<button data-csort="${i}">${r.sort === 'deg' ? 'Degree ↓' : 'Name ↑'}</button>` : '<span>Name ↑</span>'}</div></div><div class="gv-colb">${r.rows.map((row) => `<button class="gv-ci${next && next.c.iri === row.iri && !next.c.key ? ' on' : S.sel === row.iri ? ' on' : ''}${S.trail.includes(row.iri) ? ' tr' : ''}" data-col="${i}" data-pick="${esc(row.iri)}" title="${esc(row.name + (row.name !== row.qname ? ' · ' + row.qname : ''))}">${swatch(row.cls)}${nmHtml(row, 'nm mono')}${row.deg != null ? `<span class="n mono">${n(row.deg)}</span>` : ''}</button>`).join('') || '<div class="wb-none">0</div>'}</div><div class="gv-colf"><span class="mono">${a ? n(a) + '–' + n(b) : 0} of ${n(r.total)}</span><span class="gv-pgs"><button class="wb-pg step" data-cpg="${i}" data-to="${page - 1}" ${page <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-cpg="${i}" data-to="${page + 1}" ${b >= r.total ? 'disabled' : ''} aria-label="Next page">›</button></span></div></div>`;
   };
   const show = nw ? [cols.length - 1] : cols.map((_, i) => i);
   host.innerHTML = (nw ? miniTop(cols) : '') + show.map((i) => colHtml(cols[i], i)).join('');

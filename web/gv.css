@@ -485,3 +485,9 @@ button.gv-us:hover .nm { color: var(--accent); }
   .gv-tr .nm { font-size: 13px; }
   .gv-tpft { height: 44px; }
 }
+
+.gv-ring .gv-n.tr .fill { fill: var(--raised); stroke: var(--accent); stroke-width: 2; }
+.gv-ring .gv-n.tr .nl { fill: var(--text); }
+.gv-ring .gv-sp.tr { stroke: var(--accent); stroke-width: 2.4; }
+.gv-ci.tr { box-shadow: inset 2px 0 0 var(--accent); }
+.gv-ci.tr .nm { color: var(--text); font-weight: 600; }
