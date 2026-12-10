@@ -4116,6 +4116,15 @@ async function g_wb_flow(browser, base, ce) {
     const rows = await wb_cells(pg);
     check(active === "Instances of ce:Ticket" && eq(sorted(rows), ["t:T-1001", "t:T-1002", "t:T-1003"]) && (await pg.innerText("#wbcnt")) === "3 rows",
       `wb: a catalog class opens and runs its instance query ${pyrepr(active)} ${pyrepr(rows)}`);
+    const pv_tabs = await pg.locator("#wbtabs .wb-tab").count();
+    check((await pg.locator("#wbtabs .wb-tab.on.pv").count()) === 1 && (await pg.$eval("#wbtabs .wb-tab.on .nm", "e => getComputedStyle(e).fontStyle")) === "italic" && (await pg.locator("#wbgraph.hidden").count()) === 1,
+      "wb: a catalog click opens an italic preview tab");
+    s = await pseq(pg, "query");
+    await pg.click("#wbcat [data-sec=individuals] .wb-item >> nth=0");
+    await wait_p(pg, "query", s);
+    const pv_nm = await pg.innerText("#wbtabs .wb-tab.on .nm");
+    check((await pg.locator("#wbtabs .wb-tab").count()) === pv_tabs && pv_nm.startsWith("Facts of ") && (await pg.locator("#wbtabs .wb-tab.on.pv").count()) === 1 && (await wb_cells(pg)).length > 0,
+      `wb: the next catalog click replaces the preview tab and runs it ${pyrepr(pv_nm)}`);
 
     s = await pseq(pg, "query");
     await pg.click("#wbnew");
@@ -4180,6 +4189,7 @@ async function g_wb_flow(browser, base, ce) {
     check(truthy(ids.slice(0, 2)) && eq(new Set(ids.slice(0, 2).map((i) => wb_rsplit1(i, "/"))), new Set(["T-1001", "T-1002"])) && eq(sc, sorted(sc, undefined, true)) && vt >= ids.length,
       `wb: vector search ranks the rail tickets first by quadra:similar() ${pyrepr(ids.slice(0, 3))} ${pyrepr(sc.slice(0, 3))}`);
     check((await pg.locator("#wbmatches .wb-match.first").count()) === 1, "wb: the best match is marked");
+    const m_tabs = await pg.locator("#wbtabs .wb-tab").count();
     s = await pseq(pg, "query");
     await pg.click("#wbmatches .wb-match >> nth=0 >> .sc");
     await wait_p(pg, "query", s);
@@ -4194,6 +4204,26 @@ async function g_wb_flow(browser, base, ce) {
     await wait_p(pg, "query", s);
     const nm1 = wb_rsplit1(ids[1], "/");
     check((await pg.innerText("#wbtabs .wb-tab.on .nm")).includes(nm1) && (await pg.getAttribute("#wbmatches .wb-match >> nth=1", "aria-selected")) === "true", "wb: Enter on a focused match opens its node");
+    check((await pg.locator("#wbtabs .wb-tab").count()) === m_tabs && (await pg.locator("#wbtabs .wb-tab.pv").count()) === 1 && (await pg.locator("#wbtabs .wb-tab.on.pv").count()) === 1 && (await pg.getAttribute("#wbgraph", "href")).includes(encodeURIComponent(ids[1])),
+      `wb: match clicks reuse the one preview tab and keep the graph link ${m_tabs}`);
+    await pg.dblclick("#wbmatches .wb-match >> nth=1");
+    check((await pg.locator("#wbtabs .wb-tab.pv").count()) === 0 && (await pg.innerText("#wbtabs .wb-tab.on .nm")).includes(nm1), "wb: double-clicking a match keeps its tab");
+    s = await pseq(pg, "query");
+    await pg.click("#wbmatches .wb-match >> nth=0");
+    await wait_p(pg, "query", s);
+    const pv_st = await pg.evaluate("() => JSON.parse(localStorage.getItem('quadra.wb'))");
+    check((await pg.locator("#wbtabs .wb-tab").count()) === m_tabs + 1 && (await pg.locator("#wbtabs .wb-tab.on.pv").count()) === 1 && pv_st.tabs.find((t) => t.id === pv_st.active)?.preview === true,
+      "wb: the next match opens a new saved preview tab");
+    await pg.focus("#wbsrc");
+    await pg.keyboard.press("Control+End");
+    await pg.keyboard.type(" ");
+    check((await pg.locator("#wbtabs .wb-tab.pv").count()) === 0, "wb: editing the preview query keeps the tab");
+    s = await pseq(pg, "query");
+    await pg.click("#wbcat [data-sec=individuals] .wb-item >> nth=0");
+    await wait_p(pg, "query", s);
+    await pg.dblclick("#wbtabs .wb-tab.on");
+    await pg.press("#wbtabs .wb-rename", "Escape");
+    check((await pg.locator("#wbtabs .wb-tab").count()) === m_tabs + 2 && (await pg.locator("#wbtabs .wb-tab.pv").count()) === 0, "wb: double-clicking the preview tab keeps it");
     await pg.screenshot({ path: path.join(SHOTS, "wb", "match-select-1440.png") });
     s = await pseq(pg, "vector");
     await pg.click("#wbvsort");

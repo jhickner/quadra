@@ -58,6 +58,7 @@
 .wb-tablist { display: flex; height: 44px; min-width: 0; flex: 1 1 0%; overflow: hidden; }
 .wb-tab { display: flex; align-items: center; gap: 8px; padding: 0 16px; border-right: 1px solid var(--line); font-size: 13px; line-height: 16px; color: var(--sub); cursor: pointer; flex-shrink: 0; max-width: 220px; white-space: nowrap; }
 .wb-tab .nm { overflow: hidden; text-overflow: ellipsis; }
+.wb-tab.pv .nm, .wb-ml .t.pv { font-style: italic; }
 .wb-tab:hover { color: var(--text); background: var(--hover); }
 .wb-tab.on { background: var(--tint); border-bottom: 2px solid var(--accent); border-right-color: transparent; color: var(--accent); font-weight: 600; padding-top: 2px; }
 .wb-tab .x { color: var(--muted); font-size: 13px; line-height: 16px; font-weight: 400; visibility: hidden; padding: 0 2px; }

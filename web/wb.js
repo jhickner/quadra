@@ -37,7 +37,7 @@ function load() {
 }
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ tabs: W.tabs.map((t) => ({ id: t.id, name: t.name, text: t.text, ran: !!t.ran, node: t.node })), active: W.active, vtext: W.vec.text, vfilters: W.vec.filters, ver: W.ver }));
+    localStorage.setItem(KEY, JSON.stringify({ tabs: W.tabs.map((t) => ({ id: t.id, name: t.name, text: t.text, ran: !!t.ran, node: t.node, preview: !!t.preview })), active: W.active, vtext: W.vec.text, vfilters: W.vec.filters, ver: W.ver }));
   } catch (_) {}
 }
 
@@ -278,7 +278,7 @@ function bind() {
     layoutPane();
   });
   const src = $('#wbsrc');
-  src.addEventListener('input', () => { const t = activeTab(); t.text = src.value; paint(); save(); });
+  src.addEventListener('input', () => { const t = activeTab(); t.text = src.value; if (t.preview) { t.preview = false; drawTabs(); } paint(); save(); });
   src.addEventListener('scroll', syncScroll);
   src.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); W.page = 1; run(); return; }
@@ -300,7 +300,9 @@ function bind() {
   });
   $('#wbtabs').addEventListener('dblclick', (e) => {
     const t = e.target.closest('[data-tab]');
-    if (t) renameTab(t.dataset.tab);
+    if (!t) return;
+    keep(t.dataset.tab);
+    renameTab(t.dataset.tab);
   });
   $('#wbview').addEventListener('click', (e) => {
     const b = e.target.closest('[data-v]');
@@ -348,6 +350,7 @@ function bind() {
     const r = e.target.closest('[data-item]');
     if (r) catalogOpen(r.dataset.kind, r.dataset.item, r);
   });
+  $('#wbcat').addEventListener('dblclick', (e) => { if (e.target.closest('[data-item]')) keep(W.active); });
   $('#wbcatpager').addEventListener('click', (e) => {
     const b = e.target.closest('[data-pg]');
     if (!b || b.disabled) return;
@@ -393,6 +396,7 @@ function bind() {
     if (!m || e.target.closest('a')) return;
     openNode(m.dataset.m, m);
   });
+  $('#wbmatches').addEventListener('dblclick', (e) => { const m = e.target.closest('[data-m]'); if (m && !e.target.closest('a')) keep(W.active); });
   $('#wbmatches').addEventListener('keydown', (e) => {
     const m = e.target.closest('[data-m]');
     if (!m || e.target !== m) return;
@@ -591,7 +595,7 @@ function drawTabs() {
   const host = $('#wbtabs');
   if (!host) return;
   const act = activeTab();
-  const tab = (t) => `<div class="wb-tab${t.id === act.id ? ' on' : ''}" data-tab="${t.id}" title="${esc(t.name)}"><span class="nm">${esc(t.name)}</span>${W.tabs.length > 1 ? `<button class="x" data-close="${t.id}" aria-label="Close">×</button>` : ''}</div>`;
+  const tab = (t) => `<div class="wb-tab${t.id === act.id ? ' on' : ''}${t.preview ? ' pv' : ''}" data-tab="${t.id}" title="${esc(t.name)}"><span class="nm">${esc(t.name)}</span>${W.tabs.length > 1 ? `<button class="x" data-close="${t.id}" aria-label="Close">×</button>` : ''}</div>`;
   host.innerHTML = W.tabs.map(tab).join('') + '<button class="wb-tabmore hidden" data-more></button><button class="wb-tabadd" data-add aria-label="New tab">+</button>';
   const max = host.clientWidth;
   const tabs = $$('.wb-tab', host);
@@ -617,7 +621,7 @@ function tabMenu(anchor) {
   const list = m.querySelector('[data-tl]');
   const draw = (f) => {
     const items = W.tabs.filter((t) => ids.has(t.id) && (!f || t.name.toLowerCase().includes(f)));
-    list.innerHTML = items.slice(0, 200).map((t) => `<button data-go="${t.id}"><span class="t">${esc(t.name)}</span></button>`).join('');
+    list.innerHTML = items.slice(0, 200).map((t) => `<button data-go="${t.id}"><span class="t${t.preview ? ' pv' : ''}">${esc(t.name)}</span></button>`).join('');
   };
   draw('');
   m.querySelector('[data-tq]').addEventListener('input', (e) => draw(e.target.value.trim().toLowerCase()));
@@ -635,7 +639,7 @@ function renameTab(id) {
   el.replaceWith(inp);
   inp.focus();
   inp.select();
-  const done = (ok) => { if (ok && inp.value.trim()) t.name = inp.value.trim(); save(); drawTabs(); };
+  const done = (ok) => { if (ok && inp.value.trim()) { if (inp.value.trim() !== t.name) t.preview = false; t.name = inp.value.trim(); } save(); drawTabs(); };
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); });
   inp.addEventListener('blur', () => done(true));
 }
@@ -666,6 +670,33 @@ function newTab(name, text, runNow) {
   const wb = $('.wb');
   if (wb.dataset.pane !== 'query' && window.innerWidth < 820) { wb.dataset.pane = 'query'; layoutPane(); }
   if (!runNow) $('#wbsrc').focus();
+  return t;
+}
+
+function keep(id) {
+  const t = W.tabs.find((x) => x.id === id);
+  if (!t || !t.preview) return;
+  t.preview = false;
+  save();
+  drawTabs();
+}
+
+function previewTab(name, text, node) {
+  const cur = activeTab();
+  if (cur && cur.name === name && cur.text === text && cur.ran) {
+    cur.node = node;
+    save();
+    graphLink();
+    return cur;
+  }
+  const ex = W.tabs.find((t) => !t.preview && t.name === name && t.text === text);
+  if (ex) { ex.node = node; activate(ex.id, true); return ex; }
+  let t = W.tabs.find((x) => x.preview);
+  if (t) Object.assign(t, { name, text, ran: false, node });
+  else { t = { id: uid(), name, text, ran: false, node, preview: true }; W.tabs.push(t); }
+  activate(t.id, true);
+  const wb = $('.wb');
+  if (wb.dataset.pane !== 'query' && window.innerWidth < 820) { wb.dataset.pane = 'query'; layoutPane(); }
   return t;
 }
 
@@ -1037,7 +1068,7 @@ function catalogOpen(kind, u, el) {
     predicates: [`Uses of ${name}`, `SELECT ?subject ?object\nWHERE {\n  ?subject ${iri(u)} ?object .\n}\nORDER BY ?subject`],
   };
   const [nm, text] = texts[kind];
-  newTab(nm, text, true);
+  previewTab(nm, text, undefined);
 }
 
 function openNode(u, el) {
@@ -1045,10 +1076,7 @@ function openNode(u, el) {
   $$('#wbmatches .wb-match.sel').forEach((x) => { x.classList.remove('sel'); x.setAttribute('aria-selected', 'false'); });
   if (el) { el.classList.add('sel'); el.setAttribute('aria-selected', 'true'); }
   const v = iri(u);
-  const nt = newTab('Node ' + qname(u), `SELECT ?subject ?predicate ?object\nWHERE {\n  { VALUES ?subject { ${v} } ?subject ?predicate ?object }\n  UNION\n  { VALUES ?object { ${v} } ?subject ?predicate ?object }\n}\nORDER BY ?predicate ?subject ?object`, true);
-  nt.node = u;
-  save();
-  graphLink();
+  previewTab('Node ' + qname(u), `SELECT ?subject ?predicate ?object\nWHERE {\n  { VALUES ?subject { ${v} } ?subject ?predicate ?object }\n  UNION\n  { VALUES ?object { ${v} } ?subject ?predicate ?object }\n}\nORDER BY ?predicate ?subject ?object`, u);
 }
 
 async function vecInit() {
