@@ -206,6 +206,19 @@ void quadra_ix_catch_up_txn(quadra_ctx *x) {
   else incremental(x);
 }
 
+static void ix_bump(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  app->ix.gen++;
+  pthread_mutex_unlock(&app->mu);
+}
+
+static long long ix_gen(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  long long g = app->ix.gen;
+  pthread_mutex_unlock(&app->mu);
+  return g;
+}
+
 static void ix_signal(quadra_app *app) {
   pthread_mutex_lock(&app->mu);
   app->ix.dirty = 1;
@@ -219,6 +232,7 @@ void quadra_ix_catch_up(quadra_ctx *x) {
     quadra_begin(x);
     quadra_ix_catch_up_txn(x);
     quadra_commit(x);
+    ix_bump(app);
     return;
   }
   if (!app->ix.running) {
@@ -241,6 +255,7 @@ void quadra_ix_catch_up(quadra_ctx *x) {
   }
   incremental(x);
   quadra_commit(x);
+  ix_bump(app);
 }
 
 void quadra_ix_rebuild(quadra_ctx *x) {
@@ -248,6 +263,7 @@ void quadra_ix_rebuild(quadra_ctx *x) {
   X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
   full_rebuild(x, "requested");
   quadra_commit(x);
+  ix_bump(x->app);
 }
 
 static void set_state(quadra_app *app, int full, const char *why) {
@@ -301,6 +317,7 @@ static void ix_work(quadra_ctx *x) {
   } else incremental(x);
   qj *st = Q10(x, "select version from ix_state where id = 1");
   quadra_commit(x);
+  ix_bump(app);
   long long v = qj_gi(st, "version", 0);
   pthread_mutex_lock(&app->mu);
   app->ix.version = v;
@@ -404,6 +421,7 @@ void quadra_ix_reindex_graphs(quadra_ctx *x, const qj *iris) {
     quadra_pg_array(A_, iris));
   reindex_todo(x);
   quadra_commit(x);
+  ix_bump(x->app);
 }
 
 void quadra_ix_reindex_since(quadra_ctx *x, long long to) {
@@ -621,19 +639,6 @@ static qj *labels_cut(quadra_ctx *x, const qj *iris, const ix_cut *c) {
   return out;
 }
 
-static qj *with_instances_cut(quadra_ctx *x, const qj *ids, const qj *person) {
-  qj *out = qj_obj(A_), *v = qj_arr(A_), *i;
-  QJ_EACH(k, i, ids) if (i->t == QJ_INT && i->i >= 0) qj_push(v, i);
-  long long ty = quadra_tid(x, Q_RDF_TYPE);
-  if (!v->n || ty < 0) return out;
-  qj *rows = Q(x, quadra_printf(A_, "select t from unnest($1::bigint[]) t where exists (select 1 from quad_head q left join graph_meta m on m.gid = q.g "
-                                    "where q.p = $2 and q.o = t and q.g = any($3::bigint[]) and (m.gid is null or (%s)))",
-                                cut_vis(x, "m.valid_from", "m.valid_to", "m.keys")),
-               quadra_pg_int_array(A_, v), quadra_i(x, ty), quadra_pg_int_array(A_, quadra_readable_gids(x, person)));
-  QJ_EACH(k, i, rows) qj_set(out, quadra_i(x, qj_gi(i, "t", -1)), qj_bool(A_, 1));
-  return out;
-}
-
 qj *quadra_readable_gids(quadra_ctx *x, const qj *person) {
   qj *ids = qj_arr(A_), *i;
   const char *who = qj_text(A_, quadra_cfg_readable_markings(x->app->cfg, A_, person));
@@ -651,6 +656,17 @@ qj *quadra_readable_gids(quadra_ctx *x, const qj *person) {
     if (t >= 0) qj_push(ids, qj_int(A_, t));
   }
   return ids;
+}
+
+const char *quadra_vis_in(quadra_ctx *x, const qj *person) {
+  if (!person) return quadra_printf(A_, "(select unnest('%s'::bigint[]))", quadra_pg_int_array(A_, quadra_readable_gids(x, 0)));
+  const char *who = qj_text(A_, quadra_cfg_readable_markings(x->app->cfg, A_, person));
+  if (x->vis_in && x->vis_in_who && !strcmp(x->vis_in_who, who)) return x->vis_in;
+  quadra_sync_graphs(x);
+  quadra_sync_graph_meta(x);
+  x->vis_in = quadra_printf(A_, "(%s)", quadra_vis_sql(x, person));
+  x->vis_in_who = who;
+  return x->vis_in;
 }
 
 qj *quadra_labels(quadra_ctx *x, const qj *iris) {
@@ -789,20 +805,95 @@ static qj *facet(quadra_ctx *x, const char *dim, const qj *f, const qj *person, 
   return quadra_qp(x, cut_wrap(x, cut, sql), &p);
 }
 
+static int dim_on(const qj *f, const char *dim) { return qj_len(qj_get(f, dim)) > 0; }
+
+static qj *facets_merged(quadra_ctx *x, const qj *f, const qj *person, const ix_cut *cut, const char *const *dims, qj *facets, qj **tc) {
+  quadra_params p = {.a = A_};
+  const char *w = filters(x, f, person, 0, &p);
+  long long cap = QCAP(x);
+  quadra_buf b = {0};
+  quadra_buf_printf(&b, "with s as materialized (select prefix, status, owner, types from ix where %s limit %lld) select 'n'::text as d, null::text as k, count(*) as n from s",
+                    w, cap + 1);
+  for (int i = 0; dims[i]; i++) {
+    if (dim_on(f, dims[i])) continue;
+    if (!strcmp(dims[i], "type"))
+      quadra_buf_put(&b, " union all (select 'type', c.k, c.n from (select k, count(*) as n from s, unnest(s.types) k group by k) c left join ix l on l.iri = c.k "
+                         "order by lower(coalesce(l.label, substring(c.k from '[#/:]([^#/:]+)$'), c.k)) collate \"C\", c.k collate \"C\" limit 500)");
+    else quadra_buf_printf(&b, " union all (select '%s', s.%s, count(*) from s group by s.%s)", dims[i], dims[i], dims[i]);
+  }
+  qj *rows = quadra_qp(x, cut_wrap(x, cut, quadra_buf_take(&b, A_)), &p), *r;
+  long long n = 0;
+  QJ_EACH(i, r, rows) if (!strcmp(qj_gs(r, "d"), "n")) n = qj_gi(r, "n", 0);
+  for (int i = 0; dims[i]; i++)
+    if (!dim_on(f, dims[i])) qj_set(facets, dims[i], qj_arr(A_));
+  QJ_EACH(i, r, rows) {
+    const char *d = qj_gs(r, "d");
+    if (!strcmp(d, "n")) continue;
+    qj *e = qj_obj(A_);
+    qj_set(e, "k", qj_get(r, "k"));
+    qj_set(e, "n", qj_get(r, "n"));
+    qj_set(e, "capped", qj_bool(A_, n > cap));
+    qj_push(qj_get(facets, d), e);
+  }
+  *tc = qj_arr(A_);
+  qj_push(*tc, qj_int(A_, n < cap ? n : cap));
+  qj_push(*tc, qj_bool(A_, n > cap));
+  return facets;
+}
+
+static void labels_inst(quadra_ctx *x, const qj *iris, const qj *ids, const qj *person, const ix_cut *c, qj **lab, qj **hi) {
+  *lab = qj_obj(A_);
+  *hi = qj_obj(A_);
+  qj *u = qj_arr(A_), *v = qj_arr(A_), *i;
+  QJ_EACH(k, i, iris) if (qj_s(i) && *qj_s(i) && !qj_has_str(u, qj_s(i))) qj_push(u, i);
+  QJ_EACH(k, i, ids) if (i->t == QJ_INT && i->i >= 0) qj_push(v, i);
+  long long ty = quadra_tid(x, Q_RDF_TYPE);
+  if (ty < 0) v->n = 0;
+  if (!u->n && !v->n) return;
+  const char *inst = cut_on(x) ? quadra_printf(A_, "exists (select 1 from quad_head q left join graph_meta m on m.gid = q.g where q.p = $3 and q.o = t and q.g in %s "
+                                                   "and (m.gid is null or (%s)))", quadra_vis_in(x, person), cut_vis(x, "m.valid_from", "m.valid_to", "m.keys"))
+                               : quadra_printf(A_, "exists (select 1 from quad_head q where q.p = $3 and q.o = t and q.g in %s)", quadra_vis_in(x, person));
+  qj *rows = Q(x, cut_wrap(x, c, quadra_printf(A_, "select 'l'::text as k, iri, label, null::bigint as t from ix where iri = any($1::text[]) "
+                                                   "union all select 'i', null, null, t from unnest($2::bigint[]) t where %s", inst)),
+               quadra_pg_array(A_, u), quadra_pg_int_array(A_, v), quadra_i(x, ty < 0 ? -1 : ty));
+  QJ_EACH(k, i, rows) {
+    if (!strcmp(qj_gs(i, "k"), "l")) qj_set(*lab, qj_gs(i, "iri"), qj_get(i, "label"));
+    else qj_set(*hi, quadra_i(x, qj_gi(i, "t", -1)), qj_bool(A_, 1));
+  }
+}
+
+static const char *search_key(quadra_ctx *x, const qj *f, const qj *person, long long page, long long size, const char *sort) {
+  quadra_buf k = {0};
+  quadra_buf_printf(&k, "%lld%c%lld%c%s%c%lld%c%lld%c%s%c%s%c%s%c%s%c%s", ix_gen(x->app), 0, quadra_head(x), 0, qj_text(A_, f), 0, page, 0, size, 0, sort, 0,
+                    qj_text(A_, quadra_cfg_readable_markings(x->app->cfg, A_, person)), 0, quadra_vis_in(x, person), 0, x->vis_asof ? x->vis_asof : "", 0,
+                    qj_text(A_, x->vis_hide));
+  char h[65];
+  quadra_sha256_hex(k.p, k.n, h);
+  quadra_buf_free(&k);
+  return quadra_printf(A_, "ix:%s", h);
+}
+
 qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long page, long long size, const char *sort) {
   quadra_config *c = x->app->cfg;
   long long cap = QCAP(x);
   ix_cut cut = cut_of(x);
-  quadra_params p = {.a = A_};
-  const char *w = filters(x, f, person, 0, &p);
   const char *q = quadra_trim(A_, qj_gs(f, "q"));
   long long maxp = cap / size > 1 ? cap / size : 1;
   if (page > maxp) page = maxp;
   if (page < 1) page = 1;
+  const char *ck = search_key(x, f, person, page, size, sort);
+  qj *hit = quadra_qcache_get(x->app, ck, A_);
+  if (hit) return hit;
+  quadra_params p = {.a = A_};
+  const char *w = filters(x, f, person, 0, &p);
   int own = cut.with && PQtransactionStatus(quadra_wr(x)->pg) == PQTRANS_IDLE;
   if (own) quadra_begin(x);
   cut_tmp(x, &cut, f, person);
-  qj *tc = quadra_count_cap(x, cut_wrap(x, &cut, quadra_printf(A_, "select 1 from ix where %s", w)), p.n, p.v, 0);
+  static const char *dims[] = {"prefix", "status", "owner", "type", 0};
+  qj *facets = qj_obj(A_), *tc = 0;
+  facets_merged(x, f, person, &cut, dims, facets, &tc);
+  for (int i = 0; dims[i]; i++)
+    if (dim_on(f, dims[i])) qj_set(facets, dims[i], facet(x, dims[i], f, person, &cut));
   qj *rows;
   if (!strcmp(sort, "relevance") && *q) {
     const char *ql = quadra_param(&p, quadra_lower(A_, q)), *qq = quadra_param(&p, q);
@@ -829,16 +920,13 @@ qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long pag
       }
     }
   }
-  static const char *dims[] = {"prefix", "status", "owner", "type", 0};
-  qj *facets = qj_obj(A_);
-  for (int i = 0; dims[i]; i++) qj_set(facets, dims[i], facet(x, dims[i], f, person, &cut));
   qj *tk = qj_arr(A_), *r, *t;
   QJ_EACH(i, r, qj_get(facets, "type")) qj_push(tk, qj_get(r, "k"));
   QJ_EACH(i, r, rows) QJ_EACH(k, t, qj_get(r, "types")) qj_push(tk, t);
-  qj *tl = labels_cut(x, tk, &cut);
   qj *ids = qj_arr(A_);
   QJ_EACH(i, r, rows) qj_push(ids, qj_get(r, "term"));
-  qj *hi = with_instances_cut(x, ids, person);
+  qj *tl, *hi;
+  labels_inst(x, tk, ids, person, &cut, &tl, &hi);
   qj *out = qj_obj(A_);
   qj_set(out, "total", qj_at(tc, 0));
   qj_set(out, "total_capped", qj_at(tc, 1));
@@ -875,6 +963,7 @@ qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long pag
   }
   qj_set(out, "facets", fo);
   if (own) quadra_commit(x);
+  quadra_qcache_put(x->app, ck, out);
   return out;
 }
 
@@ -883,8 +972,9 @@ qj *quadra_with_instances(quadra_ctx *x, const qj *ids, const qj *person) {
   QJ_EACH(k, i, ids) if (i->t == QJ_INT && i->i >= 0) qj_push(v, i);
   long long ty = quadra_tid(x, Q_RDF_TYPE);
   if (!v->n || ty < 0) return out;
-  qj *rows = Q(x, "select t from unnest($1::bigint[]) t where exists (select 1 from quad_head q where q.p = $2 and q.o = t and q.g = any($3::bigint[]))",
-               quadra_pg_int_array(A_, v), quadra_i(x, ty), quadra_pg_int_array(A_, quadra_readable_gids(x, person)));
+  qj *rows = Q(x, quadra_printf(A_, "select t from unnest($1::bigint[]) t where exists (select 1 from quad_head q where q.p = $2 and q.o = t and q.g in %s)",
+                                quadra_vis_in(x, person)),
+               quadra_pg_int_array(A_, v), quadra_i(x, ty));
   QJ_EACH(k, i, rows) qj_set(out, quadra_i(x, qj_gi(i, "t", -1)), qj_bool(A_, 1));
   return out;
 }
@@ -967,8 +1057,7 @@ qj *quadra_facts(quadra_ctx *x, const char *iri, const qj *person, long long ver
   const char *k0 = outd ? "p" : "s", *k1 = outd ? "o" : "p", *k2 = "g";
   quadra_params p = {.a = A_};
   quadra_buf w = {0};
-  quadra_buf_printf(&w, "q.%s = %s and q.g = any(%s::bigint[])", col, quadra_param(&p, quadra_i(x, t)),
-                    quadra_param(&p, quadra_pg_int_array(A_, quadra_readable_gids(x, person))));
+  quadra_buf_printf(&w, "q.%s = %s and q.g in %s", col, quadra_param(&p, quadra_i(x, t)), quadra_vis_in(x, person));
   if (preds) {
     qj *pids = qj_arr(A_), *i;
     QJ_EACH(k, i, quadra_tids_of(x, preds)) if (qj_i(i) >= 0) qj_push(pids, i);
@@ -1148,8 +1237,7 @@ qj *quadra_tab_count(quadra_ctx *x, const char *iri, const qj *person, const cha
   quadra_params p = {.a = A_};
   const char *col = !strcmp(tab, "links") ? "o" : "s";
   quadra_buf w = {0};
-  quadra_buf_printf(&w, "q.%s = %s and q.g = any(%s::bigint[])", col, quadra_param(&p, quadra_i(x, t)),
-                    quadra_param(&p, quadra_pg_int_array(A_, quadra_readable_gids(x, person))));
+  quadra_buf_printf(&w, "q.%s = %s and q.g in %s", col, quadra_param(&p, quadra_i(x, t)), quadra_vis_in(x, person));
   if (preds) {
     qj *pids = qj_arr(A_), *i;
     QJ_EACH(k, i, quadra_tids_of(x, preds)) if (qj_i(i) >= 0) qj_push(pids, i);

@@ -17,6 +17,7 @@ int quadra_ix_rebuilding(quadra_app *app);
 
 const char *quadra_qsrc(quadra_ctx *x, long long version);
 qj *quadra_readable_gids(quadra_ctx *x, const qj *person);
+const char *quadra_vis_in(quadra_ctx *x, const qj *person);
 int quadra_cut_hidden(quadra_ctx *x, long long t);
 qj *quadra_labels(quadra_ctx *x, const qj *iris);
 qj *quadra_item(quadra_ctx *x, const qj *row, const qj *tl);
