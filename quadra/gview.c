@@ -16,6 +16,7 @@
 #define GV_FRONT 20000
 #define GV_RRAW 50000
 #define GV_RFRONT 5000
+#define GV_UCAP 1000000
 #define GV_TYPE "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 #define GV_LABEL "http://www.w3.org/2000/01/rdf-schema#label"
 
@@ -104,6 +105,7 @@ static qj *empty_node(quadra_ctx *x, const char *iri) {
   qj_set(o, "home_key", qj_null(A_));
   qj_set(o, "hop1", qj_int(A_, 0));
   qj_set(o, "capped", qj_bool(A_, 0));
+  qj_set(o, "uses", qj_bool(A_, 0));
   return o;
 }
 
@@ -155,6 +157,12 @@ qj *quadra_gv_node(quadra_ctx *x, const char *iri, const qj *person, long long v
                                      "select sp_ntid(q.g) as g, (select m.key from graph_meta m where m.gid = q.g limit 1) as gk from %s q where q.s = %s and q.g = any(%s::bigint[]) and q.g <> 0 group by q.g order by count(*) desc, q.g limit 1",
                                      src, quadra_param(&p3, quadra_i(x, t)), quadra_param(&p3, g)),
                        &p3);
+  quadra_params p4 = {.a = A_};
+  qj *uz = quadra_qp(x,
+                     quadra_printf(A_, "select exists (select 1 from %s q where q.p = %s and q.g = any(%s::bigint[])) as u", src, quadra_param(&p4, quadra_i(x, t)),
+                                   quadra_param(&p4, g)),
+                     &p4);
+  qj_set(o, "uses", qj_bool(A_, qj_len(uz) && qj_gb(qj_at(uz, 0), "u")));
   int nr = qj_len(rows), ng = 0, nk = 0, ngr = 0;
   grp *gs = quadra_alloc(A_, sizeof *gs * (size_t)(nr + 1));
   cnt *ks = quadra_alloc(A_, sizeof *ks * (size_t)(nr + 1)), *grs = quadra_alloc(A_, sizeof *grs * (size_t)(nr + 1));
@@ -357,5 +365,72 @@ qj *quadra_gv_reach(quadra_ctx *x, const char *iri, int hops, const qj *person, 
   qj_set(out, "n", qj_int(A_, qj_gi(r, "n", 0)));
   qj_set(out, "capped", qj_bool(A_, qj_gb(r, "capped")));
   quadra_qcache_put(x->app, key, out);
+  return out;
+}
+
+qj *quadra_gv_uses(quadra_ctx *x, const char *iri, const char *text, long long off, long long size, const qj *person, long long v) {
+  const char *g = vis_gids(x, person);
+  char *tx = quadra_strdup(A_, text ? text : "");
+  for (char *s = tx; *s; s++) *s = (char)tolower((unsigned char)*s);
+  if (size < 1) size = 1;
+  if (size > 200) size = 200;
+  if (off < 0) off = 0;
+  qj *out = qj_obj(A_), *rows = qj_arr(A_);
+  qj_set(out, "n", qj_int(A_, 0));
+  qj_set(out, "capped", qj_bool(A_, 0));
+  qj_set(out, "off", qj_int(A_, off));
+  qj_set(out, "size", qj_int(A_, size));
+  qj_set(out, "rows", rows);
+  long long t = quadra_tid(x, iri ? iri : ""), ty = quadra_tid(x, GV_TYPE);
+  if (t < 0) return out;
+  const char *src = quadra_qsrc(x, v);
+  const char *ck = ckey(x, "usesn", g, v, quadra_printf(A_, "%s\x1e%s", iri, tx));
+  const char *pk = ckey(x, "uses", g, v, quadra_printf(A_, "%s\x1e%s\x1e%lld\x1e%lld", iri, tx, off, size));
+  qj *hit = quadra_qcache_get(x->app, pk, A_);
+  if (hit) return hit;
+  quadra_params p = {.a = A_};
+  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = quadra_param(&p, g);
+  const char *jw = "";
+  if (*tx) {
+    const char *ptx = quadra_param(&p, tx);
+    jw = quadra_printf(A_,
+                       " and (strpos(lower((select lex from term where id = q.o)), %s) > 0 or strpos(lower((select lex from term where id = q.s)), %s) > 0"
+                       " or exists (select 1 from ix where ix.term = q.s and strpos(lower(ix.label), %s) > 0))",
+                       ptx, ptx, ptx);
+  }
+  const char *base = quadra_printf(A_, "select distinct q.s, q.o from %s q where q.p = %s and q.g = any(%s::bigint[])%s", src, pt, pg, jw);
+  qj *cn = quadra_qcache_get(x->app, ck, A_);
+  if (!cn) {
+    qj *r = qj_at(quadra_qp(x, quadra_printf(A_, "select count(*) as n from (%s limit %d) z", base, GV_UCAP + 1), &p), 0);
+    long long nn = qj_gi(r, "n", 0);
+    cn = qj_obj(A_);
+    qj_set(cn, "n", qj_int(A_, nn > GV_UCAP ? GV_UCAP : nn));
+    qj_set(cn, "capped", qj_bool(A_, nn > GV_UCAP));
+    quadra_qcache_put(x->app, ck, cn);
+  }
+  qj_set(out, "n", qj_get(cn, "n"));
+  qj_set(out, "capped", qj_get(cn, "capped"));
+  const char *pty = quadra_param(&p, quadra_i(x, ty));
+  qj *res = quadra_qp(x,
+                      quadra_printf(A_,
+                                    "select sp_ntid(z.s) as s, sp_ntid(z.o) as o, (select sp_ntid(min(c.o)) from %s c where c.s = z.s and c.p = %s and c.g = any(%s::bigint[])) as cls "
+                                    "from (%s order by q.o, q.s limit %lld offset %lld) z order by z.o, z.s",
+                                    src, pty, pg, base, size, off),
+                      &p);
+  qj *r, *iris = qj_arr(A_);
+  QJ_EACH(i, r, res) {
+    push_iri(x, iris, qj_gs(r, "s"));
+    push_iri(x, iris, qj_gs(r, "o"));
+    push_iri(x, iris, qj_gs(r, "cls"));
+  }
+  qj *lab = quadra_labels(x, iris);
+  QJ_EACH(i, r, res) {
+    qj *e = qj_obj(A_);
+    qj_set(e, "s", quadra_term_view(x, qj_gs(r, "s"), lab));
+    qj_set(e, "o", quadra_term_view(x, qj_gs(r, "o"), lab));
+    qj_set(e, "cls", qj_gs(r, "cls") ? quadra_term_view(x, qj_gs(r, "cls"), lab) : qj_null(A_));
+    qj_push(rows, e);
+  }
+  quadra_qcache_put(x->app, pk, out);
   return out;
 }

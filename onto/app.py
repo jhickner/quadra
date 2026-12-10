@@ -418,7 +418,7 @@ ROUTE_GROUPS = [("session", ("/api/session", "/api/me", "/api/auth", "/api/login
                 ("admin", ("/api/admin", "/api/audit", "/api/users", "/api/tokens", "/api/roles", "/api/sessions"))]
 CUT_ROUTES = {"/api/session", "/api/me", "/api/auth", "/api/index/status", "/sparql", "/api/query", "/api/query/explain", "/api/query/cancel",
               "/api/typed-query", "/api/search", "/api/similar", "/api/terms", "/api/terms/facts", "/api/terms/preview", "/api/terms/thread",
-              "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach", "/api/schema", "/api/ontology", "/api/embeddings", "/api/config"}
+              "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach", "/api/graph/uses", "/api/schema", "/api/ontology", "/api/embeddings", "/api/config"}
 
 
 def route_group(path):
@@ -1950,6 +1950,12 @@ def make(app: App):
             raise Rejected("'iri'")
         return j(await gv.reach(req.query_params["iri"], int(req.query_params.get("hops") or 2), p, await resolve_version(ver(req))))
 
+    async def gv_uses(req, p):
+        qp = req.query_params
+        if not qp.get("iri"):
+            raise Rejected("'iri'")
+        return j(await gv.uses(qp["iri"], qp.get("text"), qp.get("off"), qp.get("size") or 25, p, await resolve_version(ver(req))))
+
     async def graphs_ep(req, p):
         await app.sync_graphs()
         ms = cfg.readable_markings(p)
@@ -2304,6 +2310,7 @@ def make(app: App):
         Route("/api/graph/node", A(gv_node, "sparql")),
         Route("/api/graph/nb", A(gv_nb, "sparql")),
         Route("/api/graph/reach", A(gv_reach, "sparql")),
+        Route("/api/graph/uses", A(gv_uses, "sparql")),
         Route("/api/query/cancel", A(ui_query_cancel, "sparql"), methods=["POST"]),
         Route("/api/query/explain", A(explain_ep), methods=["POST"]),
         Route("/api/vectors", A(vectors_ep, "vectors"), methods=["GET", "POST", "DELETE"]),

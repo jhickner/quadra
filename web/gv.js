@@ -13,6 +13,9 @@ const CAP_B = 10;
 const MORE_MAX = 40;
 const BIG = 5000;
 const SPAGE = 5;
+const UPAGE = 25;
+const WKEY = 'quadra.gv.w';
+const RZ = { c: [160, 900], p: [280, 900] };
 
 const IC = {
   search: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M9.2 9.2L12.5 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
@@ -141,7 +144,7 @@ function shapeNode(r) {
   classes.forEach((c) => clsIdx(c.iri));
   return {
     iri: u, name: r.label || local(qname(u)), label: r.label, qname: qname(u), clsName: cls[0] ? cls[0].name : '', sub, cls, props, groups, graphs, classes,
-    home: r.home ? gkey(r.home, r.home_key) : '', total: groups.reduce((a, g) => a + g.n, 0), hop1: r.hop1 || 0, capped: !!r.capped,
+    home: r.home ? gkey(r.home, r.home_key) : '', total: groups.reduce((a, g) => a + g.n, 0), hop1: r.hop1 || 0, capped: !!r.capped, uses: !!r.uses,
   };
 }
 
@@ -183,6 +186,104 @@ function nb2(u, limit, ex) {
   return memo(`nb2 ${u} ${limit} ${d} ${off.join(' ')} ${(ex || []).join(' ')}`, async () => {
     const r = await gq('nb', { iri: u, dir: d, size: limit, ex: ex || [], pred_off: off, cls_off: offCls(), gr_off: offGr() });
     return (r.rows || []).map((row) => rowNode(row.x, row.cls, { key: row.dir + ' ' + row.p.iri, pq: row.p.qname || qname(row.p.iri), dir: row.dir }));
+  });
+}
+
+function uses(u, page, text) { return memo0(`uses ${u} ${page} ${text}`, () => gq('uses', { iri: u, off: page * UPAGE, size: UPAGE, text })); }
+function uvState(u) { if (!V.uv || V.uv.iri !== u) V.uv = { iri: u, page: 0, text: '' }; return V.uv; }
+function valHtml(o) {
+  if (!o) return '';
+  if (o.kind === 'iri') return `<button class="gv-uo iri" data-upick="${esc(o.iri)}" title="${esc(o.qname || o.iri)}">${esc(nameOf(o))}</button>`;
+  const dt = o.dt_short && o.dt_short !== 'xsd:string' ? o.dt_short : o.lang ? '@' + o.lang : '';
+  return `<span class="gv-uo">${esc(o.value)}</span>${dt ? `<span class="gv-ty">${esc(dt)}</span>` : ''}`;
+}
+function usesRows(r) {
+  if (r.err) return `<div class="wb-err mono">${esc(r.err)}</div>`;
+  return r.rows.map((x) => {
+    const sj = x.s && x.s.kind === 'iri' ? rowNode(x.s, x.cls) : null;
+    const left = sj ? `<button class="gv-us" data-upick="${esc(sj.iri)}" title="${esc(sj.qname)}">${swatch(sj.cls)}${nmHtml(sj, x.s.label ? 'nm' : 'nm mono')}</button>` : `<span class="gv-us mono">${esc(x.s ? x.s.value : '')}</span>`;
+    return `<div class="gv-uv">${left}<div class="gv-uw">${valHtml(x.o)}</div></div>`;
+  }).join('') || '<div class="wb-none">0</div>';
+}
+function usesFoot(r, st) {
+  if (r.err) return '<div class="gv-uf" data-uf></div>';
+  const a = r.n ? st.page * UPAGE + 1 : 0, b = Math.min(r.n, st.page * UPAGE + r.rows.length);
+  return `<div class="gv-uf" data-uf><span class="mono">${a ? n(a) + '–' + n(b) : 0} of ${n(r.n)}${r.capped ? '+' : ''}</span><span class="gv-pgs"><button class="wb-pg step" data-upg="${st.page - 1}" ${st.page <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-upg="${st.page + 1}" ${b >= r.n ? 'disabled' : ''} aria-label="Next page">›</button></span></div>`;
+}
+const usesCount = (r) => r.err ? '' : n(r.n) + (r.capped ? '+' : '');
+function usesHtml(u, r) {
+  const st = uvState(u);
+  return `<div class="gv-dsec gv-uses" data-uses="${esc(u)}"><div class="gv-sh"><span>Values</span><span class="mono" data-un>${usesCount(r)}</span></div><label class="gv-cf">${IC.search(12)}<input placeholder="Filter" data-ufilter value="${esc(st.text)}" autocomplete="off" spellcheck="false" aria-label="Filter values"></label><div class="gv-ul" data-ul>${usesRows(r)}</div>${usesFoot(r, st)}</div>`;
+}
+async function refreshUses(sec, u) {
+  const st = uvState(u), my = (V.useq = (V.useq || 0) + 1);
+  sec.dataset.pend = '1';
+  const r = await uses(u, st.page, st.text).catch((e) => ({ err: e.message || String(e) }));
+  if (my !== V.useq) return;
+  delete sec.dataset.pend;
+  if (!sec.isConnected) return;
+  sec.querySelector('[data-un]').textContent = usesCount(r);
+  sec.querySelector('[data-ul]').innerHTML = usesRows(r);
+  sec.querySelector('[data-uf]').outerHTML = usesFoot(r, st);
+  done();
+}
+function bindUses(sec, u) {
+  sec.addEventListener('click', (e) => {
+    const pk = e.target.closest('[data-upick]');
+    if (pk) { setFocus(pk.dataset.upick); return; }
+    const pg = e.target.closest('[data-upg]');
+    if (pg && !pg.disabled) { uvState(u).page = +pg.dataset.upg; refreshUses(sec, u); }
+  });
+  const inp = sec.querySelector('[data-ufilter]');
+  let t = null;
+  inp.addEventListener('input', () => { clearTimeout(t); sec.dataset.pend = '1'; t = setTimeout(() => { const st = uvState(u); st.text = inp.value.trim(); st.page = 0; refreshUses(sec, u); }, 200); });
+}
+
+function widths() { return V.w || (V.w = Object.assign({ c: {}, p: null }, readJ(WKEY) || {})); }
+const pMax = () => Math.max(RZ.p[0], Math.min(RZ.p[1], Math.round(innerWidth * 0.6)));
+const clampW = (k, x) => Math.max(RZ[k][0], Math.min(k === 'p' ? pMax() : RZ[k][1], Math.round(x)));
+function applyW() {
+  const g = V.el.querySelector('.gv');
+  if (!g) return;
+  const w = widths();
+  if (w.p) g.style.setProperty('--gvpw', clampW('p', w.p) + 'px'); else g.style.removeProperty('--gvpw');
+}
+function colW(i) { const w = widths().c[i]; return w && !narrow() ? ` style="width:${clampW('c', w)}px"` : ''; }
+function rzHtml(k, i) { return `<div class="gv-rz${k === 'c' ? ' gv-rzc' : ' gv-rzp'}" data-rz="${k}"${i != null ? ` data-ri="${i}"` : ''} role="separator" aria-orientation="vertical" aria-label="${k === 'c' ? 'Resize column' : 'Resize panel'}" tabindex="0"></div>`; }
+function rzTarget(h) { return h.dataset.rz === 'c' ? h.closest('.gv-col') : $('#gvpanel'); }
+function setW(h, px, persist) {
+  const w = widths();
+  if (h.dataset.rz === 'c') { w.c[h.dataset.ri] = px; rzTarget(h).style.width = px + 'px'; } else { w.p = px; applyW(); }
+  if (persist) writeJ(WKEY, w);
+}
+function bindResize() {
+  V.el.addEventListener('pointerdown', (e) => {
+    const h = e.target.closest('[data-rz]');
+    if (!h || e.button !== 0) return;
+    e.preventDefault();
+    const k = h.dataset.rz, x0 = e.clientX, w0 = rzTarget(h).getBoundingClientRect().width;
+    h.setPointerCapture(e.pointerId);
+    h.classList.add('on');
+    document.body.classList.add('gv-rzing');
+    const mv = (ev) => setW(h, clampW(k, k === 'c' ? w0 + ev.clientX - x0 : w0 - (ev.clientX - x0)), false);
+    const up = () => { h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); h.classList.remove('on'); document.body.classList.remove('gv-rzing'); writeJ(WKEY, widths()); };
+    h.addEventListener('pointermove', mv);
+    h.addEventListener('pointerup', up);
+    h.addEventListener('pointercancel', up);
+  });
+  V.el.addEventListener('keydown', (e) => {
+    const h = e.target.closest && e.target.closest('[data-rz]');
+    if (!h || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    const d = (e.key === 'ArrowRight' ? 24 : -24) * (h.dataset.rz === 'c' ? 1 : -1);
+    setW(h, clampW(h.dataset.rz, rzTarget(h).getBoundingClientRect().width + d), true);
+  });
+  V.el.addEventListener('dblclick', (e) => {
+    const h = e.target.closest('[data-rz]');
+    if (!h) return;
+    const w = widths();
+    if (h.dataset.rz === 'c') { delete w.c[h.dataset.ri]; rzTarget(h).style.width = ''; } else { w.p = null; applyW(); }
+    writeJ(WKEY, w);
   });
 }
 
@@ -284,11 +385,15 @@ function mount(el, ctx) {
   C = ctx;
   const p = new URLSearchParams(location.search);
   V = { el, S: loadS(), cache: new Map(), pend: new Map(), ac: new AbortController(), busy: 0, graphs: [], seq: 0, gq: null, hops: {}, menu: null };
-  const want = p.get('iri');
+  const want = p.get('iri') || p.get('focus');
+  if (want) { const w = wbState(), pv = /^\d+$/.test(p.get('v') || '') ? +p.get('v') : null; if ((w.ver || null) !== pv) { w.ver = pv; writeJ(WBKEY, w); } }
   if (p.get('mode') && MODES.some((m) => m[0] === p.get('mode'))) V.S.mode = p.get('mode');
   if (want && want !== V.S.focus) setFocus(want, true);
+  if (want && p.has('sel')) { V.S.sel = want; save(); }
   el.innerHTML = shellHtml();
   document.title = 'Quadra · Graph';
+  applyW();
+  bindResize();
   bindTop();
   return start();
 }
@@ -367,6 +472,7 @@ async function versionMenu(anchor) {
     writeJ(WBKEY, w);
     closeMenu();
     $('#gvat').textContent = '@ ' + (w.ver ? 'v' + w.ver : 'v' + C.head);
+    syncUrl();
     V.cache.clear();
     render();
   });
@@ -396,9 +502,13 @@ function setFocus(u, quiet) {
   V.view = null;
   V.bview = null;
   save();
-  const url = '/graph?' + new URLSearchParams({ iri: u });
-  if (location.pathname + location.search !== url) history.replaceState({}, '', url);
+  syncUrl();
   if (!quiet) render();
+}
+function syncUrl() {
+  if (!V.S.focus) return;
+  const url = '/graph?' + new URLSearchParams(Object.assign({ iri: V.S.focus }, ver() ? { v: ver() } : {}));
+  if (location.pathname + location.search !== url) history.replaceState({}, '', url);
 }
 function select(u) {
   V.S.sel = u;
@@ -566,7 +676,7 @@ function layoutHtml() {
         ${nw ? '' : `<div class="gv-ch">${crumbs()}<div class="gv-chr"><span class="gv-cnt mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div></div>`}
         <div class="gv-stage" id="gvstage">${nw ? '<span class="gv-cnt float mono" id="gvcnt"></span><div class="gv-zoom v"><button data-z="in" aria-label="Zoom in">+</button><button data-z="out" aria-label="Zoom out">−</button></div>' : ''}</div>
       </section>
-      <aside class="gv-panel${nw ? ' gv-sht' : ' wb-panel'}" id="gvpanel" hidden></aside>
+      ${nw ? '' : rzHtml('p')}<aside class="gv-panel${nw ? ' gv-sht' : ' wb-panel'}" id="gvpanel" hidden></aside>
       <div class="gv-sheet hidden" id="gvsheet"></div>
     </div>`;
   }
@@ -575,7 +685,7 @@ function layoutHtml() {
       <div class="gv-stage" id="gvstage">${nw ? '<span class="gv-cnt float mono" id="gvcnt"></span>' : ''}</div>
       <div class="gv-card gv-bs">${searchHtml(false)}${nw ? '' : crumbs()}<div class="gv-hops" id="gvhops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on' : ''}"><span>${h === 1 ? '1 hop' : nw ? h : h + ' hops'}</span><b class="mono" data-hn="${h}">${hopText(h)}</b></button>`).join('')}</div></div>
       <div class="gv-card gv-sectors${nw ? ' gv-sht' : ''}" id="gvrail"></div>
-      <aside class="gv-card gv-panel${nw ? ' gv-sht' : ''}" id="gvpanel" hidden></aside>
+      ${nw ? '<aside class="gv-card gv-panel gv-sht" id="gvpanel" hidden></aside>' : `<div class="gv-pw">${rzHtml('p')}<aside class="gv-card gv-panel" id="gvpanel" hidden></aside></div>`}
       ${nw ? '' : '<div class="gv-card gv-zbar"><span class="mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div>'}
     </div>`;
   }
@@ -583,7 +693,7 @@ function layoutHtml() {
     <div class="gv-strip">${nw ? '' : searchHtml(false)}<div class="gv-path" id="gvpath"></div>${nw ? '' : '<div class="gv-sa"><button class="gv-btn" id="gvsave" type="button">Save path</button><button class="gv-btn" id="gvsparql" type="button">As SPARQL</button></div>'}</div>
     <div class="gv-cbody">
       <section class="gv-cols${nw ? '' : ' wb-panel'}" id="gvcols"></section>
-      <aside class="gv-panel${nw ? ' hidden' : ' wb-panel'}" id="gvpanel" hidden></aside>
+      ${nw ? '' : rzHtml('p')}<aside class="gv-panel${nw ? ' hidden' : ' wb-panel'}" id="gvpanel" hidden></aside>
     </div>
   </div>`;
 }
@@ -1088,16 +1198,16 @@ function drawCols(cols) {
       const sec = (dir, lab) => {
         const gs = f.groups.filter((g) => g.dir === dir && (S.dir === 'both' || S.dir === dir));
         if (!gs.length) return '';
-        return `<div class="gv-cgl">${lab}</div>${gs.map((g) => { const l = look(g.cls); const on = next && next.c.key === g.key; return `<button class="gv-cg${on ? ' on' : ''}" data-col="${i}" data-key="${esc(g.key)}"><span class="r"><span class="nm mono">${esc(g.pq)}</span><span class="n mono">${n(g.n)}</span></span><i class="gv-meter"><b style="--c:var(${l.color});width:${Math.max(3, Math.round(100 * g.n / max))}%"></b></i></button>`; }).join('')}`;
+        return `<div class="gv-cgl">${lab}</div>${gs.map((g) => { const l = look(g.cls); const on = next && next.c.key === g.key; return `<button class="gv-cg${on ? ' on' : ''}" data-col="${i}" data-key="${esc(g.key)}" title="${esc(g.pq)}"><span class="r"><span class="nm mono">${esc(g.pq)}</span><span class="n mono">${n(g.n)}</span></span><i class="gv-meter"><b style="--c:var(${l.color});width:${Math.max(3, Math.round(100 * g.n / max))}%"></b></i></button>`; }).join('')}`;
       };
       const ty = f.cls[0];
-      return `<div class="gv-col gv-nd" data-ci="${i}"><div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(f.total)}</span></div><div class="gv-ct">${swatch(ty ? ty.iri : null)}${nmHtml(f, (f.label ? '' : 'mono ') + 't')}</div>${f.sub ? `<div class="gv-cs">${esc(f.sub)}</div>` : f.props.find((p) => /file|path/i.test(p[0])) ? `<div class="gv-cs mono">${esc(f.props.find((p) => /file|path/i.test(p[0]))[1])}</div>` : ''}</div><div class="gv-colb">${sec('out', 'Out')}${sec('in', 'In')}${f.groups.length ? '' : '<div class="wb-none">0 edges</div>'}</div></div>`;
+      return `<div class="gv-col gv-nd" data-ci="${i}"${colW(i)}>${nw ? '' : rzHtml('c', i)}<div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(f.total)}</span></div><div class="gv-ct">${swatch(ty ? ty.iri : null)}${nmHtml(f, (f.label ? '' : 'mono ') + 't')}</div>${f.sub ? `<div class="gv-cs">${esc(f.sub)}</div>` : f.props.find((p) => /file|path/i.test(p[0])) ? `<div class="gv-cs mono">${esc(f.props.find((p) => /file|path/i.test(p[0]))[1])}</div>` : ''}</div><div class="gv-colb">${sec('out', 'Out')}${sec('in', 'In')}${f.groups.length ? '' : '<div class="wb-none">0 edges</div>'}</div></div>`;
     }
     const { g, r, size } = x;
     const page = x.c.page || 0;
     const a = r.total ? page * size + 1 : 0, b = Math.min(r.total, page * size + r.rows.length);
     const next = cols[i + 1];
-    return `<div class="gv-col gv-lst" data-ci="${i}"><div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(r.total)}</span></div><div class="gv-ct"><span class="t mono">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(g.pq)}</span></div><label class="gv-cf">${IC.search(12)}<input placeholder="Filter" data-cfilter="${i}" value="${esc(x.c.text || '')}" autocomplete="off"></label><div class="gv-sortr"><span>Sort</span>${r.sort === 'deg' || g.n <= BIG ? `<button data-csort="${i}">${r.sort === 'deg' ? 'Degree ↓' : 'Name ↑'}</button>` : '<span>Name ↑</span>'}</div></div><div class="gv-colb">${r.rows.map((row) => `<button class="gv-ci${next && next.c.iri === row.iri && !next.c.key ? ' on' : S.sel === row.iri ? ' on' : ''}" data-col="${i}" data-pick="${esc(row.iri)}">${swatch(row.cls)}${nmHtml(row, 'nm mono')}${row.deg != null ? `<span class="n mono">${n(row.deg)}</span>` : ''}</button>`).join('') || '<div class="wb-none">0</div>'}</div><div class="gv-colf"><span class="mono">${a ? n(a) + '–' + n(b) : 0} of ${n(r.total)}</span><span class="gv-pgs"><button class="wb-pg step" data-cpg="${i}" data-to="${page - 1}" ${page <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-cpg="${i}" data-to="${page + 1}" ${b >= r.total ? 'disabled' : ''} aria-label="Next page">›</button></span></div></div>`;
+    return `<div class="gv-col gv-lst" data-ci="${i}"${colW(i)}>${nw ? '' : rzHtml('c', i)}<div class="gv-colh"><div class="gv-hopl mono"><span>HOP ${hop(i)}</span><span>${n(r.total)}</span></div><div class="gv-ct"><span class="t mono">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(g.pq)}</span></div><label class="gv-cf">${IC.search(12)}<input placeholder="Filter" data-cfilter="${i}" value="${esc(x.c.text || '')}" autocomplete="off"></label><div class="gv-sortr"><span>Sort</span>${r.sort === 'deg' || g.n <= BIG ? `<button data-csort="${i}">${r.sort === 'deg' ? 'Degree ↓' : 'Name ↑'}</button>` : '<span>Name ↑</span>'}</div></div><div class="gv-colb">${r.rows.map((row) => `<button class="gv-ci${next && next.c.iri === row.iri && !next.c.key ? ' on' : S.sel === row.iri ? ' on' : ''}" data-col="${i}" data-pick="${esc(row.iri)}" title="${esc(row.name + (row.name !== row.qname ? ' · ' + row.qname : ''))}">${swatch(row.cls)}${nmHtml(row, 'nm mono')}${row.deg != null ? `<span class="n mono">${n(row.deg)}</span>` : ''}</button>`).join('') || '<div class="wb-none">0</div>'}</div><div class="gv-colf"><span class="mono">${a ? n(a) + '–' + n(b) : 0} of ${n(r.total)}</span><span class="gv-pgs"><button class="wb-pg step" data-cpg="${i}" data-to="${page - 1}" ${page <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-cpg="${i}" data-to="${page + 1}" ${b >= r.total ? 'disabled' : ''} aria-label="Next page">›</button></span></div></div>`;
   };
   const show = nw ? [cols.length - 1] : cols.map((_, i) => i);
   host.innerHTML = (nw ? miniTop(cols) : '') + show.map((i) => colHtml(cols[i], i)).join('');
@@ -1196,12 +1306,16 @@ async function drawPanel() {
   const S = V.S;
   const host = $('#gvpanel');
   if (!host) return;
-  const u = S.mode === 'c' ? (S.sel || S.focus) : S.sel;
-  if (!u) { host.hidden = true; host.innerHTML = ''; return; }
+  let u = S.mode === 'c' ? (S.sel || S.focus) : S.sel;
   const my = (V.pseq = (V.pseq || 0) + 1);
-  let f;
+  if (!u && S.focus) { try { if ((await info(S.focus)).uses) u = S.focus; } catch (_) {} if (my !== V.pseq) return; }
+  if (!u) { host.hidden = true; host.innerHTML = ''; return; }
+  let f, ur = null;
   host.dataset.pend = '1';
-  try { f = S.mode === 'c' ? await pathInfo(u, colEx(u)) : await info(u); } catch (e) { if (my === V.pseq) { delete host.dataset.pend; host.hidden = false; host.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; } return; }
+  try {
+    f = S.mode === 'c' ? await pathInfo(u, colEx(u)) : await info(u);
+    if (f.uses) { const st = uvState(u); ur = await uses(u, st.page, st.text).catch((e) => ({ err: e.message || String(e) })); }
+  } catch (e) { if (my === V.pseq) { delete host.dataset.pend; host.hidden = false; host.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; } return; }
   if (my !== V.pseq) return;
   delete host.dataset.pend;
   const nw = narrow();
@@ -1209,7 +1323,7 @@ async function drawPanel() {
   const isF = u === S.focus;
   const expd = isExp(u, null);
   const head = `<div class="gv-dhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span>${esc(ty ? ty.name : '')}</span>${f.home ? `<span class="gv-dot">·</span><span class="mono">${esc(f.home)}</span>` : ''}${nw ? `<span class="gv-dn mono">${n(f.total)} edges</span>` : ''}${S.mode === 'b' && !nw ? '<button class="gv-x" data-close aria-label="Close">×</button>' : ''}</div><div class="gv-dt${f.label && !/^[\w.]+$/.test(disp(f).t) ? '' : ' mono'}">${esc(disp(f).t)}</div><div class="gv-di mono">${esc(f.props.find((p) => /file|path/i.test(p[0])) ? f.props.find((p) => /file|path/i.test(p[0]))[1] : f.qname)}</div></div>`;
-  const acts = `<div class="gv-acts"><button class="gv-btn pri" data-act="focus" ${isF ? 'disabled' : ''}>Focus</button><button class="gv-btn${expd ? ' on' : ''}" data-act="expand" aria-pressed="${expd}">Expand</button><button class="gv-btn" data-act="query">Query</button></div>`;
+  const acts = `<div class="gv-acts"><button class="gv-btn pri" data-act="focus" ${isF ? 'disabled' : ''}>Focus</button><button class="gv-btn${expd ? ' on' : ''}" data-act="expand" aria-pressed="${expd}">Expand</button><button class="gv-btn" data-act="query">Query</button><a class="gv-btn" data-term href="${esc(C.termHref(u))}" data-nav>Open term</a></div>`;
   const edgeRow = (g) => {
     const on = S.mode === 'c' ? S.cols.some((c) => c.iri === u && c.key === g.key) : isF ? g.state === 'show' || (g.state === undefined && gstate(g) === 'show') : isExp(u, g.key);
     return `<button class="gv-er${on ? ' on' : ''}" data-ek="${esc(g.key)}" aria-pressed="${on}"><span class="d">${g.dir}</span><span class="nm mono">${esc(g.pq)}</span><span class="n mono">${n(g.n)}</span><span class="t">${on ? '✓' : '+'}</span></button>`;
@@ -1218,15 +1332,18 @@ async function drawPanel() {
   const propsHtml = props.length ? `<div class="gv-dsec gv-kv">${props.map(([k, v]) => `<div class="kv"><span>${esc(local(k))}</span><span class="mono">${esc(v)}</span></div>`).join('')}${f.props.length > 8 ? `<button class="gv-lnk" data-act="query">${n(f.props.length - 8)} more</button>` : ''}</div>` : '';
   const groups = isF && V.model ? V.model.groups : f.groups;
   const edges = `<div class="gv-dsec gv-edges"><div class="gv-sh"><span>Edges</span><span class="mono">${n(f.total)}</span></div>${groups.map(edgeRow).join('') || '<div class="wb-none">0</div>'}</div>`;
-  const foot = `<div class="gv-dfoot"><a href="${esc(C.termHref(u))}" data-nav>Open source</a><button data-act="copy">Copy IRI</button>${!isF && S.mode !== 'c' ? '<button data-act="hide">Hide</button>' : ''}</div>`;
+  const foot = `<div class="gv-dfoot"><button data-act="copy">Copy IRI</button>${!isF && S.mode !== 'c' ? '<button data-act="hide">Hide</button>' : ''}</div>`;
   const mini = S.mode === 'c' && !nw ? `<div class="gv-dsec gv-mini">${miniSvg(f, 340, 180)}</div>` : '';
-  if (nw && S.mode === 'c') { host.hidden = true; host.innerHTML = ''; drawNarrowC(f, u); return; }
+  const uh = ur ? usesHtml(u, ur) : '';
+  const bindU = () => { const sec = V.el.querySelector('.gv-uses'); if (sec) bindUses(sec, u); };
+  if (nw && S.mode === 'c') { host.hidden = true; host.innerHTML = ''; drawNarrowC(f, u); if (uh) { $('#gvcols').insertAdjacentHTML('beforeend', `<div class="gv-col gv-uvc">${uh}</div>`); bindU(); } return; }
   if (nw) {
     const top = groups.slice(0, 3);
-    host.innerHTML = `<button class="gv-handle" data-handle aria-label="Details"></button>${head}<div class="gv-echips">${top.map((g) => `<button class="gv-ec${S.mode !== 'c' && isExp(u, g.key) ? ' on' : ''}" data-ek="${esc(g.key)}"><span class="mono">${esc(g.pq)}</span><b class="mono">${n(g.n)}</b></button>`).join('')}${groups.length > 3 ? `<button class="gv-ec more" data-handle>+${groups.length - 3}</button>` : ''}</div><div class="gv-full">${propsHtml}${edges}</div>${acts}`;
+    host.innerHTML = `<button class="gv-handle" data-handle aria-label="Details"></button>${head}<div class="gv-echips">${top.map((g) => `<button class="gv-ec${S.mode !== 'c' && isExp(u, g.key) ? ' on' : ''}" data-ek="${esc(g.key)}"><span class="mono">${esc(g.pq)}</span><b class="mono">${n(g.n)}</b></button>`).join('')}${groups.length > 3 ? `<button class="gv-ec more" data-handle>+${groups.length - 3}</button>` : ''}</div>${uh}<div class="gv-full">${propsHtml}${edges}</div>${acts}`;
   } else {
-    host.innerHTML = head + (S.mode === 'c' ? '' : acts) + mini + propsHtml + edges + (S.mode === 'c' ? `<div class="gv-dsp"></div>${acts}` : foot);
+    host.innerHTML = head + (S.mode === 'c' ? '' : acts) + uh + mini + propsHtml + edges + (S.mode === 'c' ? `<div class="gv-dsp"></div>${acts}` : foot);
   }
+  bindU();
   host.hidden = false;
   host.classList.toggle('full', !!V.sheetFull);
   if (S.mode === 'b') { const rl = $('#gvrail'); if (rl && nw) rl.classList.add('hidden'); }
@@ -1254,7 +1371,7 @@ function drawNarrowC(f, u) {
   const cols = $('#gvcols');
   let bar = $('.gv-cbar');
   if (!bar) { bar = document.createElement('div'); bar.className = 'gv-cbar'; cols.parentNode.appendChild(bar); }
-  bar.innerHTML = `<button class="gv-btn" data-act="focus" ${u === V.S.focus ? 'disabled' : ''}>Focus</button><button class="gv-btn" data-act="expand">Expand</button><button class="gv-btn" data-act="query">Query</button>`;
+  bar.innerHTML = `<button class="gv-btn" data-act="focus" ${u === V.S.focus ? 'disabled' : ''}>Focus</button><button class="gv-btn" data-act="expand">Expand</button><button class="gv-btn" data-act="query">Query</button><a class="gv-btn" data-term href="${esc(C.termHref(u))}" data-nav>Open term</a>`;
   bar.onclick = (e) => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'focus') setFocus(u); else if (a.dataset.act === 'query') queryNode(u); else { const last = V.S.cols[V.S.cols.length - 1]; if (!last.key && f.groups[0]) openCol(u, f.groups[0].key); } };
 }
 
