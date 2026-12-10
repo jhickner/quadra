@@ -161,10 +161,15 @@ static void build_ver(quadra_ctx *x, const char *sfx) {
         "and (m.valid_from is not null or m.valid_to is not null or cardinality(m.keys) > 0))");
   X0(x, quadra_printf(A_, "delete from ix_vtxt%s v using ix_todo d where v.term = d.term", sfx));
   build(x, "select g, term from ix_vtodo", " and q.g = k.g", 0);
-  X0(x, quadra_printf(A_, "insert into ix_ver%s (g, term, label, types, lp, typed, hasdef, vf, vt, keys) "
+  X0(x, "drop table if exists ix_bx");
+  X0(x, quadra_printf(A_, "create temp table ix_bx on commit drop as select r.g, r.term, case when i.definition is not distinct from r.definition and i.search is not distinct from r.search then 0::bigint "
+                          "else min(r.g) over (partition by r.term, r.definition, r.search) end as tg from ix_b r left join ix%s i on i.term = r.term", sfx));
+  X0(x, quadra_printf(A_, "insert into ix_ver%s (g, term, label, types, lp, typed, hasdef, vf, vt, keys, tg) "
                           "select r.g, r.term, r.label, r.types, r.lp, cardinality(r.types) > 0, r.definition <> '', "
-                          "m.valid_from, m.valid_to, coalesce(m.keys, '{}') from ix_b r left join graph_meta m on m.gid = r.g", sfx));
-  X0(x, quadra_printf(A_, "insert into ix_vtxt%s (g, term, definition, search) select g, term, definition, search from ix_b", sfx));
+                          "m.valid_from, m.valid_to, coalesce(m.keys, '{}'), x.tg from ix_b r join ix_bx x on x.g = r.g and x.term = r.term "
+                          "left join graph_meta m on m.gid = r.g", sfx));
+  X0(x, quadra_printf(A_, "insert into ix_vtxt%s (g, term, definition, search) select r.g, r.term, r.definition, r.search from ix_b r "
+                          "join ix_bx x on x.g = r.g and x.term = r.term where x.tg = r.g", sfx));
   X0(x, quadra_printf(A_, "delete from ix_dated%s v using ix_todo d where v.term = d.term", sfx));
   X0(x, quadra_printf(A_, "insert into ix_dated%s (term, dated, typed) select d.term, v.term is not null, coalesce(v.typed, false) from ix_todo d "
                           "left join (select v.term, bool_or(v.typed) as typed from ix_ver%s v join (select distinct term from ix_vtodo) t on t.term = v.term group by v.term) v "
@@ -559,16 +564,18 @@ static const char *cut_vis(quadra_ctx *x, const char *vf, const char *vt, const 
 #define CUT_ORD "v.vt is not null, v.vt desc, v.vf desc nulls last"
 #define CUT_W                                                                                                                                     \
   "select v.term, (array_agg(v.label order by v.lp desc, " CUT_ORD "))[1] as label, (array_agg(v.g order by v.lp desc, " CUT_ORD "))[1] as lg, "     \
-  "(array_agg(v.g order by " CUT_ORD ") filter (where v.hasdef))[1] as dg, case when count(*) = 1 then min(v.types) else "                         \
+  "(array_agg(v.g order by " CUT_ORD ") filter (where v.hasdef))[1] as dg, (array_agg(v.tg order by v.lp desc, " CUT_ORD "))[1] as ltg, "            \
+  "(array_agg(v.tg order by " CUT_ORD ") filter (where v.hasdef))[1] as dtg, case when count(*) = 1 then min(v.types) else "                         \
   "array(select z from (select distinct z from unnest(quadra_text_cat(v.types)) z) z order by z like 'http://www.w3.org/%', z) end as types, "        \
   "bool_or(v.typed) as typed from ix_ver v where {VIS}{VT} group by v.term"
 #define CUT_IX                                                                                                                                    \
   "select i.term, i.iri, i.qname, i.label, i.definition, i.types, i.prefix, i.graph, i.status, i.owner, i.marking, i.replaced_by, i.since, i.search " \
   "from ix_dated d join ix i on i.term = d.term where not d.dated{T} "                                                                            \
-  "union all select i.term, i.iri, i.qname, w.label, coalesce(dt.definition, ''), w.types, i.prefix, i.graph, i.status, i.owner, i.marking, "      \
-  "i.replaced_by, i.since, case when w.dg is null or w.dg = w.lg then lt.search else lt.search || dt.search end "                                 \
+  "union all select i.term, i.iri, i.qname, w.label, coalesce(case when w.dtg = 0 then i.definition else dt.definition end, ''), w.types, "       \
+  "i.prefix, i.graph, i.status, i.owner, i.marking, i.replaced_by, i.since, case when w.ltg = 0 then i.search else lt.search end "                 \
+  "|| case when w.dg is null or w.dg = w.lg then ''::tsvector when w.dtg = 0 then i.search else dt.search end "                                  \
   "from {W} w join ix_dated d on d.term = w.term join ix i on i.term = w.term "                                                                    \
-  "left join ix_vtxt lt on lt.term = w.term and lt.g = w.lg left join ix_vtxt dt on dt.term = w.term and dt.g = w.dg where w.typed or not d.typed"
+  "left join ix_vtxt lt on lt.term = w.term and lt.g = w.ltg left join ix_vtxt dt on dt.term = w.term and dt.g = w.dtg where w.typed or not d.typed"
 
 static const char *cut_w(quadra_ctx *x, const char *vt) {
   const char *s = quadra_replace(A_, CUT_W, "{VIS}", cut_vis(x, "v.vf", "v.vt", "v.keys"));

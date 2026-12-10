@@ -231,6 +231,7 @@ create table if not exists ix_ver (
   hasdef boolean not null default false,
   label text not null,
   types text[] not null default '{}',
+  tg bigint not null default 0,
   primary key (term, g)
 );
 create table if not exists ix_vtxt (
@@ -240,6 +241,21 @@ create table if not exists ix_vtxt (
   search tsvector,
   primary key (term, g)
 );
+do $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'ix_ver' and column_name = 'tg') then return; end if;
+  create temp table ix_mtg on commit drop as select t.term, t.g, case when i.definition is not distinct from t.definition and i.search is not distinct from t.search then 0::bigint
+    else min(t.g) over (partition by t.term, t.definition, t.search) end as tg from ix_vtxt t left join ix i on i.term = t.term;
+  create temp table ix_mtx on commit drop as select t.* from ix_vtxt t join ix_mtg m on m.term = t.term and m.g = t.g where m.tg = t.g;
+  create temp table ix_mver on commit drop as select v.*, coalesce(m.tg, 0) as tg from ix_ver v left join ix_mtg m on m.term = v.term and m.g = v.g;
+  drop index if exists ix_ver_vf, ix_ver_vt, ix_ver_keys, ix_ver_label_trgm, ix_vtxt_search;
+  truncate ix_ver, ix_vtxt;
+  alter table ix_ver add column tg bigint not null default 0;
+  insert into ix_ver (term, g, vf, vt, keys, lp, typed, hasdef, label, types, tg)
+    select term, g, vf, vt, keys, lp, typed, hasdef, label, types, tg from ix_mver;
+  insert into ix_vtxt (term, g, definition, search) select term, g, definition, search from ix_mtx;
+  drop table ix_mtg, ix_mtx, ix_mver;
+end $$;
 create index if not exists ix_ver_vf on ix_ver (vf);
 create index if not exists ix_ver_vt on ix_ver (vt);
 create index if not exists ix_ver_keys on ix_ver using gin (keys);
