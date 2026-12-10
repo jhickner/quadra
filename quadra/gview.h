@@ -11,6 +11,7 @@ typedef struct {
 
 qj *quadra_gv_node(quadra_ctx *x, const char *iri, const qj *person, long long version, const qj *ex);
 qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, long long version);
+qj *quadra_gv_uses(quadra_ctx *x, const char *iri, const char *text, long long off, long long size, const qj *person, long long version);
 qj *quadra_gv_reach(quadra_ctx *x, const char *iri, int hops, const qj *person, long long version);
 
 #endif

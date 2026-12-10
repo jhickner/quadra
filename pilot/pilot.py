@@ -4137,7 +4137,7 @@ GV_F = GV_M + "feature-a"
 GV_STEP = GV_C + "clk_ramp_step"
 GV_HOOD = {"in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
            "out https://example.org/fw/implementedBy": len(GV_FNS), "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1}
-GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
+GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
 GV_K = lambda d, p: f"{d} {p}"
 
 
@@ -4700,6 +4700,7 @@ GS_T = GV_M + "ticket/"
 GS_HUB = GV_FW + "Ticket"
 GS_STATUS = GV_M + "status/"
 GS_FA = GV_M + "feature-a"
+GS_RC = GV_FW + "rootCause"
 
 
 def gvs_data(d, n):
@@ -4711,6 +4712,9 @@ def gvs_data(d, n):
     T = RDF_T
     nf = 4000
     base = [f"{m('module-a')} {T} {fw('Module')} .", f"{m('module-a')} {GV_LBL} {lit('Module A')} ."]
+    rd = "http://www.w3.org/2000/01/rdf-schema#"
+    base += [f"<{GS_RC}> {T} <http://www.w3.org/2002/07/owl#DatatypeProperty> .", f"<{GS_RC}> {GV_LBL} {lit('root cause text')} .",
+             f"<{GS_RC}> <{rd}domain> {fw('Ticket')} .", f"<{GS_RC}> <{rd}range> <http://www.w3.org/2001/XMLSchema#string> ."]
     for i in range(200):
         f = m(f"feature-{i:03d}") if i else f"<{GS_FA}>"
         base += [f"{f} {T} {fw('Feature')} .", f"{f} {GV_LBL} {lit(f'Feature {i:03d}')} .", f"{f} {fw('partOf')} {m('module-a')} ."]
@@ -4734,7 +4738,8 @@ def gvs_data(d, n):
             st = (k + (v if k % 10 < v * 2 else 0)) % 6
             out += [f"{tk} {T} {fw('Ticket')} .", f"{tk} {GV_LBL} {lit(f'T-{k:05d}')} .", f"{tk} {fw('title')} {lit(f'Ticket {k} power rail issue')} .",
                     f"{tk} {fw('status')} <{GS_STATUS}s{st}> .", f"{tk} {fw('owner')} {m(f'person/p{(k * 7 + v * (k % 5 == 0)) % 300:03d}')} .",
-                    f"{tk} {fw('component')} {m(f'comp/c{k % 50:02d}')} .", f"{tk} {fw('affects')} {m(f'feature-{1 + k % 199:03d}')} ."]
+                    f"{tk} {fw('component')} {m(f'comp/c{k % 50:02d}')} .", f"{tk} {fw('affects')} {m(f'feature-{1 + k % 199:03d}')} .",
+                    f"{tk} <{GS_RC}> {lit(f'Root cause {k}: VDDCR droop after S3 resume; firmware retried the voltage step three times before the watchdog reset the rail controller and logged fault {k % 97}.')} ."]
             if k % 10 == 0:
                 out.append(f"{tk} {fw('affects')} <{GS_FA}> .")
             if k % 3 == 0 and k >= 10:
@@ -4750,7 +4755,7 @@ def gvs_data(d, n):
     return files
 
 
-GVS_GROUPS = ["gvscale"]
+GVS_GROUPS = ["gvscale", "gvvals"]
 GVS_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 GVS_FIRST_S = float(os.environ.get("PILOT_GVS_FIRST_S") or 3.0)
 GVS_STEP_S = float(os.environ.get("PILOT_GVS_STEP_S") or 2.0)
@@ -4929,15 +4934,150 @@ async def g_gvscale(G):
     check(not slow, f"gvscale: every API request under {GVS_REQ_MS:.0f} ms {slow[:5]}")
 
 
+async def gvv_drag(pg, sel, dx):
+    b = await pg.locator(sel).first.bounding_box()
+    x, y = b["x"] + b["width"] / 2, b["y"] + min(b["height"] / 2, 200)
+    await pg.mouse.move(x, y)
+    await pg.mouse.down()
+    await pg.mouse.move(x + dx / 2, y)
+    await pg.mouse.move(x + dx, y)
+    await pg.mouse.up()
+
+
+async def gvv_w(pg, sel):
+    return await pg.eval_on_selector(sel, "e => Math.round(e.getBoundingClientRect().width)")
+
+
+async def g_gvvals(G):
+    from playwright.async_api import async_playwright
+    times = {}
+    async with httpx.AsyncClient(base_url=G.base, headers={"Authorization": "Bearer dev-admin"}, timeout=60) as cl:
+        want = int((await j(await cl.post("/api/query", json={"query": f"SELECT (COUNT(*) AS ?n) WHERE {{ ?s <{GS_RC}> ?o }}", "size": 1})))["rows"][0][0]["value"])
+        t = time.monotonic()
+        r = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "size": 25}))
+        times["api values first page"] = time.monotonic() - t
+        check(r["n"] == want and not r["capped"] and len(r["rows"]) == 25, f"gvvals: values count every subject/value pair {r['n']} {want} {len(r['rows'])}")
+        check(all(x["s"]["kind"] == "iri" and x["s"]["label"] and x["o"]["kind"] == "literal" and x["o"]["value"].startswith("Root cause ") for x in r["rows"]),
+              f"gvvals: rows pair a labelled subject with its literal {r['rows'][:1]}")
+        t = time.monotonic()
+        d = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "size": 25, "off": want - 5}))
+        times["api values last page"] = time.monotonic() - t
+        check(len(d["rows"]) == 5 and d["n"] == want, f"gvvals: the last page holds the remainder {len(d['rows'])}")
+        f = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "text": "Cause 299:"}))
+        check(f["n"] == 1 and f["rows"][0]["o"]["value"].startswith("Root cause 299:"), f"gvvals: filter matches value text {f['n']}")
+        f = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "text": "t-00299"}))
+        check(f["n"] == 1 and f["rows"][0]["s"]["label"] == "T-00299", f"gvvals: filter matches subject label {f['n']}")
+        o = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "version": 2}))
+        check(o["n"] == GS_N, f"gvvals: as-of version counts that version's values {o['n']} {GS_N}")
+        h = await cl.get("/api/graph/uses", params={"iri": GS_RC, "size": 5}, headers={"X-Quadra-Asof": "2099-01-01T00:00:00Z"})
+        check(h.status_code == 200 and (await j(h))["n"] == want, f"gvvals: values honour X-Quadra-Asof {h.status_code} {h.text[:200]}")
+        a = await j(await cl.get("/api/graph/node", params={"iri": GS_RC}))
+        b = await j(await cl.get("/api/graph/node", params={"iri": GS_HUB}))
+        check(a["uses"] is True and b["uses"] is False, f"gvvals: node marks predicates in use {a.get('uses')} {b.get('uses')}")
+    q = lambda **k: "/graph?" + urllib.parse.urlencode(k)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+
+        async def cols():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                await gvs_go(pg, G, q(iri=GS_HUB, mode="c"))
+                await gvs_timed(pg, lambda: pg.click(".gv-cg[data-key='in http://www.w3.org/2000/01/rdf-schema#domain']"))
+                times["columns: property click shows values"] = await gvs_timed(pg, lambda: pg.click(f".gv-col.gv-lst [data-pick='{GS_RC}']"))
+                un = await pg.inner_text("#gvpanel .gv-uses [data-un]")
+                check(un == f"{want:,}", f"gvvals: one click on the property shows its value count {un!r}")
+                rows = await pg.locator("#gvpanel .gv-uv").count()
+                check(rows == 25, f"gvvals: the panel lists a page of values {rows}")
+                wrap = await pg.eval_on_selector("#gvpanel .gv-uo", "e => [e.scrollWidth <= e.clientWidth + 1, e.getBoundingClientRect().height]")
+                check(wrap[0] and wrap[1] > 20, f"gvvals: long values wrap in full {wrap}")
+                await pg.screenshot(path=os.path.join(SHOTS, "gvvals-cols-1440.png"))
+                times["values next page"] = await gvs_timed(pg, lambda: pg.click("#gvpanel [data-upg='1']"))
+                ft = await pg.inner_text("#gvpanel [data-uf] .mono")
+                check(ft == f"26–50 of {want:,}", f"gvvals: paging moves the range {ft!r}")
+                times["values filter"] = await gvs_timed(pg, lambda: pg.fill("#gvpanel [data-ufilter]", "cause 299:"))
+                un = await pg.inner_text("#gvpanel .gv-uses [data-un]")
+                v = await pg.inner_text("#gvpanel .gv-uo")
+                check(un == "1" and v.startswith("Root cause 299:"), f"gvvals: the filter narrows the values {un!r} {v[:30]!r}")
+                cw0 = await gvv_w(pg, ".gv-col[data-ci='0']")
+                pw0 = await gvv_w(pg, "#gvpanel")
+                await gvv_drag(pg, ".gv-cbody > .gv-rzp", -200)
+                pw1 = await gvv_w(pg, "#gvpanel")
+                check(abs(pw1 - (pw0 + 200)) <= 2, f"gvvals: dragging the panel edge widens the panel {pw0} -> {pw1}")
+                await gvv_drag(pg, ".gv-col[data-ci='0'] .gv-rzc", 150)
+                cw1 = await gvv_w(pg, ".gv-col[data-ci='0']")
+                check(abs(cw1 - (cw0 + 150)) <= 2, f"gvvals: dragging a column edge widens the column {cw0} -> {cw1}")
+                await pg.focus(".gv-col[data-ci='0'] .gv-rzc")
+                await pg.keyboard.press("ArrowRight")
+                cw2 = await gvv_w(pg, ".gv-col[data-ci='0']")
+                check(cw2 == cw1 + 24, f"gvvals: arrow keys resize a column {cw1} -> {cw2}")
+                await gvs_go(pg, G, q(iri=GS_HUB, mode="c"))
+                await gvs_timed(pg, lambda: pg.click(".gv-cg[data-key='in http://www.w3.org/2000/01/rdf-schema#domain']"))
+                cw3, pw3 = await gvv_w(pg, ".gv-col[data-ci='0']"), await gvv_w(pg, "#gvpanel")
+                check(cw3 == cw2 and pw3 == pw1, f"gvvals: widths persist across reloads {cw3}/{cw2} {pw3}/{pw1}")
+                nm = await pg.eval_on_selector(f".gv-col.gv-lst [data-pick='{GS_RC}'] .nm", "e => [e.scrollWidth <= e.clientWidth + 1, getComputedStyle(e).textOverflow]")
+                check(nm[0] and nm[1] != "ellipsis", f"gvvals: column names show in full {nm}")
+                await gvv_drag(pg, ".gv-col[data-ci='0'] .gv-rzc", -1000)
+                cw4 = await gvv_w(pg, ".gv-col[data-ci='0']")
+                check(cw4 == 160, f"gvvals: columns stop at the minimum width {cw4}")
+                await gvs_timed(pg, lambda: pg.click(f".gv-col.gv-lst [data-pick='{GS_RC}']"))
+                s0 = await pg.get_attribute("#gvpanel .gv-us[data-upick]", "data-upick")
+                await gvs_timed(pg, lambda: pg.click("#gvpanel .gv-us[data-upick]"))
+                st = await gv_st(pg)
+                check(st["focus"] == s0, f"gvvals: a value's subject opens in the graph {st['focus']} {s0}")
+                check(not errs, f"gvvals: columns no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def modes():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                for m in ("a", "b"):
+                    times[f"mode {m}: property focus shows values"] = await gvs_go(pg, G, q(iri=GS_RC, mode=m))
+                    un = await pg.inner_text("#gvpanel .gv-uses [data-un]")
+                    check(un == f"{want:,}", f"gvvals: mode {m} shows the focused property's values {un!r}")
+                    await gvv_drag(pg, "[data-rz='p']", -100)
+                    w = await gvv_w(pg, "#gvpanel")
+                    check(w >= 420, f"gvvals: mode {m} panel resizes {w}")
+                await pg.screenshot(path=os.path.join(SHOTS, "gvvals-rings-1440.png"))
+                check(not errs, f"gvvals: modes no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def phone():
+            ctx, pg, errs = await gvs_page(browser, G, w=390, h=844)
+            try:
+                for m in ("c", "a"):
+                    await gvs_go(pg, G, q(iri=GS_RC, mode=m))
+                    vis = await pg.locator(".gv-uses").first.is_visible()
+                    rows = await pg.locator(".gv-uses .gv-uv").count()
+                    sw = await pg.evaluate("document.documentElement.scrollWidth")
+                    check(vis and rows == 25 and sw <= 390, f"gvvals: phone mode {m} shows values without overflow {vis} {rows} {sw}")
+                    await pg.screenshot(path=os.path.join(SHOTS, f"gvvals-{m}-390.png"))
+                check(not errs, f"gvvals: phone no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        res = await asyncio.gather(cols(), modes(), phone(), return_exceptions=True)
+        for r in res:
+            if isinstance(r, Exception):
+                import traceback
+                check(False, f"gvvals raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-3:]}")
+        await browser.close()
+    for k, v in times.items():
+        print(f"  gvvals: {k} {v * 1000:.0f} ms", flush=True)
+        check(v <= GVS_STEP_S, f"gvvals: {k} under {GVS_STEP_S:.1f}s ({v:.2f}s)")
+
+
 async def run_gvscale(groups, db, port):
     G = GvScale(db, port)
     try:
         t = time.monotonic()
         seeded = await G.start()
         print(f"gvscale setup {time.monotonic() - t:.1f}s{' (seeded)' if seeded else ''}, server {G.base}", flush=True)
-        t = time.monotonic()
-        await g_gvscale(G)
-        print(f"group gvscale {time.monotonic() - t:.1f}s", flush=True)
+        for g in groups:
+            t = time.monotonic()
+            await {"gvscale": g_gvscale, "gvvals": g_gvvals}[g](G)
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
         return seeded
     finally:
         await G.close()

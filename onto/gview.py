@@ -7,6 +7,7 @@ DEG = 10000
 FRONT = 20000
 RRAW = 50000
 RFRONT = 5000
+UCAP = 1000000
 TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
 
@@ -62,7 +63,7 @@ class GraphView:
 
     def empty(self, iri):
         return {"iri": iri, "label": None, "qname": self.st.cfg.prefixes.qname(iri) if iri else None, "props": [], "groups": [], "classes": [], "graphs": [],
-                "home": "", "home_key": None, "hop1": 0, "capped": False}
+                "home": "", "home_key": None, "hop1": 0, "capped": False, "uses": False}
 
     async def node(self, iri, person, version=None, ex=()):
         g = await self.gids(person)
@@ -97,6 +98,8 @@ class GraphView:
                                     order by pt.lex collate "C", ot.lex collate "C" limit 60""", a)
         home = await self.st.q1(f"""select sp_ntid(q.g) as g, (select m.key from graph_meta m where m.gid = q.g limit 1) as gk from {src} q where q.s = %(t)s and q.g = any(%(g)s) and q.g <> 0
                                     group by q.g order by count(*) desc, q.g limit 1""", a)
+        uz = await self.st.q1(f"select exists (select 1 from {src} q where q.p = %(t)s and q.g = any(%(g)s)) as u", a)
+        o["uses"] = bool(uz and uz["u"])
         gs, ks, grs, hop1, raw = [], [], [], 0, 0
         for r in rows:
             k, n = r["k"], r["n"]
@@ -193,6 +196,41 @@ class GraphView:
             out["rows"].append(e)
         out["capped"] = ne > LIST
         return self.keep(key, out, head)
+
+    async def uses(self, iri, text, off, size, person, version=None):
+        g = await self.gids(person)
+        tx = (text or "").lower()
+        size, off = max(1, min(200, int(size or 25))), max(0, int(off or 0))
+        out = {"n": 0, "capped": False, "off": off, "size": size, "rows": []}
+        head = await self.st.head()
+        pk = ("uses", tuple(g), version, iri, tx, off, size)
+        hit = self.app.cache.get(("gv", head) + pk)
+        if hit is not None:
+            return hit
+        t, ty = await self.st.tid(iri), await self.st.tid(TYPE)
+        if t is None:
+            return out
+        src = qsrc(version)
+        a = {"t": t, "g": g, "ty": ty if ty is not None else -1, "tx": tx}
+        jw = ""
+        if tx:
+            jw = (" and (strpos(lower((select lex from term where id = q.o)), %(tx)s) > 0 or strpos(lower((select lex from term where id = q.s)), %(tx)s) > 0"
+                  " or exists (select 1 from ix where ix.term = q.s and strpos(lower(ix.label), %(tx)s) > 0))")
+        base = f"select distinct q.s, q.o from {src} q where q.p = %(t)s and q.g = any(%(g)s){jw}"
+        ck = ("gv", head, "usesn", tuple(g), version, iri, tx)
+        cn = self.app.cache.get(ck)
+        if cn is None:
+            r = await self.st.q1(f"select count(*) as n from ({base} limit {UCAP + 1}) z", a)
+            cn = {"n": min(r["n"], UCAP), "capped": r["n"] > UCAP}
+            self.app.cache[ck] = cn
+        out.update(cn)
+        res = await self.st.q(f"""select sp_ntid(z.s) as s, sp_ntid(z.o) as o,
+              (select sp_ntid(min(c.o)) from {src} c where c.s = z.s and c.p = %(ty)s and c.g = any(%(g)s)) as cls
+            from ({base} order by q.o, q.s limit {size} offset {off}) z order by z.o, z.s""", a)
+        lab = await self.st.labels([r[c][1:-1] for r in res for c in ("s", "o", "cls") if r[c] and r[c].startswith("<")])
+        tv = self.st.term_view
+        out["rows"] = [{"s": tv(r["s"], lab), "o": tv(r["o"], lab), "cls": tv(r["cls"], lab) if r["cls"] else None} for r in res]
+        return self.keep(pk, out, head)
 
     async def reach(self, iri, hops, person, version=None):
         g = await self.gids(person)
