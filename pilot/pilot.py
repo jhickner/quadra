@@ -115,6 +115,22 @@ def seed_hash(schema="pilot"):
     return h.hexdigest()[:16]
 
 
+def meta_get(db, schema, key):
+    import psycopg
+    try:
+        with psycopg.connect(db, autocommit=True) as c:
+            r = c.execute(f"select val from {schema}.meta where key = %s", (key,)).fetchone()
+            return r[0] if r else None
+    except Exception:
+        return None
+
+
+def meta_set(db, schema, key, val):
+    import psycopg
+    with psycopg.connect(db, autocommit=True) as c:
+        c.execute(f"insert into {schema}.meta values (%s, %s) on conflict (key) do update set val = excluded.val", (key, val))
+
+
 async def ensure_seed(env, db, schema="pilot"):
     import psycopg
     cfg, ex = SEEDS[schema]
@@ -2074,13 +2090,13 @@ async def g_busy(browser, base, A, db):
     await pg.goto(base + "/query?text=" + urllib.parse.quote("SELECT ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } } LIMIT 5"))
     await wait_ready(pg, "query", 0)
     check(not hold.routes and await pg.locator("#qres *").count() == 0, "busy: query link loads without running")
+    await pg.clock.pause_at((await pg.evaluate("Date.now()") + 1000) / 1000)
     s = await seq(pg)
     await pg.click("#qrun")
     await wait_ready(pg, "query-running", s)
     check(await pg.is_disabled("#qrun") and await pg.locator("#qrun .spin").count() == 1 and "Running" in await pg.inner_text("#qrun"),
           "busy: Run shows spinner and is disabled")
     check(await pg.locator("#qres .rbar .spin").count() == 1 and await pg.locator("#qres [data-cancel]").count() == 1, "busy: running bar with Cancel")
-    await pg.clock.pause_at((await pg.evaluate("Date.now()") + 50) / 1000)
     e0 = await elapsed(pg, "#qres .rbar .el")
     await pg.clock.run_for(2000)
     e1 = await elapsed(pg, "#qres .rbar .el")
@@ -2907,16 +2923,19 @@ async def g_wb_flow(browser, base, ce):
         await pg.fill("#wbcatq", "")
         await wait_p(pg, "catalog", s)
         s = await pseq(pg, "catalog")
-        await pg.click("#wbchips [data-chip='log']")
+        await pg.click("#wbpfx")
+        await pg.click(".wb-menu.pfx [data-pv='log']")
         await wait_p(pg, "catalog", s)
         names = await pg.eval_on_selector_all("#wbcat .wb-item .nm", "els => els.map(e => e.textContent)")
-        check(names and all(x.startswith("log:") for x in names), f"wb: prefix chip keeps that namespace {names[:4]}")
+        check(names and all(x.startswith("log:") for x in names), f"wb: prefix choice keeps that namespace {names[:4]}")
         s = await pseq(pg, "catalog")
-        await pg.click("#wbchips [data-chip='!unused']")
+        await pg.click("#wbpfx")
+        await pg.click(".wb-menu.pfx [data-pv='!unused']")
         await wait_p(pg, "catalog", s)
         check(await pg.locator("#wbcat [data-sec=individuals]").count() == 0 and await pg.locator("#wbcat [data-sec=classes]").count() == 1, "wb: Unused lists declared terms only")
         s = await pseq(pg, "catalog")
-        await pg.click("#wbchips [data-chip='']")
+        await pg.click("#wbpfx")
+        await pg.click(".wb-menu.pfx [data-pv='']")
         await wait_p(pg, "catalog", s)
 
         s = await pseq(pg, "query")
@@ -3077,6 +3096,60 @@ def wb_form_states(refs):
     return [("comment", term + "&tab=comments", "term", "#cmt"), ("review", f"/approvals/{refs['cs']}", "approvals", "#cnote"),
             ("propose", term, "term", "#edit"), ("rule", f"/rules?sel={refs['rule']}&edit=1", "rules", "#rgrp"),
             ("facets", "/search?q=rail", "search", "#q"), ("score", "/", "wb", "score")]
+
+
+async def g_wb_combo(browser, base, theme, w, h):
+    tag = f"wb combo {theme} {w}"
+    ctx, pg, errs = await wb_ctx(browser, base, w, h, theme)
+    try:
+        await wb_open(pg, base)
+        if w < 820:
+            await pg.click("#wbswitch [data-to=catalog]")
+        await pg.wait_for_function("+(document.querySelector('[data-p=catalog]') || {dataset: {}}).dataset.seq > 0")
+        box = await pg.evaluate("""() => { const f = document.querySelector('.wb-catf'), q = document.querySelector('.wb-catf .wb-sbox').getBoundingClientRect(), b = document.querySelector('#wbpfx').getBoundingClientRect(), p = document.querySelector('.wb-cat').getBoundingClientRect();
+          return {h: f.getBoundingClientRect().height, row: Math.abs(q.top - b.top) < 2 && Math.abs(q.bottom - b.bottom) < 2, inside: b.right <= p.right + 1 && b.left >= p.left, pills: document.querySelectorAll('.wb-catf .wb-chip, #wbchips').length, label: document.querySelector('#wbpfxv').textContent}; }""")
+        check(box["h"] <= 64 and box["row"] and box["inside"] and box["pills"] == 0 and box["label"] == "All", f"{tag}: one-row search and prefix combo {box}")
+        await pg.click("#wbpfx")
+        m = await pg.evaluate("""() => { const m = document.querySelector('.wb-menu.pfx'); if (!m) return null; const l = m.querySelector('[data-pl]');
+          return {focus: document.activeElement === m.querySelector('[data-pq]'), opts: [...l.querySelectorAll('[data-pv]')].map((b) => b.dataset.pv), on: (l.querySelector('[data-pv].on') || {}).dataset?.pv, exp: document.querySelector('#wbpfx').getAttribute('aria-expanded'),
+                  scroll: getComputedStyle(l).overflowY, right: m.getBoundingClientRect().right <= innerWidth}; }""")
+        check(m and m["focus"] and m["opts"][0] == "" and m["opts"][-1] == "!unused" and "log" in m["opts"] and m["on"] == "" and m["exp"] == "true" and m["scroll"] == "auto" and m["right"],
+              f"{tag}: combo opens a filterable list with All first and Unused last {m}")
+        await pg.screenshot(path=os.path.join(SHOTS, "wb", f"combo-{w}-{theme}.png"))
+        await pg.keyboard.type("lo")
+        f = await pg.eval_on_selector_all(".wb-menu.pfx [data-pv]", "els => els.map((b) => b.dataset.pv)")
+        check(f and all("lo" in x for x in f) and "log" in f, f"{tag}: typing filters the prefixes {f}")
+        i = f.index("log")
+        for _ in range(i):
+            await pg.keyboard.press("ArrowDown")
+        s = await pseq(pg, "catalog")
+        await pg.keyboard.press("Enter")
+        await wait_p(pg, "catalog", s)
+        names = await pg.eval_on_selector_all("#wbcat .wb-item .nm", "els => els.map(e => e.textContent)")
+        st = await pg.evaluate("[document.querySelector('#wbpfxv').textContent, !!document.querySelector('.wb-menu.pfx'), document.activeElement.id, document.querySelector('#wbpfx').getAttribute('aria-expanded')]")
+        check(st == ["log", False, "wbpfx", "false"] and names and all(x.startswith("log:") for x in names), f"{tag}: arrows and Enter pick a prefix and filter the catalog {st} {names[:3]}")
+        await pg.keyboard.press("ArrowDown")
+        await pg.wait_for_selector(".wb-menu.pfx")
+        await pg.keyboard.type("unu")
+        s = await pseq(pg, "catalog")
+        await pg.keyboard.press("Enter")
+        await wait_p(pg, "catalog", s)
+        check(await pg.inner_text("#wbpfxv") == "log · Unused" and await pg.locator("#wbcat [data-sec=individuals]").count() == 0, f"{tag}: Unused combines with the prefix")
+        await pg.click("#wbpfx")
+        await pg.keyboard.press("Escape")
+        st = await pg.evaluate("[!!document.querySelector('.wb-menu.pfx'), document.activeElement.id]")
+        check(st == [False, "wbpfx"], f"{tag}: Esc closes the list and returns focus {st}")
+        await pg.click("#wbpfx")
+        s = await pseq(pg, "catalog")
+        await pg.click(".wb-menu.pfx [data-pv='']")
+        await wait_p(pg, "catalog", s)
+        check(await pg.inner_text("#wbpfxv") == "All", f"{tag}: All clears the prefix and Unused")
+        await pg.click("#wbpfx")
+        await pg.click(".wb-cat .wb-ph .wb-h")
+        check(await pg.locator(".wb-menu.pfx").count() == 0 and await pg.get_attribute("#wbpfx", "aria-expanded") == "false", f"{tag}: outside click closes the list")
+        check(not errs, f"{tag}: no page errors {errs[:2]}")
+    finally:
+        await ctx.close()
 
 
 async def g_wb_sizes(browser, base, theme, w, h, refs):
@@ -3320,7 +3393,12 @@ async def g_wb(T):
         check(cs["items"] and rl["items"], f"wb forms: CE has an open change set and a rule {len(cs['items'])} {len(rl['items'])}")
         refs = {"cs": cs["items"][0]["ref"], "rule": rl["items"][0]["ref"]}
         jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h, refs) for th in ("dark", "light") for (w, h) in WB_SIZES] + [g_wb_cols(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES + [(1280, 800), (1366, 768)]] + [g_wb_graph(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES]
-        res = await asyncio.gather(*jobs, return_exceptions=True)
+        combo = [g_wb_combo(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in ((1440, 900), (390, 844))]
+        sem = asyncio.Semaphore(6)
+        async def one(co):
+            async with sem:
+                return await co
+        res = await asyncio.gather(*[one(co) for co in jobs + combo], return_exceptions=True)
         for r in res:
             if isinstance(r, Exception):
                 import traceback
@@ -3918,7 +3996,7 @@ GV_F = GV_M + "feature-a"
 GV_STEP = GV_C + "clk_ramp_step"
 GV_HOOD = {"in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
            "out https://example.org/fw/implementedBy": len(GV_FNS), "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1}
-GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
+GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
 GV_K = lambda d, p: f"{d} {p}"
 
 
@@ -4022,10 +4100,14 @@ async def gv_st(pg):
     return await pg.evaluate("window.__gv")
 
 
+GV_AT_JS = """(u) => new Promise((ok) => { let last = '', n = 0; const go = () => requestAnimationFrame(() => { const cv = document.querySelector('#gvstage canvas'); const xy = QuadraGraphView.state.qg.screen(u); if (!cv || !xy) { if (++n > 600) ok(null); else go(); return; } const b = cv.getBoundingClientRect(); const x = b.left + xy[0], y = b.top + xy[1]; const k = [x, y, b.width, b.height].map(Math.round).join(','); if (k === last && document.elementFromPoint(x, y) === cv) ok([x, y]); else if (++n > 600) ok(null); else { last = k; go(); } }); go(); })"""
+
+
 async def gv_click_node(pg, iri):
-    xy = await pg.evaluate("(u) => QuadraGraphView.state.qg.screen(u)", iri)
-    b = await pg.locator("#gvstage canvas").bounding_box()
-    await pg.mouse.click(b["x"] + xy[0], b["y"] + xy[1])
+    xy = await pg.evaluate(GV_AT_JS, iri)
+    if not xy:
+        raise RuntimeError(f"node {iri} never settled on the canvas")
+    await pg.mouse.click(xy[0], xy[1])
 
 
 async def gv_select(pg, mode, iri):
@@ -4087,7 +4169,7 @@ async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
             tot = await pg.inner_text("#gvpanel .gv-edges .gv-sh .mono")
             check(tot == f"{step_edges:,}", f"{tag}: the panel counts the node's edges {tot} want {step_edges}")
         acts = await pg.eval_on_selector_all("#gvpanel .gv-acts .gv-btn, .gv-cbar .gv-btn", "els => els.filter((e) => e.offsetParent).map((e) => e.textContent)")
-        check(acts[-3:] == ["Focus", "Expand", "Query"], f"{tag}: Focus, Expand and Query in the panel {acts}")
+        check(acts[-4:] == ["Focus", "Expand", "Query", "Open term"], f"{tag}: Focus, Expand, Query and Open term in the panel {acts}")
         fit = await pg.evaluate(GV_FIT_JS)
         check(fit["sw"] <= fit["w"] and not fit["over"], f"{tag}: nothing overflows with the panel open {fit}")
         await pg.screenshot(path=os.path.join(SHOTS, "gv", f"{mode}-{w}-{theme}.png"))
@@ -4481,6 +4563,7 @@ GS_T = GV_M + "ticket/"
 GS_HUB = GV_FW + "Ticket"
 GS_STATUS = GV_M + "status/"
 GS_FA = GV_M + "feature-a"
+GS_RC = GV_FW + "rootCause"
 
 
 def gvs_data(d, n):
@@ -4492,6 +4575,9 @@ def gvs_data(d, n):
     T = RDF_T
     nf = 4000
     base = [f"{m('module-a')} {T} {fw('Module')} .", f"{m('module-a')} {GV_LBL} {lit('Module A')} ."]
+    rd = "http://www.w3.org/2000/01/rdf-schema#"
+    base += [f"<{GS_RC}> {T} <http://www.w3.org/2002/07/owl#DatatypeProperty> .", f"<{GS_RC}> {GV_LBL} {lit('root cause text')} .",
+             f"<{GS_RC}> <{rd}domain> {fw('Ticket')} .", f"<{GS_RC}> <{rd}range> <http://www.w3.org/2001/XMLSchema#string> ."]
     for i in range(200):
         f = m(f"feature-{i:03d}") if i else f"<{GS_FA}>"
         base += [f"{f} {T} {fw('Feature')} .", f"{f} {GV_LBL} {lit(f'Feature {i:03d}')} .", f"{f} {fw('partOf')} {m('module-a')} ."]
@@ -4515,7 +4601,8 @@ def gvs_data(d, n):
             st = (k + (v if k % 10 < v * 2 else 0)) % 6
             out += [f"{tk} {T} {fw('Ticket')} .", f"{tk} {GV_LBL} {lit(f'T-{k:05d}')} .", f"{tk} {fw('title')} {lit(f'Ticket {k} power rail issue')} .",
                     f"{tk} {fw('status')} <{GS_STATUS}s{st}> .", f"{tk} {fw('owner')} {m(f'person/p{(k * 7 + v * (k % 5 == 0)) % 300:03d}')} .",
-                    f"{tk} {fw('component')} {m(f'comp/c{k % 50:02d}')} .", f"{tk} {fw('affects')} {m(f'feature-{1 + k % 199:03d}')} ."]
+                    f"{tk} {fw('component')} {m(f'comp/c{k % 50:02d}')} .", f"{tk} {fw('affects')} {m(f'feature-{1 + k % 199:03d}')} .",
+                    f"{tk} <{GS_RC}> {lit(f'Root cause {k}: VDDCR droop after S3 resume; firmware retried the voltage step three times before the watchdog reset the rail controller and logged fault {k % 97}.')} ."]
             if k % 10 == 0:
                 out.append(f"{tk} {fw('affects')} <{GS_FA}> .")
             if k % 3 == 0 and k >= 10:
@@ -4531,7 +4618,7 @@ def gvs_data(d, n):
     return files
 
 
-GVS_GROUPS = ["gvscale"]
+GVS_GROUPS = ["gvscale", "gvvals", "gvterm"]
 GVS_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 GVS_FIRST_S = float(os.environ.get("PILOT_GVS_FIRST_S") or 3.0)
 GVS_STEP_S = float(os.environ.get("PILOT_GVS_STEP_S") or 2.0)
@@ -4553,17 +4640,15 @@ class GvScale:
     async def start(self):
         import inspect
         stamp = hashlib.sha256((inspect.getsource(gvs_data) + str(GS_N)).encode()).hexdigest()[:16]
-        sf = os.path.join(self.dir, "stamp")
         seeded = False
-        if not (os.path.exists(sf) and open(sf).read() == stamp and (await self.cli("ontology", "show")).returncode == 0):
+        if await asyncio.to_thread(meta_get, self.db, "pilot_gvs", "pilot_seed") != stamp:
             files = await asyncio.to_thread(gvs_data, self.dir, GS_N)
             r = await self.cli("init", "--reset")
             check(r.returncode == 0, f"gvscale: init {r.stderr[-300:]}")
             for f, g in [(files["code"], "source/moda-code")] + [(files[v], "feature/moda") for v in range(3)]:
                 r = await self.cli("load", f, "--graph", g, "--replace")
                 check(r.returncode == 0 and '"applied": true' in r.stdout, f"gvscale: load {os.path.basename(f)} {r.stdout[-200:]} {r.stderr[-300:]}")
-            with open(sf, "w") as fh:
-                fh.write(stamp)
+            await asyncio.to_thread(meta_set, self.db, "pilot_gvs", "pilot_seed", stamp)
             seeded = True
         self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_gvs", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
                                      stdout=open(os.path.join(SHOTS, "server-gvs.log"), "w"), stderr=subprocess.STDOUT)
@@ -4710,15 +4795,221 @@ async def g_gvscale(G):
     check(not slow, f"gvscale: every API request under {GVS_REQ_MS:.0f} ms {slow[:5]}")
 
 
+async def gvv_drag(pg, sel, dx):
+    b = await pg.locator(sel).first.bounding_box()
+    x, y = b["x"] + b["width"] / 2, b["y"] + min(b["height"] / 2, 200)
+    await pg.mouse.move(x, y)
+    await pg.mouse.down()
+    await pg.mouse.move(x + dx / 2, y)
+    await pg.mouse.move(x + dx, y)
+    await pg.mouse.up()
+
+
+async def gvv_w(pg, sel):
+    return await pg.eval_on_selector(sel, "e => Math.round(e.getBoundingClientRect().width)")
+
+
+async def g_gvvals(G):
+    from playwright.async_api import async_playwright
+    times = {}
+    async with httpx.AsyncClient(base_url=G.base, headers={"Authorization": "Bearer dev-admin"}, timeout=60) as cl:
+        want = int((await j(await cl.post("/api/query", json={"query": f"SELECT (COUNT(*) AS ?n) WHERE {{ ?s <{GS_RC}> ?o }}", "size": 1})))["rows"][0][0]["value"])
+        t = time.monotonic()
+        r = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "size": 25}))
+        times["api values first page"] = time.monotonic() - t
+        check(r["n"] == want and not r["capped"] and len(r["rows"]) == 25, f"gvvals: values count every subject/value pair {r['n']} {want} {len(r['rows'])}")
+        check(all(x["s"]["kind"] == "iri" and x["s"]["label"] and x["o"]["kind"] == "literal" and x["o"]["value"].startswith("Root cause ") for x in r["rows"]),
+              f"gvvals: rows pair a labelled subject with its literal {r['rows'][:1]}")
+        t = time.monotonic()
+        d = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "size": 25, "off": want - 5}))
+        times["api values last page"] = time.monotonic() - t
+        check(len(d["rows"]) == 5 and d["n"] == want, f"gvvals: the last page holds the remainder {len(d['rows'])}")
+        f = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "text": "Cause 299:"}))
+        check(f["n"] == 1 and f["rows"][0]["o"]["value"].startswith("Root cause 299:"), f"gvvals: filter matches value text {f['n']}")
+        f = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "text": "t-00299"}))
+        check(f["n"] == 1 and f["rows"][0]["s"]["label"] == "T-00299", f"gvvals: filter matches subject label {f['n']}")
+        o = await j(await cl.get("/api/graph/uses", params={"iri": GS_RC, "version": 2}))
+        check(o["n"] == GS_N, f"gvvals: as-of version counts that version's values {o['n']} {GS_N}")
+        h = await cl.get("/api/graph/uses", params={"iri": GS_RC, "size": 5}, headers={"X-Quadra-Asof": "2099-01-01T00:00:00Z"})
+        check(h.status_code == 200 and (await j(h))["n"] == want, f"gvvals: values honour X-Quadra-Asof {h.status_code} {h.text[:200]}")
+        a = await j(await cl.get("/api/graph/node", params={"iri": GS_RC}))
+        b = await j(await cl.get("/api/graph/node", params={"iri": GS_HUB}))
+        check(a["uses"] is True and b["uses"] is False, f"gvvals: node marks predicates in use {a.get('uses')} {b.get('uses')}")
+    q = lambda **k: "/graph?" + urllib.parse.urlencode(k)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+
+        async def cols():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                await gvs_go(pg, G, q(iri=GS_HUB, mode="c"))
+                await gvs_timed(pg, lambda: pg.click(".gv-cg[data-key='in http://www.w3.org/2000/01/rdf-schema#domain']"))
+                times["columns: property click shows values"] = await gvs_timed(pg, lambda: pg.click(f".gv-col.gv-lst [data-pick='{GS_RC}']"))
+                un = await pg.inner_text("#gvpanel .gv-uses [data-un]")
+                check(un == f"{want:,}", f"gvvals: one click on the property shows its value count {un!r}")
+                rows = await pg.locator("#gvpanel .gv-uv").count()
+                check(rows == 25, f"gvvals: the panel lists a page of values {rows}")
+                wrap = await pg.eval_on_selector("#gvpanel .gv-uo", "e => [e.scrollWidth <= e.clientWidth + 1, e.getBoundingClientRect().height]")
+                check(wrap[0] and wrap[1] > 20, f"gvvals: long values wrap in full {wrap}")
+                await pg.screenshot(path=os.path.join(SHOTS, "gvvals-cols-1440.png"))
+                times["values next page"] = await gvs_timed(pg, lambda: pg.click("#gvpanel [data-upg='1']"))
+                ft = await pg.inner_text("#gvpanel [data-uf] .mono")
+                check(ft == f"26–50 of {want:,}", f"gvvals: paging moves the range {ft!r}")
+                times["values filter"] = await gvs_timed(pg, lambda: pg.fill("#gvpanel [data-ufilter]", "cause 299:"))
+                un = await pg.inner_text("#gvpanel .gv-uses [data-un]")
+                v = await pg.inner_text("#gvpanel .gv-uo")
+                check(un == "1" and v.startswith("Root cause 299:"), f"gvvals: the filter narrows the values {un!r} {v[:30]!r}")
+                cw0 = await gvv_w(pg, ".gv-col[data-ci='0']")
+                pw0 = await gvv_w(pg, "#gvpanel")
+                await gvv_drag(pg, ".gv-cbody > .gv-rzp", -200)
+                pw1 = await gvv_w(pg, "#gvpanel")
+                check(abs(pw1 - (pw0 + 200)) <= 2, f"gvvals: dragging the panel edge widens the panel {pw0} -> {pw1}")
+                await gvv_drag(pg, ".gv-col[data-ci='0'] .gv-rzc", 150)
+                cw1 = await gvv_w(pg, ".gv-col[data-ci='0']")
+                check(abs(cw1 - (cw0 + 150)) <= 2, f"gvvals: dragging a column edge widens the column {cw0} -> {cw1}")
+                await pg.focus(".gv-col[data-ci='0'] .gv-rzc")
+                await pg.keyboard.press("ArrowRight")
+                cw2 = await gvv_w(pg, ".gv-col[data-ci='0']")
+                check(cw2 == cw1 + 24, f"gvvals: arrow keys resize a column {cw1} -> {cw2}")
+                await gvs_go(pg, G, q(iri=GS_HUB, mode="c"))
+                await gvs_timed(pg, lambda: pg.click(".gv-cg[data-key='in http://www.w3.org/2000/01/rdf-schema#domain']"))
+                cw3, pw3 = await gvv_w(pg, ".gv-col[data-ci='0']"), await gvv_w(pg, "#gvpanel")
+                check(cw3 == cw2 and pw3 == pw1, f"gvvals: widths persist across reloads {cw3}/{cw2} {pw3}/{pw1}")
+                nm = await pg.eval_on_selector(f".gv-col.gv-lst [data-pick='{GS_RC}'] .nm", "e => [e.scrollWidth <= e.clientWidth + 1, getComputedStyle(e).textOverflow]")
+                check(nm[0] and nm[1] != "ellipsis", f"gvvals: column names show in full {nm}")
+                await gvv_drag(pg, ".gv-col[data-ci='0'] .gv-rzc", -1000)
+                cw4 = await gvv_w(pg, ".gv-col[data-ci='0']")
+                check(cw4 == 160, f"gvvals: columns stop at the minimum width {cw4}")
+                await gvs_timed(pg, lambda: pg.click(f".gv-col.gv-lst [data-pick='{GS_RC}']"))
+                s0 = await pg.get_attribute("#gvpanel .gv-us[data-upick]", "data-upick")
+                await gvs_timed(pg, lambda: pg.click("#gvpanel .gv-us[data-upick]"))
+                st = await gv_st(pg)
+                check(st["focus"] == s0, f"gvvals: a value's subject opens in the graph {st['focus']} {s0}")
+                check(not errs, f"gvvals: columns no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def modes():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                for m in ("a", "b"):
+                    times[f"mode {m}: property focus shows values"] = await gvs_go(pg, G, q(iri=GS_RC, mode=m))
+                    un = await pg.inner_text("#gvpanel .gv-uses [data-un]")
+                    check(un == f"{want:,}", f"gvvals: mode {m} shows the focused property's values {un!r}")
+                    await gvv_drag(pg, "[data-rz='p']", -100)
+                    w = await gvv_w(pg, "#gvpanel")
+                    check(w >= 420, f"gvvals: mode {m} panel resizes {w}")
+                await pg.screenshot(path=os.path.join(SHOTS, "gvvals-rings-1440.png"))
+                check(not errs, f"gvvals: modes no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def phone():
+            ctx, pg, errs = await gvs_page(browser, G, w=390, h=844)
+            try:
+                for m in ("c", "a"):
+                    await gvs_go(pg, G, q(iri=GS_RC, mode=m))
+                    vis = await pg.locator(".gv-uses").first.is_visible()
+                    rows = await pg.locator(".gv-uses .gv-uv").count()
+                    sw = await pg.evaluate("document.documentElement.scrollWidth")
+                    check(vis and rows == 25 and sw <= 390, f"gvvals: phone mode {m} shows values without overflow {vis} {rows} {sw}")
+                    await pg.screenshot(path=os.path.join(SHOTS, f"gvvals-{m}-390.png"))
+                check(not errs, f"gvvals: phone no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        res = await asyncio.gather(cols(), modes(), phone(), return_exceptions=True)
+        for r in res:
+            if isinstance(r, Exception):
+                import traceback
+                check(False, f"gvvals raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-3:]}")
+        await browser.close()
+    for k, v in times.items():
+        print(f"  gvvals: {k} {v * 1000:.0f} ms", flush=True)
+        check(v <= GVS_STEP_S, f"gvvals: {k} under {GVS_STEP_S:.1f}s ({v:.2f}s)")
+
+
+async def g_gvterm(G):
+    from playwright.async_api import async_playwright
+    tk = f"{GS_T}T-00030"
+    qs = lambda u: urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+    tq = lambda u, **k: "/term?" + urllib.parse.urlencode(dict(iri=u, **k))
+
+    async def to_graph(pg):
+        s = await seq(pg)
+        await pg.click("#tgraph")
+        await wait_ready(pg, "gv", s)
+        await pg.wait_for_function(GV_IDLE, timeout=30000)
+
+    async def to_term(pg):
+        s = await seq(pg)
+        await pg.locator("[data-term]:visible").first.click(timeout=8000)
+        await wait_ready(pg, "term", s)
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+
+        async def kinds():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                for kind, u, m in (("class", GS_HUB, "c"), ("property", GS_RC, "a"), ("instance", tk, "b")):
+                    await nav(pg, G.base, tq(u), "term")
+                    await to_graph(pg)
+                    st = await gv_st(pg)
+                    q = qs(pg.url)
+                    check(urllib.parse.urlparse(pg.url).path == "/graph" and q.get("iri") == [u] and st["focus"] == u, f"gvterm: {kind} term page Graph opens the graph at the term {pg.url} {st['focus']}")
+                    await pg.reload()
+                    await wait_ready(pg, "gv", -1)
+                    await pg.wait_for_function(GV_IDLE, timeout=30000)
+                    check((await gv_st(pg))["focus"] == u, f"gvterm: {kind} graph link survives reload")
+                    await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": u, "mode": m, "sel": "1"}))
+                    await to_term(pg)
+                    check(urllib.parse.urlparse(pg.url).path == "/term" and qs(pg.url).get("iri") == [u] and await pg.locator(".th h1").count() == 1, f"gvterm: {kind} graph Open term opens its term page in mode {m} {pg.url}")
+                await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"focus": GS_RC}))
+                check((await gv_st(pg))["focus"] == GS_RC, "gvterm: focus param opens the graph at the term")
+                check(not errs, f"gvterm: kinds no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def version():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                await nav(pg, G.base, tq(GS_RC, v="2"), "term")
+                await to_graph(pg)
+                at = await pg.inner_text("#gvat")
+                check(qs(pg.url).get("v") == ["2"] and at == "@ v2", f"gvterm: Graph keeps the term page version {pg.url} {at!r}")
+                await to_term(pg)
+                check(qs(pg.url).get("v") == ["2"] and qs(pg.url).get("iri") == [GS_RC], f"gvterm: Open term keeps the graph version {pg.url}")
+                await nav(pg, G.base, tq(GS_RC), "term")
+                await to_graph(pg)
+                at = await pg.inner_text("#gvat")
+                check("v" not in qs(pg.url) and at != "@ v2", f"gvterm: latest term page opens the latest graph {pg.url} {at!r}")
+                await pg.set_viewport_size({"width": 390, "height": 844})
+                await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": GS_HUB, "mode": "c"}))
+                await to_term(pg)
+                check(qs(pg.url).get("iri") == [GS_HUB], f"gvterm: phone Open term opens the term page {pg.url}")
+                check(not errs, f"gvterm: version no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        res = await asyncio.gather(kinds(), version(), return_exceptions=True)
+        for r in res:
+            if isinstance(r, Exception):
+                import traceback
+                check(False, f"gvterm raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-3:]}")
+        await browser.close()
+
+
 async def run_gvscale(groups, db, port):
     G = GvScale(db, port)
     try:
         t = time.monotonic()
         seeded = await G.start()
         print(f"gvscale setup {time.monotonic() - t:.1f}s{' (seeded)' if seeded else ''}, server {G.base}", flush=True)
-        t = time.monotonic()
-        await g_gvscale(G)
-        print(f"group gvscale {time.monotonic() - t:.1f}s", flush=True)
+        for g in groups:
+            t = time.monotonic()
+            await {"gvscale": g_gvscale, "gvvals": g_gvvals, "gvterm": g_gvterm}[g](G)
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
         return seeded
     finally:
         await G.close()
@@ -5109,6 +5400,18 @@ async def g_readonly(V):
 
 
 async def g_extvec(V):
+    import psycopg
+    hold = psycopg.connect(V.db)
+    hold.execute("set transaction isolation level repeatable read")
+    hold.execute("select txid_current()")
+    try:
+        await g_extvec1(V)
+    finally:
+        hold.rollback()
+        hold.close()
+
+
+async def g_extvec1(V):
     L = V.A.as_("dev-vec-loader")
     with open(os.path.join(V.dir, "circle.jsonl"), "rb") as f:
         body = f.read()
@@ -5289,6 +5592,276 @@ async def g_cuts(V):
     check(stl == ["K-0"] and mm.get("cut-16", {}).get("stale") == 1, f"cuts: vectors whose node text changed since load are listed stale {stl} {mm.get('cut-16')}")
     await LD.request("DELETE", "/api/vectors?model=cut-16", json={})
 
+
+
+CS = "https://example.org/kb/"
+CSK, CSG, CSS, CSP = CS + "ticket/", CS + "g/", CS + "schema/", CS + "person/"
+CS_N = int(os.environ.get("PILOT_CS_TICKETS") or 17000)
+CS_REQ_MS = float(os.environ.get("PILOT_CS_REQ_MS") or 1000)
+CS_T0 = dt.datetime(2016, 1, 1, tzinfo=dt.timezone.utc)
+CS_SPAN = (dt.datetime(2026, 6, 30, tzinfo=dt.timezone.utc) - CS_T0).total_seconds()
+CS_WORDS = ["rail", "droop", "resume", "hang", "fan", "clock", "gate", "reset", "thermal", "throttle", "voltage", "spike", "boot", "loop", "fuse",
+            "sensor", "drift", "link", "train", "retry", "timeout", "deadlock", "power", "state", "wake", "sleep", "firmware", "mailbox", "doorbell", "fault",
+            "watchdog", "stall", "lane", "margin", "jitter", "current", "limit", "ramp", "telemetry", "counter", "overflow", "parity", "ecc", "scrub", "flush"]
+
+
+def cs_key(k):
+    return f"RAIL-{k + 1}"
+
+
+def cs_created(k):
+    return CS_T0 + dt.timedelta(seconds=k * CS_SPAN / CS_N)
+
+
+def cs_shape(k):
+    nv = 1 + k % 3
+    nc = 25 if k % 100 == 0 else k % 7
+    later = k + CS_N // 3 if k % 50 == 0 and k + CS_N // 3 < CS_N else None
+    return nv, nc, later
+
+
+def cs_versions(k):
+    c, nv = cs_created(k), cs_shape(k)[0]
+    return [(c + dt.timedelta(days=40 * v), c + dt.timedelta(days=40 * (v + 1)) if v + 1 < nv else None) for v in range(nv)]
+
+
+def cs_label(k, v):
+    r = k * 7919 + v * 104729
+    return f"{cs_key(k)} {CS_WORDS[r % 45]} {CS_WORDS[(r // 45) % 45]} {CS_WORDS[(r // 2025) % 45]} rev{v + 1}"
+
+
+def cs_data(path):
+    import random
+    rnd = random.Random(7)
+    lit = lambda x: '"' + str(x).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    iso = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
+    T, L = RDF_T, GV_LBL
+    pg = f"<{CS}graph/people>"
+    validity = []
+    with open(path, "w") as f:
+        for p in range(300):
+            f.write(f"<{CSP}p{p:03d}> {L} {lit(f'Person {p:03d}')} {pg} .\n")
+        for k in range(CS_N):
+            key, tk, c = cs_key(k), f"<{CSK}{cs_key(k)}>", cs_created(k)
+            nv, nc, later = cs_shape(k)
+            g = f"{CSG}{key}"
+            out = [f"{tk} {T} <{CSS}Ticket>", f"{tk} <{CSS}key> {lit(key)}", f"{tk} <{CSS}status> {lit(['Open', 'In Progress', 'Closed', 'Resolved'][k % 4])}",
+                   f"{tk} <{CSS}priority> {lit(['P1', 'P2', 'P3'][k % 3])}", f"{tk} <{CSS}assignee> <{CSP}p{k % 300:03d}>", f"{tk} <{CSS}created> {lit(iso(c))}",
+                   f"{tk} <{CSS}component> {lit('Module ' + 'ABCDEFGH'[k % 8])}"]
+            if k > 10:
+                out.append(f"{tk} <{CSS}relates> <{CSK}{cs_key(k - 1 - k % 10)}>")
+            if later is not None:
+                out += [f"{tk} <{CSS}relates> <{CSK}{cs_key(later)}>", f"<{CSK}{cs_key(later)}> <{CSS}mentioned> {lit(iso(c)[:10])}"]
+            for q in out:
+                f.write(f"{q} <{g}> .\n")
+            validity.append({"graph": g, "valid_from": iso(c), "keys": [key]})
+            for v, (vf, vt) in enumerate(cs_versions(k)):
+                gv = f"{g}/s{v + 1}"
+                logs = "\n".join(f"[{iso(vf)}] smu: msg 0x{rnd.getrandbits(32):08x} arg 0x{rnd.getrandbits(32):08x} resp 0x{rnd.getrandbits(16):04x}" for _ in range(30))
+                desc = (f"h2. Summary\n{cs_label(k, v)}.\n\nh3. Steps\n# Suspend the board\n# Resume after {10 + k % 50} s\n# Read the rail state\n\n"
+                        f"h3. Expected\nRail returns within {k % 9 + 1} ms.\n\nh3. Log\n{{noformat}}\n{logs}\n{{noformat}}\n")
+                f.write(f"{tk} {L} {lit(cs_label(k, v))} <{gv}> .\n{tk} <{CSS}description> {lit(desc)} <{gv}> .\n")
+                validity.append({"graph": gv, "valid_from": iso(vf), **({"valid_to": iso(vt)} if vt else {}), "keys": [key]})
+            for i in range(nc):
+                gc, cm, at = f"{g}/c{i + 1}", f"<{CSK}{key}/c{i + 1}>", c + dt.timedelta(days=5 * (i + 1))
+                body = f"Comment {i + 1} on {key}: checked the {CS_WORDS[(k + i) % 45]} path again.\n" + " ".join(CS_WORDS[(k * 3 + i * 5 + j) % 45] for j in range(70))
+                for q in (f"{tk} <{CSS}hasComment> {cm}", f"{cm} {T} <{CSS}Comment>", f"{cm} <{CSS}body> {lit(body)}", f"{cm} <{CSS}author> <{CSP}p{(k + i) % 300:03d}>",
+                          f"{cm} <{CSS}created> {lit(iso(at))}"):
+                    f.write(f"{q} <{gc}> .\n")
+                validity.append({"graph": gc, "valid_from": iso(at), "keys": [key]})
+    return validity
+
+
+async def g_cutscale(db):
+    import psycopg
+    import statistics
+    from urllib.parse import urlparse as up
+    u = up(db)
+    sdb = db.rsplit("/", 1)[0] + "/onto_cutscale"
+    keep = os.environ.get("PILOT_CS_KEEP") == "1"
+    d = os.path.join(SHOTS, "cutscale")
+    os.makedirs(d, exist_ok=True)
+    cfg = os.path.join(ROOT, "pilot/fixture/cutscale.yaml")
+    env = dict(os.environ, ONTO_PG_URL=sdb, ONTO_CONFIG=cfg, QUADRA_SLOW_MS="500")
+    cli = lambda *a: subprocess.run(cli_cmd("--schema", "kb", *a), cwd=ROOT, env=env, capture_output=True, text=True)
+    stamp = f"{CS_N}:" + hashlib.sha256(__import__("inspect").getsource(cs_data).encode()).hexdigest()[:12]
+
+    def have():
+        try:
+            with psycopg.connect(sdb, autocommit=True) as c:
+                r = c.execute("select val from kb.meta where key = 'cs_stamp'").fetchone()
+                return r and r[0]
+        except Exception:
+            return None
+    if subprocess.run(["psql", sdb, "-Atc", "select 1"], capture_output=True).returncode != 0:
+        subprocess.run(["createdb", "-h", u.hostname, "-p", str(u.port), "-U", u.username or "onto", "onto_cutscale"], check=True)
+    seeded = await asyncio.to_thread(have) != stamp
+    validity = None
+    if seeded:
+        t = time.monotonic()
+        nq = os.path.join(d, "kb.nq")
+        validity = await asyncio.to_thread(cs_data, nq)
+        print(f"  cutscale: generated {CS_N} tickets, {len(validity)} dated graphs, {os.path.getsize(nq) / 1e6:.0f} MB in {time.monotonic() - t:.1f}s", flush=True)
+        r = await asyncio.to_thread(cli, "init", "--reset")
+        check(r.returncode == 0, f"cutscale: init {r.stderr[-300:]}")
+        t = time.monotonic()
+        r = await asyncio.to_thread(cli, "load", nq)
+        check(r.returncode == 0, f"cutscale: load {r.stdout[-200:]} {r.stderr[-300:]}")
+        print(f"  cutscale: load {time.monotonic() - t:.1f}s", flush=True)
+    port = free_port(7790)
+    log = os.path.join(SHOTS, "server-cutscale.log")
+    t = time.monotonic()
+    proc = subprocess.Popen(cli_cmd("--schema", "kb", "serve", "--port", str(port)), cwd=ROOT, env=env, stdout=open(log, "w"), stderr=subprocess.STDOUT)
+    base = f"http://127.0.0.1:{port}"
+    A = Api(base)
+    try:
+        if not await wait_http(base + "/api/login/fixtures", proc, n=24000, log=log):
+            raise RuntimeError("cutscale server did not start " + open(log).read()[-500:])
+        up_s = time.monotonic() - t
+        LD, R, K = A.as_("dev-kb-lead"), A.as_("dev-kb-reader"), A.as_("dev-kb-agent")
+        st = {}
+        for _ in range(1200):
+            st = await j(await R.get("/api/index/status", params={"while": "rebuilding", "timeout": "25"}))
+            if st.get("state") in ("ready", "failed") or "state" not in st:
+                break
+        print(f"  cutscale: server listening {up_s:.1f}s, index {st.get('state')} {time.monotonic() - t:.1f}s after start ({st.get('terms')} terms)", flush=True)
+        if seeded:
+            t = time.monotonic()
+            for i in range(0, len(validity), 5000):
+                r = await LD.post("/api/graphs/validity", json={"graphs": validity[i:i + 5000]}, timeout=600)
+                check(r.status_code == 200, f"cutscale: validity batch {i} {r.status_code} {r.text[:200]}")
+            print(f"  cutscale: validity for {len(validity)} graphs {time.monotonic() - t:.1f}s", flush=True)
+            for _ in range(1200):
+                st = await j(await R.get("/api/index/status", params={"while": "rebuilding", "timeout": "25"}))
+                if st.get("state") != "rebuilding":
+                    break
+            with psycopg.connect(sdb, autocommit=True) as c:
+                c.execute("analyze")
+                c.execute("insert into kb.meta values ('cs_stamp', %s) on conflict (key) do update set val = excluded.val", (stamp,))
+        with psycopg.connect(sdb, autocommit=True) as c:
+            size = c.execute("select pg_database_size(current_database())").fetchone()[0]
+            nq_ = c.execute("select count(*) from kb.quad_head").fetchone()[0]
+            ng = c.execute("select count(*) from kb.graph_meta").fetchone()[0]
+            nix = c.execute("select count(*) from kb.ix").fetchone()[0]
+        print(f"  cutscale: DB {size / 1e9:.2f} GB, {nq_} quads, {ng} graphs, {nix} index rows", flush=True)
+
+        def last_before(cut, cond):
+            return max(k for k in range(CS_N) if cs_created(k) <= cut and cond(k))
+        c18 = dt.datetime(2018, 6, 1, tzinfo=dt.timezone.utc)
+        vis18 = sum(1 for k in range(CS_N) if cs_created(k) <= c18)
+        X = max(12, CS_N // 85)
+        Y = last_before(c18, lambda k: cs_shape(k)[0] == 3 and cs_versions(k)[1][0] <= c18 < cs_versions(k)[1][1])
+        O = next(k for k in range(CS_N) if cs_shape(k)[2] is not None and cs_created(cs_shape(k)[2]) > c18 and cs_created(k) <= c18)
+        LT = cs_shape(O)[2]
+        iri = lambda k: CSK + cs_key(k)
+        hide200 = ",".join(cs_key(k) for k in range(0, 4000, 20))
+        scen = [("no cut", R), ("cut 2018", A.as_("dev-kb-agent", **{"X-Quadra-Asof": "2018-06-01"})),
+                ("cut 2022", A.as_("dev-kb-agent", **{"X-Quadra-Asof": "2022-01-01"})), ("cut 2025", A.as_("dev-kb-agent", **{"X-Quadra-Asof": "2025-06-01"})),
+                ("hide 1", A.as_("dev-kb-reader", **{"X-Quadra-Hide": cs_key(X)})), ("hide 200", A.as_("dev-kb-reader", **{"X-Quadra-Hide": hide200})),
+                ("cut 2022 + hide 200", A.as_("dev-kb-agent", **{"X-Quadra-Asof": "2022-01-01", "X-Quadra-Hide": hide200}))]
+        probes = [("terms list", "/api/search", {"size": "50"}), ("terms list p20", "/api/search", {"size": "50", "page": "20"}),
+                  ("search droop", "/api/search", {"q": "droop", "size": "50"}), ("search key", "/api/search", {"q": cs_key(X + 7), "size": "20"}),
+                  ("type facet", "/api/search", {"type": CSS + "Ticket", "size": "50"}),
+                  ("term page", "/api/terms", {"iri": iri(X + 1)}), ("facts", "/api/terms/facts", {"iri": iri(X + 1)}),
+                  ("facts in", "/api/terms/facts", {"iri": iri(X + 1), "direction": "in"}), ("preview", "/api/terms/preview", {"iri": iri(X + 1)}),
+                  ("comments", "/api/terms/thread", {"iri": iri(X)}),
+                  ("facts count", "/api/terms/count", {"iri": iri(X + 1), "tab": "facts"})]
+        res = {}
+        for name, c in scen:
+            for pn, path, params in probes:
+                ms, r = [], None
+                for _ in range(5):
+                    t = time.monotonic()
+                    r = await c.get(path, params=params, timeout=120)
+                    ms.append((time.monotonic() - t) * 1000)
+                res[(name, pn)] = (statistics.median(ms), max(ms), r.status_code)
+                check(r.status_code == 200, f"cutscale: {name} {pn} {r.status_code} {r.text[:160]}")
+        try:
+            mcp = await cs_mcp(base, [("no cut", "dev-kb-reader", {}), ("cut 2018", "dev-kb-agent", {"ONTO_ASOF": "2018-06-01"}),
+                                      ("cut 2022 + hide 200", "dev-kb-agent", {"ONTO_ASOF": "2022-01-01", "ONTO_HIDE": hide200})], iri(X + 1))
+        except BaseExceptionGroup as e:
+            mcp = {}
+            def leaves(x):
+                return [y for z in x.exceptions for y in leaves(z)] if isinstance(x, BaseExceptionGroup) else [x]
+            check(False, f"cutscale: mcp session {[f'{type(x).__name__}: {str(x)[:300]}' for x in leaves(e)]}")
+        for (name, pn), ms in mcp.items():
+            res[(name, pn)] = ms
+        print("  cutscale: median ms (max) per request", flush=True)
+        pns = [p[0] for p in probes] + ["mcp onto_search", "mcp onto_get", "mcp onto_facts"]
+        print("  cutscale: " + " | ".join(["probe".ljust(15)] + [n[0].ljust(14) for n in scen]), flush=True)
+        for pn in pns:
+            cells = [f"{res[(n, pn)][0]:7.0f} ({res[(n, pn)][1]:5.0f})" if (n, pn) in res else "-".ljust(14) for n, _ in scen]
+            print("  cutscale: " + " | ".join([pn.ljust(15)] + cells), flush=True)
+        slow = [(n, p, round(v[0])) for (n, p), v in res.items() if v[0] > CS_REQ_MS]
+        check(not slow, f"cutscale: every median request under {CS_REQ_MS:.0f} ms {slow[:8]}")
+        C18 = scen[1][1]
+        tf = await j(await C18.get("/api/search", params={"type": CSS + "Ticket", "size": "1"}))
+        t0 = await j(await R.get("/api/search", params={"type": CSS + "Ticket", "size": "1"}))
+        cap0 = t0.get("cap") or 10000
+        check(tf.get("total") == vis18 and not tf.get("total_capped") and t0.get("total") == min(CS_N, cap0) and t0.get("total_capped") == (CS_N > cap0),
+              f"cutscale: ticket totals at 2018 {tf.get('total')} want {vis18}, no cut {t0.get('total')} capped {t0.get('total_capped')} want {min(CS_N, cap0)}")
+        seen = []
+        for q in ("droop", "rail", "rev3", ""):
+            for pgn in (1, 2, 3):
+                b = await j(await C18.get("/api/search", params={"q": q, "size": "100", "page": str(pgn)}))
+                seen += [x for x in b.get("items", []) if x["iri"].startswith(CSK)]
+        late = [x["iri"] for x in seen if "/c" not in x["iri"][len(CSK):] and cs_created(int(x["iri"][len(CSK) + 5:]) - 1) > c18]
+        check(seen and not late, f"cutscale: search at 2018 lists only tickets created by then ({len(seen)} seen) {late[:4]}")
+        yl = {x["iri"]: x.get("label") for x in (await j(await C18.get("/api/search", params={"q": cs_key(Y), "size": "20"}))).get("items", [])}
+        tp = await j(await C18.get("/api/terms", params={"iri": iri(Y)}))
+        check(yl.get(iri(Y)) == cs_label(Y, 1) and tp.get("label") == cs_label(Y, 1), f"cutscale: at 2018 {cs_key(Y)} shows the summary valid then {yl.get(iri(Y))} {tp.get('label')} want {cs_label(Y, 1)}")
+        y0 = await j(await R.get("/api/terms", params={"iri": iri(Y)}))
+        check(y0.get("label") == cs_label(Y, 2), f"cutscale: without a cut {cs_key(Y)} shows the current summary {y0.get('label')}")
+        st_ = [(await C18.get(p, params={"iri": iri(LT)})).status_code for p in ("/api/terms", "/api/terms/preview")]
+        fl = await j(await C18.get("/api/terms/facts", params={"iri": iri(LT)}))
+        f0 = await j(await R.get("/api/terms/facts", params={"iri": iri(LT)}))
+        to = await j(await C18.get("/api/terms", params={"iri": iri(O)}))
+        links = [x.get("value", {}).get("label") for x in to.get("facts", {}).get("items", []) if x.get("value", {}).get("iri") == iri(LT)]
+        check(st_ == [404, 404] and fl.get("items") == [] and f0.get("items"), f"cutscale: {cs_key(LT)} (created after the cut, mentioned in {cs_key(O)}'s graph) has no term page or facts at 2018 {st_} {str(fl)[:150]}")
+        check(links and all(lb is None for lb in links), f"cutscale: {cs_key(O)} at 2018 links to {cs_key(LT)} without its label {links}")
+        H = scen[4][1]
+        hs = await j(await H.get("/api/search", params={"q": cs_key(X)}))
+        hf = await j(await H.get("/api/terms/facts", params={"iri": iri(X)}))
+        hc = await j(await H.get("/api/terms/thread", params={"iri": iri(X)}))
+        check(not any(x["iri"] == iri(X) for x in hs.get("items", [])) and hf.get("items") == [] and hc.get("total") == 0 and (await H.get("/api/terms", params={"iri": iri(X)})).status_code == 404,
+              f"cutscale: a hidden ticket has no search hit, facts, comments or term page {str(hs)[:120]} {str(hf)[:120]} {hc.get('total')}")
+        cc = await j(await C18.get("/api/terms/thread", params={"iri": iri(Y)}))
+        want = sum(1 for i in range(cs_shape(Y)[1]) if cs_created(Y) + dt.timedelta(days=5 * (i + 1)) <= c18)
+        check(cc.get("total") == want, f"cutscale: comments at 2018 are those posted by then {cc.get('total')} want {want}")
+        a = (await K.get("/api/search", params={"q": "droop"})).status_code
+        b = (await scen[1][1].get("/api/changesets")).status_code
+        check(a == 400 and b in (400, 403), f"cutscale: the KB agent token needs a cut and keeps to its routes {a} {b}")
+    finally:
+        await A.close()
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        if not keep:
+            subprocess.run(["dropdb", "-h", u.hostname, "-p", str(u.port), "-U", u.username or "onto", "--if-exists", "onto_cutscale"], capture_output=True)
+            shutil.rmtree(d, ignore_errors=True)
+
+
+async def cs_mcp(base, scen, term):
+    import statistics
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    out = {}
+    for name, token, extra in scen:
+        params = StdioServerParameters(command=mcp_cmd()[0], args=mcp_cmd()[1], env=dict(os.environ, ONTO_URL=base, ONTO_TOKEN=token, **extra), cwd=ROOT)
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                for tool, args in (("onto_search", {"q": "droop", "size": 20}), ("onto_get", {"iri": term}), ("onto_facts", {"iri": term})):
+                    ms, res = [], None
+                    for _ in range(5):
+                        t = time.monotonic()
+                        res = await s.call_tool(tool, args)
+                        ms.append((time.monotonic() - t) * 1000)
+                    out[(name, "mcp " + tool)] = (statistics.median(ms), max(ms), 0 if res.is_error else 200)
+                    check(not res.is_error, f"cutscale: {name} mcp {tool} {res.content[0].text[:160] if res.content else ''}")
+    return out
 
 
 VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts"]
@@ -5915,7 +6488,7 @@ async def g_win(S):
     for exe in exes:
         if os.path.exists(exe):
             os.remove(exe)
-    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "win"], cwd=ROOT, capture_output=True, text=True)
+    r = await asyncio.to_thread(subprocess.run, ["nice", "-n", "15", "make", "-s", "win"], cwd=ROOT, capture_output=True, text=True)
     for exe in exes:
         head = open(exe, "rb").read(2) if os.path.exists(exe) else b""
         check(r.returncode == 0 and head == b"MZ", f"win: make win cross-compiles and links {os.path.basename(exe)} {r.returncode} {(r.stderr or r.stdout)[-600:]}")
@@ -5928,16 +6501,30 @@ async def g_win(S):
         return
     gb = os.path.join(ROOT, "build", "win-gcc")
     gexe = os.path.join(gb, "bin", "quadra.exe")
-    shutil.rmtree(os.path.join(gb, "obj", "quadra"), ignore_errors=True)
-    if os.path.exists(os.path.join(gb, "obj", "qshacl.o")):
-        os.remove(os.path.join(gb, "obj", "qshacl.o"))
-    if os.path.exists(gexe):
-        os.remove(gexe)
-    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_CXX={gcc[:-3]}g++", f"WIN_AR={gcc[:-3]}ar", f"WIN_RANLIB={gcc[:-3]}ranlib", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
+    h = hashlib.sha256(gcc.encode())
+    for d in ("quadra", "vendor/quadra-shacl", "vendor/sparql-c", "engine"):
+        for dp, _, fn in sorted(os.walk(os.path.join(ROOT, d))):
+            for x in sorted(fn):
+                if x.endswith((".c", ".h")):
+                    h.update(x.encode() + open(os.path.join(dp, x), "rb").read())
+    h.update(open(os.path.join(ROOT, "Makefile"), "rb").read())
+    stamp, key = os.path.join(gb, "clean.stamp"), h.hexdigest()
+    fresh = not (os.path.exists(stamp) and open(stamp).read() == key and os.path.exists(gexe))
+    if fresh:
+        shutil.rmtree(os.path.join(gb, "obj", "quadra"), ignore_errors=True)
+        if os.path.exists(os.path.join(gb, "obj", "qshacl.o")):
+            os.remove(os.path.join(gb, "obj", "qshacl.o"))
+        if os.path.exists(gexe):
+            os.remove(gexe)
+        if os.path.exists(stamp):
+            os.remove(stamp)
+    r = await asyncio.to_thread(subprocess.run, ["nice", "-n", "15", "make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_CXX={gcc[:-3]}g++", f"WIN_AR={gcc[:-3]}ar", f"WIN_RANLIB={gcc[:-3]}ranlib", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
                                 cwd=ROOT, capture_output=True, text=True)
     out = r.stdout + r.stderr
     warn = sorted(set(re.findall(r"-W(?:error=)?([a-z-]+)\]", out)))
     head = open(gexe, "rb").read(2) if os.path.exists(gexe) else b""
+    if r.returncode == 0 and head == b"MZ" and not warn:
+        open(stamp, "w").write(key)
     check(r.returncode == 0 and head == b"MZ" and not warn, f"win: mingw gcc builds quadra.exe with -Wall -Wextra -Werror (clobbered, format, use-after-free) {r.returncode} {warn} {out[-600:]}")
     objs = glob.glob(os.path.join(gb, "obj", "quadra", "*.o")) + [os.path.join(gb, "obj", n) for n in ("qshacl.o", "assets.o")]
     nm = subprocess.run([gcc[:-3] + "nm", "-u"] + objs, capture_output=True, text=True).stdout if head else ""
@@ -7027,7 +7614,7 @@ async def g_ixboot(X):
         ld = await c.post("/api/load?graph=hw/power", content=f'<urn:pilot:ixboot:{uniq}> <http://www.w3.org/2000/01/rdf-schema#label> "{lab}" .\n'.encode(),
                           headers={"Content-Type": "application/n-triples"}, timeout=10)
         dt = time.monotonic() - t
-        check(ld.status_code < 300 and dt < 3, f"ixboot: a write during the rebuild returns without waiting on it ({ld.status_code}, {dt:.2f}s) {ld.text[:200]}")
+        check(ld.status_code < 300 and dt < 3, f"ixboot: a write during the rebuild returns without waiting on it ({ld.status_code}, {dt:.2f}s) {ld.text[-300:]}")
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True)
             views = await asyncio.gather(*[ix_badge(browser, base, th, w, h) for th, w, h in (("dark", 1440, 700), ("light", 1440, 700), ("light", 390, 800), ("dark", 390, 800))])
@@ -7133,7 +7720,7 @@ def hard_stop(secs):
 
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS))
+    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; cutscale (opt-in) builds a scratch onto_cutscale DB of AMD-size dated ticket graphs, times Terms, term page, Facts and MCP with and without cuts, then drops it (PILOT_CS_KEEP=1 keeps it)")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -7164,6 +7751,19 @@ async def main():
     t0 = time.monotonic()
     os.makedirs(SHOTS, exist_ok=True)
     subprocess.run(["make", "-s"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    if "cutscale" in groups:
+        t = time.monotonic()
+        try:
+            await g_cutscale(a.db)
+        except Exception as e:
+            import traceback
+            check(False, f"group cutscale raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+        print(f"group cutscale {time.monotonic() - t:.1f}s", flush=True)
+        groups.remove("cutscale")
+        if not groups:
+            dt_ = time.monotonic() - t0
+            print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt_:.1f}s (budget {a.budget:.0f}s)")
+            return 1 if FAILS or dt_ > a.budget else 0
     os.environ.setdefault("PGGSSENCMODE", "disable")
     os.environ.setdefault("ONTO_ENGINES", "2")
     os.environ.setdefault("QUADRA_EMBED_MODEL", os.path.join(ROOT, "build", "models", "nomic-embed-text.gguf"))

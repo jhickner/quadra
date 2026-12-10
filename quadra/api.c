@@ -112,7 +112,7 @@ static const char *const ROUTE_GROUPS[][12] = {
 
 static const char *const CUT_ROUTES[] = {"/api/session", "/api/me", "/api/auth", "/api/index/status", "/sparql", "/api/query", "/api/query/explain",
                                          "/api/query/cancel", "/api/typed-query", "/api/search", "/api/similar", "/api/terms", "/api/terms/facts",
-                                         "/api/terms/preview", "/api/terms/thread", "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach",
+                                         "/api/terms/preview", "/api/terms/thread", "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach", "/api/graph/uses",
                                          "/api/schema", "/api/ontology", "/api/embeddings", "/api/config", 0};
 
 static const char *route_group(const char *path) {
@@ -2855,6 +2855,11 @@ static qj *h_gv_nb(call *c) {
   return quadra_gv_nb(c->x, &o, c->p, ver(c));
 }
 
+static qj *h_gv_uses(call *c) {
+  if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
+  return quadra_gv_uses(c->x, qp(c, "iri"), qp(c, "text"), qint(c, "off", 0), qint(c, "size", 25), c->p, ver(c));
+}
+
 static qj *h_gv_reach(call *c) {
   if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
   return quadra_gv_reach(c->x, qp(c, "iri"), (int)clamp(qint(c, "hops", 2), 1, 3), c->p, ver(c));
@@ -2903,6 +2908,7 @@ static const route ROUTES[] = {
     {"GET", "/api/graph/node", h_gv_node, 1, "sparql"},
     {"GET", "/api/graph/nb", h_gv_nb, 1, "sparql"},
     {"GET", "/api/graph/reach", h_gv_reach, 1, "sparql"},
+    {"GET", "/api/graph/uses", h_gv_uses, 1, "sparql"},
     {"POST", "/api/query/cancel", h_ui_query_cancel, 1, "sparql"},
     {"POST", "/api/query/explain", h_explain, 1, 0},
     {"GET", "/api/vectors", h_vectors, 1, "vectors"},

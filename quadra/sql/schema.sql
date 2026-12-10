@@ -1,3 +1,4 @@
+select pg_advisory_xact_lock(7275617762);
 create extension if not exists pg_trgm with schema public;
 
 create table if not exists cs (
@@ -215,6 +216,38 @@ create index if not exists ix_since on ix (since desc nulls last);
 create index if not exists ix_status on ix (status, marking);
 create index if not exists ix_def_trgm on ix using gin (lower(definition) gin_trgm_ops);
 
+alter table ix drop column if exists dated;
+alter table ix drop column if exists dtyped;
+create table if not exists ix_dated (term bigint primary key, dated boolean not null default true, typed boolean not null default false);
+
+create table if not exists ix_ver (
+  term bigint not null,
+  g bigint not null,
+  vf timestamptz,
+  vt timestamptz,
+  keys text[] not null default '{}',
+  lp boolean not null default false,
+  typed boolean not null default false,
+  hasdef boolean not null default false,
+  label text not null,
+  types text[] not null default '{}',
+  primary key (term, g)
+);
+create table if not exists ix_vtxt (
+  term bigint not null,
+  g bigint not null,
+  definition text not null default '',
+  search tsvector,
+  primary key (term, g)
+);
+create index if not exists ix_ver_vf on ix_ver (vf);
+create index if not exists ix_ver_vt on ix_ver (vt);
+create index if not exists ix_ver_keys on ix_ver using gin (keys);
+create index if not exists ix_ver_label_trgm on ix_ver using gin (lower(label) gin_trgm_ops);
+create index if not exists ix_vtxt_search on ix_vtxt using gin (search);
+
+create or replace aggregate quadra_text_cat(text[]) (sfunc = array_cat, stype = text[], initcond = '{}');
+
 create table if not exists ix_ns (
   base text primary key,
   prefix text not null,
@@ -256,6 +289,8 @@ create table if not exists graph_meta (
   keys text[] not null default '{}'
 );
 create index if not exists graph_meta_iri on graph_meta (iri);
+create index if not exists graph_meta_keys on graph_meta using gin (keys);
+create or replace function quadra_hidden_gids(text[]) returns bigint[] language sql stable set enable_seqscan = off as $$ select coalesce(array_agg(gid), '{}') from graph_meta where keys && $1 $$;
 
 create table if not exists import_version (version bigint primary key);
 create index if not exists quad_head_added on quad_head (added_in);

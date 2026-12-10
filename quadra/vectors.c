@@ -171,6 +171,7 @@ void quadra_vectors_start(quadra_ctx *x) {
                                "where q.g = any(nullif(current_setting('quadra.knn_vis', true), '')::bigint[]))) "
                                "order by d offset 0) z where (select count(*) from a) < {k} and {vis(z.s)} order by z.d limit {k})",
                                m, q, q, m);
+  X0(x, "select pg_advisory_xact_lock(7275617762)");
   X0(x, "create extension if not exists vector with schema public");
   X0(x, "create table if not exists vec_state (id integer primary key, model text not null, dim integer not null)");
   qj *cur = Q10(x, "select model, dim from vec_state where id = 1");
@@ -714,13 +715,12 @@ static void flush_rows(quadra_ctx *x, const char *model, vload *t) {
   if (rc) quadra_raise(x, 400, "%s", e.msg);
   X0(x, "insert into term (id, kind, lex, lang, h) select nextval('term_seq'), 1, x, '', sp_hash(1, x, '', '') from (select distinct iri as x from vec_load) z "
         "where not exists (select 1 from term t where t.h = sp_hash(1, z.x, '', '')) on conflict (h) do nothing");
-  qj *got = Q10(x, quadra_printf(A_, "with w as (insert into node_vec (term, model, h, src, vec, imp) select distinct on (t.id) t.id, %s, z.h, 1, z.vec, %lld "
-                                     "from vec_load z join term t on t.h = sp_hash(1, z.iri, '', '') order by t.id, z.n desc "
-                                     "on conflict (term, model) do update set h = excluded.h, vec = excluded.vec, src = excluded.src, imp = excluded.imp "
+  qj *got = Q10(x, quadra_printf(A_, "with w as (insert into node_vec (term, model, h, src, vec, imp, th) select v.term, %s, v.h, 1, v.vec, %lld, " TH_SQL " "
+                                     "from (select distinct on (t.id) t.id as term, z.h, z.vec from vec_load z join term t on t.h = sp_hash(1, z.iri, '', '') order by t.id, z.n desc) v "
+                                     "on conflict (term, model) do update set h = excluded.h, vec = excluded.vec, src = excluded.src, imp = excluded.imp, th = excluded.th "
                                      "where node_vec.h <> excluded.h or node_vec.src <> excluded.src returning (xmax = 0) as ins) "
                                      "select count(*) filter (where ins) as ins, count(*) as n, (select count(distinct iri) from vec_load) as uniq from w",
                                  lit(x, model), t->imp));
-  X(x, "update node_vec v set th = " TH_SQL " where v.model = $1 and v.imp = $2 and v.src = 1", model, quadra_i(x, t->imp));
   quadra_commit(x);
   long long ins = qj_gi(got, "ins", 0), n = qj_gi(got, "n", 0);
   t->inserted += ins;

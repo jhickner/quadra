@@ -155,12 +155,12 @@ const char *quadra_vis_sql(quadra_ctx *x, const qj *person) {
     quadra_buf_put(&b, "::timestamptz)");
   }
   if (qj_len(x->vis_hide)) {
-    quadra_buf_put(&b, " and not (m.keys && array[''");
+    quadra_buf_put(&b, " and m.gid not in (select unnest(quadra_hidden_gids(array[''");
     QJ_EACH(i, m, x->vis_hide) {
       quadra_buf_put(&b, ", ");
       quadra_buf_sqlstr(&b, qj_s(m));
     }
-    quadra_buf_put(&b, "]::text[])");
+    quadra_buf_put(&b, "]::text[])))");
   }
   quadra_buf_put(&b, ")");
   qj *gp;

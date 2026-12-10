@@ -104,6 +104,7 @@ static const char *ix_hash(quadra_ctx *x) {
   qj_push(all, x->app->cfg->def_preds);
   qj_push(all, qj_str(A_, "label2"));
   qj_push(all, qj_str(A_, "current"));
+  qj_push(all, qj_str(A_, "ver3"));
   char *t = qj_text(A_, all);
   char h[65];
   quadra_sha256_hex(t, strlen(t), h);
@@ -116,12 +117,40 @@ static void todo(quadra_ctx *x, const char *sql) {
   X0(x, quadra_printf(A_, "insert into ix_todo %s on conflict do nothing", sql));
 }
 
+#define IX_COLS "term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search"
+
+static void build_ver(quadra_ctx *x) {
+  const char *b = strstr(build_sql(x), "select ");
+  b = quadra_replace(A_, b, "select t.id, t.lex,", "select d.g, t.id, t.lex,");
+  b = quadra_replace(A_, b, "from ix_todo d", "from ix_vtodo d");
+  b = quadra_replace(A_, b, "quad_head q ", "(select * from quad_head where g = d.g) q ");
+  X0(x, "delete from ix_ver using ix_todo d where ix_ver.term = d.term");
+  X0(x, "drop table if exists ix_vtodo");
+  X0(x, "create temp table ix_vtodo on commit drop as select distinct q.s as term, q.g from ix_todo d join quad_head q on q.s = d.term "
+        "where exists (select 1 from quad_head z join graph_meta m on m.gid = z.g where z.s = d.term "
+        "and (m.valid_from is not null or m.valid_to is not null or cardinality(m.keys) > 0))");
+  X0(x, "delete from ix_vtxt using ix_todo d where ix_vtxt.term = d.term");
+  X0(x, "drop table if exists ix_vrow");
+  X0(x, quadra_printf(A_, "create temp table ix_vrow on commit drop as select r.g, r.term, r.label, r.definition, r.types, r.search from (%s) r(g, " IX_COLS ")", b));
+  X0(x, quadra_printf(A_, "insert into ix_ver (g, term, label, types, lp, typed, hasdef, vf, vt, keys) "
+                          "select r.g, r.term, r.label, r.types, "
+                          "exists (select 1 from quad_head q where q.s = r.term and q.g = r.g and q.p = any(%s)), cardinality(r.types) > 0, r.definition <> '', "
+                          "m.valid_from, m.valid_to, coalesce(m.keys, '{}') from ix_vrow r left join graph_meta m on m.gid = r.g",
+                      ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds))));
+  X0(x, "insert into ix_vtxt (g, term, definition, search) select g, term, definition, search from ix_vrow");
+  X0(x, "delete from ix_dated using ix_todo d where ix_dated.term = d.term");
+  X0(x, "insert into ix_dated (term, dated, typed) select d.term, v.term is not null, coalesce(v.typed, false) from ix_todo d "
+        "left join (select v.term, bool_or(v.typed) as typed from ix_ver v join (select distinct term from ix_vtodo) t on t.term = v.term group by v.term) v "
+        "on v.term = d.term");
+}
+
 static void reindex_todo(quadra_ctx *x) {
   X0(x, quadra_replace(A_, "insert into ix_todo select distinct q.s from ix_todo d join quad_head q on q.o = d.term "
                            "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any({LP})) on conflict do nothing",
                        "{LP}", ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds))));
   X0(x, "delete from ix using ix_todo d where ix.term = d.term");
   X0(x, build_sql(x));
+  build_ver(x);
 }
 
 #define IX_LOCK "hashtext(current_schema() || ':ix')"
@@ -138,6 +167,10 @@ static long long rebuild_txn(quadra_ctx *x) {
   X0(x, "delete from ix");
   todo(x, "select distinct s from quad_head");
   long long n = X0(x, build_sql(x));
+  X0(x, "delete from ix_ver");
+  X0(x, "delete from ix_vtxt");
+  X0(x, "delete from ix_dated");
+  build_ver(x);
   X(x, "insert into ix_state (id, version, config) values (1, $1, $2) on conflict (id) do update set version = excluded.version, config = excluded.config",
     quadra_i(x, head), ix_hash(x));
   return n;
@@ -377,10 +410,9 @@ void quadra_ix_reindex_since(quadra_ctx *x, long long to) {
   todo(x, quadra_printf(A_, "select distinct s from edit_all where version > %lld", to));
 }
 
-#define IX_COLS "term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search"
 
 typedef struct {
-  const char *with, *h;
+  const char *with;
 } ix_cut;
 
 static int cut_on(quadra_ctx *x) {
@@ -388,71 +420,166 @@ static int cut_on(quadra_ctx *x) {
   return x->vis_asof || qj_len(x->vis_hide);
 }
 
-static const char *cut_h(quadra_ctx *x) {
-  if (!cut_on(x)) return 0;
-  qj *hr = Q1(x, "select coalesce(array_to_string(array_agg(m.gid), ','), '') as h from graph_meta m "
-                 "where (nullif($1, '')::timestamptz is not null and not ((m.valid_from is null or m.valid_from <= nullif($1, '')::timestamptz) "
-                 "and (m.valid_to is null or m.valid_to > nullif($1, '')::timestamptz))) "
-                 "or (cardinality($2::text[]) > 0 and m.keys && (array['']::text[] || $2::text[]))",
-              x->vis_asof ? x->vis_asof : "", quadra_pg_array(A_, x->vis_hide ? x->vis_hide : qj_arr(A_)));
-  const char *hs = qj_gs(hr, "h");
-  return hs && *hs ? quadra_printf(A_, "'{%s}'::bigint[]", hs) : 0;
+static const char *cut_vis(quadra_ctx *x, const char *vf, const char *vt, const char *keys) {
+  quadra_buf b = {0};
+  quadra_buf_put(&b, "true");
+  if (x->vis_asof) {
+    quadra_buf_printf(&b, " and (%s is null or %s <= ", vf, vf);
+    quadra_buf_sqlstr(&b, x->vis_asof);
+    quadra_buf_printf(&b, "::timestamptz) and (%s is null or %s > ", vt, vt);
+    quadra_buf_sqlstr(&b, x->vis_asof);
+    quadra_buf_put(&b, "::timestamptz)");
+  }
+  if (qj_len(x->vis_hide)) {
+    qj *m;
+    quadra_buf_printf(&b, " and not (%s && array[''", keys);
+    QJ_EACH(i, m, x->vis_hide) {
+      quadra_buf_put(&b, ", ");
+      quadra_buf_sqlstr(&b, qj_s(m));
+    }
+    quadra_buf_put(&b, "]::text[])");
+  }
+  return quadra_buf_take(&b, A_);
 }
 
-static const char *cut_ctes(quadra_ctx *x, const char *h, const char *src) {
-  const char *lp = ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds));
-  long long ty = quadra_tid(x, Q_RDF_TYPE);
-  src = quadra_replace(A_, quadra_replace(A_, src, "{H}", h), "{LP}", lp);
-  return quadra_printf(A_,
-                       "with cut_q as not materialized (select * from quad_head where not (g = any(%s))), "
-                       "cut_a as materialized (%s), "
-                       "cut_born as materialized (select d.term from cut_a d "
-                       "where exists (select 1 from quad_head q where q.s = d.term and q.p = %lld and q.g = any(%s)) "
-                       "and not exists (select 1 from quad_head q where q.s = d.term and q.p = %lld and not (q.g = any(%s)))) ",
-                       h, src, ty, h, ty, h);
+#define CUT_ORD "v.vt is not null, v.vt desc, v.vf desc nulls last"
+#define CUT_W                                                                                                                                     \
+  "select v.term, (array_agg(v.label order by v.lp desc, " CUT_ORD "))[1] as label, (array_agg(v.g order by v.lp desc, " CUT_ORD "))[1] as lg, "     \
+  "(array_agg(v.g order by " CUT_ORD ") filter (where v.hasdef))[1] as dg, case when count(*) = 1 then min(v.types) else "                         \
+  "array(select z from (select distinct z from unnest(quadra_text_cat(v.types)) z) z order by z like 'http://www.w3.org/%', z) end as types, "        \
+  "bool_or(v.typed) as typed from ix_ver v where {VIS}{VT} group by v.term"
+#define CUT_IX                                                                                                                                    \
+  "select i.term, i.iri, i.qname, i.label, i.definition, i.types, i.prefix, i.graph, i.status, i.owner, i.marking, i.replaced_by, i.since, i.search " \
+  "from ix_dated d join ix i on i.term = d.term where not d.dated{T} "                                                                            \
+  "union all select i.term, i.iri, i.qname, w.label, coalesce(dt.definition, ''), w.types, i.prefix, i.graph, i.status, i.owner, i.marking, "      \
+  "i.replaced_by, i.since, case when w.dg is null or w.dg = w.lg then lt.search else lt.search || dt.search end "                                 \
+  "from {W} w join ix_dated d on d.term = w.term join ix i on i.term = w.term "                                                                    \
+  "left join ix_vtxt lt on lt.term = w.term and lt.g = w.lg left join ix_vtxt dt on dt.term = w.term and dt.g = w.dg where w.typed or not d.typed"
+
+static const char *cut_w(quadra_ctx *x, const char *vt) {
+  const char *s = quadra_replace(A_, CUT_W, "{VIS}", cut_vis(x, "v.vf", "v.vt", "v.keys"));
+  return quadra_replace(A_, s, "{VT}", vt ? vt : "");
 }
 
-static const char *cut_body(quadra_ctx *x) {
-  const char *b = strstr(build_sql(x), "select ");
-  b = quadra_replace(A_, quadra_replace(A_, b, "from ix_todo d", "from cut_a d"), "quad_head ", "cut_q ");
-  return quadra_printf(A_, "select * from (%s) r(" IX_COLS ") where r.term not in (select term from cut_born)", b);
+static const char *hide_arr(quadra_ctx *x) {
+  quadra_buf b = {0};
+  qj *m;
+  quadra_buf_put(&b, "array[''");
+  QJ_EACH(i, m, x->vis_hide) {
+    quadra_buf_put(&b, ", ");
+    quadra_buf_sqlstr(&b, qj_s(m));
+  }
+  quadra_buf_put(&b, "]::text[]");
+  return quadra_buf_take(&b, A_);
 }
 
-#define CUT_ALL                                                                                                                                  \
-  "select q.s as term from quad_head q where q.g = any({H}) group by q.s "                                                                       \
-  "union select q.s from (select distinct q.s from quad_head q where q.g = any({H})) d join quad_head q on q.o = d.s "                           \
-  "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any({LP}))"
+static const char *cut_outer(quadra_ctx *x, const char *w, const char *t) {
+  const char *s = quadra_replace(A_, CUT_IX, "{W}", w);
+  return quadra_replace(A_, s, "{T}", t ? t : "");
+}
+
+static const char *cut_ix(quadra_ctx *x, const char *ids) {
+  if (!ids) return cut_outer(x, quadra_printf(A_, "(%s)", cut_w(x, 0)), 0);
+  return cut_outer(x, quadra_printf(A_, "(%s)", cut_w(x, quadra_printf(A_, " and v.term = any(%s)", ids))), quadra_printf(A_, " and d.term = any(%s)", ids));
+}
+
+static const char *cut_delta(quadra_ctx *x, const char *in) {
+  const char *rin = in ? quadra_printf(A_, " and v.term in (select term from %s)", in) : "";
+  int hide = qj_len(x->vis_hide) > 0;
+  quadra_buf ca = {0};
+  if (hide) {
+    X0(x, "drop table if exists pg_temp.ix_ch");
+    X0(x, quadra_printf(A_, "create temp table ix_ch on commit drop as select v.term, v.g from ix_ver v where v.keys && %s%s", hide_arr(x), rin));
+    X0(x, "alter table pg_temp.ix_ch add primary key (term, g)");
+    quadra_buf_put(&ca, "select term from pg_temp.ix_ch");
+  }
+  if (x->vis_asof) {
+    if (hide) quadra_buf_put(&ca, " union ");
+    quadra_buf_put(&ca, "select v.term from ix_ver v where (v.vf > ");
+    quadra_buf_sqlstr(&ca, x->vis_asof);
+    quadra_buf_put(&ca, "::timestamptz or v.vt <= ");
+    quadra_buf_sqlstr(&ca, x->vis_asof);
+    quadra_buf_printf(&ca, "::timestamptz)%s", rin);
+  }
+  X0(x, "drop table if exists pg_temp.ix_ca");
+  X0(x, quadra_printf(A_, "create temp table ix_ca on commit drop as select distinct term from (%s) z", quadra_buf_take(&ca, A_)));
+  X0(x, "alter table pg_temp.ix_ca add primary key (term)");
+  quadra_buf vis = {0};
+  quadra_buf_put(&vis, "true");
+  if (x->vis_asof) {
+    quadra_buf_put(&vis, " and (v.vf is null or v.vf <= ");
+    quadra_buf_sqlstr(&vis, x->vis_asof);
+    quadra_buf_put(&vis, "::timestamptz) and (v.vt is null or v.vt > ");
+    quadra_buf_sqlstr(&vis, x->vis_asof);
+    quadra_buf_put(&vis, "::timestamptz)");
+  }
+  if (hide) quadra_buf_put(&vis, " and not exists (select 1 from pg_temp.ix_ch h where h.term = v.term and h.g = v.g)");
+  const char *w = quadra_replace(A_, CUT_W, "{VIS}", quadra_buf_take(&vis, A_));
+  w = quadra_replace(A_, w, "{VT}", " and v.term = any(array(select term from pg_temp.ix_ca))");
+  X0(x, "drop table if exists pg_temp.ix_cw");
+  X0(x, quadra_printf(A_, "create temp table ix_cw on commit drop as %s", w));
+  X0(x, "alter table pg_temp.ix_cw add primary key (term)");
+  const char *dated = strstr(CUT_IX, "union all ") + strlen("union all ");
+  return quadra_printf(A_, "select " IX_COLS " from ix where not exists (select 1 from pg_temp.ix_ca a where a.term = ix.term)%s union all %s",
+                       in ? quadra_printf(A_, " and ix.term in (select term from %s)", in) : "", quadra_replace(A_, dated, "{W}", "pg_temp.ix_cw"));
+}
+
+static void cut_tmp(quadra_ctx *x, ix_cut *c, const qj *f, const qj *person) {
+  if (!c->with) return;
+  quadra_params cp = {.a = A_}, *p = &cp;
+  const char *q = quadra_trim(A_, qj_gs(f, "q"));
+  if (*q) {
+    char *like = quadra_printf(A_, "%%%s%%", quadra_replace(A_, quadra_lower(A_, q), "%", ""));
+    const char *pq = quadra_param(p, q), *pl = quadra_param(p, like);
+    const char *cand = quadra_printf(A_, "select term from ix_vtxt where search @@ plainto_tsquery('simple', %s) union select term from ix_ver where lower(label) like %s "
+                                         "union select term from ix where search @@ plainto_tsquery('simple', %s) or lower(label) like %s or lower(iri) like %s or lower(qname) like %s",
+                                     pq, pl, pq, pl, pl, pl);
+    X0(x, "drop table if exists pg_temp.ix_cq");
+    quadra_x(x, quadra_printf(A_, "create temp table ix_cq on commit drop as %s", cand), p->n, p->v);
+    X0(x, "alter table pg_temp.ix_cq add primary key (term)");
+    const char *ix = cut_delta(x, "pg_temp.ix_cq");
+    p = &(quadra_params){.a = A_};
+    pq = quadra_param(p, q), pl = quadra_param(p, like);
+    const char *pred = quadra_printf(A_, "(search @@ plainto_tsquery('simple', %s) or lower(label) like %s or lower(iri) like %s or lower(qname) like %s)", pq, pl, pl, pl);
+    int narrow = 1;
+    static const char *dims[] = {"prefix", "status", "owner", "graph", "type", 0};
+    for (int i = 0; dims[i]; i++) if (qj_len(qj_get(f, dims[i]))) narrow = 0;
+    const char *lim = "";
+    if (narrow) {
+      const char *ms = quadra_param(p, quadra_pg_array(A_, quadra_cfg_readable_markings(x->app->cfg, A_, person)));
+      pred = quadra_printf(A_, "%s and marking = any(%s::text[])", pred, ms);
+      lim = quadra_printf(A_, " limit %lld", QCAP(x) + 1);
+    }
+    X0(x, "drop table if exists pg_temp.ix_cx");
+    quadra_x(x, quadra_printf(A_, "create temp table ix_cx on commit drop as select * from (%s) z where %s%s", ix, pred, lim), p->n, p->v);
+    if (narrow) {
+      quadra_params ep = {.a = A_};
+      const char *ql = quadra_param(&ep, quadra_lower(A_, q));
+      const char *ms = quadra_param(&ep, quadra_pg_array(A_, quadra_cfg_readable_markings(x->app->cfg, A_, person)));
+      quadra_x(x, quadra_printf(A_, "insert into pg_temp.ix_cx select * from (%s) z where lower(label) = %s and marking = any(%s::text[]) "
+                                    "and not exists (select 1 from pg_temp.ix_cx e where e.term = z.term)", ix, ql, ms),
+               ep.n, ep.v);
+    }
+    c->with = "ix as not materialized (select * from pg_temp.ix_cx)";
+    return;
+  }
+  c->with = quadra_printf(A_, "ix as not materialized (%s)", cut_delta(x, 0));
+}
 
 static ix_cut cut_of(quadra_ctx *x) {
-  ix_cut c = {0, "'{}'::bigint[]"};
-  const char *h = cut_h(x);
-  if (!h) return c;
-  c.h = h;
-  qj *r = Q10(x, quadra_printf(A_, "%s select (select coalesce(array_to_string(array_agg(term), ','), '') from cut_a) as a, "
-                                   "(select coalesce(jsonb_agg(to_jsonb(r)), '[]')::text from (%s) r) as r",
-                               cut_ctes(x, h, CUT_ALL), cut_body(x)));
-  const char *a = qj_gs(r, "a");
-  if (!a || !*a) return c;
-  quadra_buf w = {0};
-  quadra_buf_printf(&w, "ix as not materialized (select " IX_COLS " from ix where term not in (select unnest('{%s}'::bigint[])) "
-                        "union all select " IX_COLS " from jsonb_populate_recordset(null::ix, ", a);
-  quadra_buf_sqlstr(&w, qj_gs(r, "r") ? qj_gs(r, "r") : "[]");
-  quadra_buf_printf(&w, "::jsonb))");
-  c.with = quadra_buf_take(&w, A_);
+  ix_cut c = {0};
+  if (!cut_on(x)) return c;
+  c.with = quadra_printf(A_, "ix as not materialized (%s)", cut_ix(x, 0));
   return c;
 }
 
 static qj *cut_rows(quadra_ctx *x, const qj *ids) {
-  const char *h = cut_h(x);
   qj *v = qj_arr(A_), *i;
   QJ_EACH(k, i, ids) if (i->t == QJ_INT && i->i >= 0) qj_push(v, i);
-  if (!h || !v->n) return 0;
-  const char *src = quadra_printf(A_, "select z.t as term from unnest('%s'::bigint[]) z(t) "
-                                      "where exists (select 1 from quad_head q where q.s = z.t and q.g = any({H})) "
-                                      "or exists (select 1 from quad_head q join quad_head h on h.s = q.o and h.g = any({H}) where q.s = z.t "
-                                      "and not exists (select 1 from quad_head l where l.s = z.t and l.p = any({LP})))",
-                                  quadra_pg_int_array(A_, v));
-  qj *rows = quadra_q(x, quadra_printf(A_, "%s select a.term as cut_term, r.* from cut_a a left join (%s) r on r.term = a.term", cut_ctes(x, h, src), cut_body(x)), 0, 0);
+  if (!cut_on(x) || !v->n) return 0;
+  const char *t = quadra_printf(A_, "'%s'::bigint[]", quadra_pg_int_array(A_, v));
+  qj *rows = quadra_q(x, quadra_printf(A_, "with cx as (%s) select k.term as cut_term, r.* from ix k left join cx r on r.term = k.term where k.term = any(%s)",
+                                       cut_ix(x, t), t), 0, 0);
   qj *out = qj_obj(A_), *r;
   QJ_EACH(k, r, rows) qj_set(out, quadra_i(x, qj_gi(r, "cut_term", -1)), qj_get(r, "term") && qj_get(r, "term")->t != QJ_NULL ? r : qj_null(A_));
   return out;
@@ -494,13 +621,14 @@ static qj *labels_cut(quadra_ctx *x, const qj *iris, const ix_cut *c) {
   return out;
 }
 
-static qj *with_instances_cut(quadra_ctx *x, const qj *ids, const qj *person, const char *h) {
+static qj *with_instances_cut(quadra_ctx *x, const qj *ids, const qj *person) {
   qj *out = qj_obj(A_), *v = qj_arr(A_), *i;
   QJ_EACH(k, i, ids) if (i->t == QJ_INT && i->i >= 0) qj_push(v, i);
   long long ty = quadra_tid(x, Q_RDF_TYPE);
   if (!v->n || ty < 0) return out;
-  qj *rows = Q(x, quadra_printf(A_, "select t from unnest($1::bigint[]) t where exists (select 1 from quad_head q where q.p = $2 and q.o = t "
-                                    "and q.g = any($3::bigint[]) and not (q.g = any(%s)))", h),
+  qj *rows = Q(x, quadra_printf(A_, "select t from unnest($1::bigint[]) t where exists (select 1 from quad_head q left join graph_meta m on m.gid = q.g "
+                                    "where q.p = $2 and q.o = t and q.g = any($3::bigint[]) and (m.gid is null or (%s)))",
+                                cut_vis(x, "m.valid_from", "m.valid_to", "m.keys")),
                quadra_pg_int_array(A_, v), quadra_i(x, ty), quadra_pg_int_array(A_, quadra_readable_gids(x, person)));
   QJ_EACH(k, i, rows) qj_set(out, quadra_i(x, qj_gi(i, "t", -1)), qj_bool(A_, 1));
   return out;
@@ -526,7 +654,7 @@ qj *quadra_readable_gids(quadra_ctx *x, const qj *person) {
 }
 
 qj *quadra_labels(quadra_ctx *x, const qj *iris) {
-  ix_cut c = {0, "'{}'::bigint[]"};
+  ix_cut c = {0};
   return labels_cut(x, iris, &c);
 }
 
@@ -671,6 +799,9 @@ qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long pag
   long long maxp = cap / size > 1 ? cap / size : 1;
   if (page > maxp) page = maxp;
   if (page < 1) page = 1;
+  int own = cut.with && PQtransactionStatus(quadra_wr(x)->pg) == PQTRANS_IDLE;
+  if (own) quadra_begin(x);
+  cut_tmp(x, &cut, f, person);
   qj *tc = quadra_count_cap(x, cut_wrap(x, &cut, quadra_printf(A_, "select 1 from ix where %s", w)), p.n, p.v, 0);
   qj *rows;
   if (!strcmp(sort, "relevance") && *q) {
@@ -683,7 +814,20 @@ qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long pag
   } else {
     const char *order = !strcmp(sort, "recent") ? "since desc nulls last, label" : "label";
     const char *lim = quadra_param(&p, quadra_i(x, size)), *off = quadra_param(&p, quadra_i(x, (page - 1) * size));
-    rows = quadra_qp(x, cut_wrap(x, &cut, quadra_printf(A_, "select * from ix where %s order by %s limit %s offset %s", w, order, lim, off)), &p);
+    if (!cut.with) rows = quadra_qp(x, quadra_printf(A_, "select * from ix where %s order by %s limit %s offset %s", w, order, lim, off), &p);
+    else {
+      qj *ks = quadra_qp(x, cut_wrap(x, &cut, quadra_printf(A_, "select term from ix where %s order by %s limit %s offset %s", w, order, lim, off)), &p), *k;
+      qj *ids = qj_arr(A_);
+      QJ_EACH(i, k, ks) qj_push(ids, qj_get(k, "term"));
+      qj *got = Q(x, cut_wrap(x, &cut, "select * from ix where term = any($1::bigint[])"), quadra_pg_int_array(A_, ids)), *g;
+      qj *by = qj_obj(A_);
+      QJ_EACH(i, g, got) qj_set(by, quadra_i(x, qj_gi(g, "term", -1)), g);
+      rows = qj_arr(A_);
+      QJ_EACH(i, k, ks) {
+        qj *r = qj_get(by, quadra_i(x, qj_gi(k, "term", -1)));
+        if (r) qj_push(rows, r);
+      }
+    }
   }
   static const char *dims[] = {"prefix", "status", "owner", "type", 0};
   qj *facets = qj_obj(A_);
@@ -694,7 +838,7 @@ qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long pag
   qj *tl = labels_cut(x, tk, &cut);
   qj *ids = qj_arr(A_);
   QJ_EACH(i, r, rows) qj_push(ids, qj_get(r, "term"));
-  qj *hi = with_instances_cut(x, ids, person, cut.h);
+  qj *hi = with_instances_cut(x, ids, person);
   qj *out = qj_obj(A_);
   qj_set(out, "total", qj_at(tc, 0));
   qj_set(out, "total_capped", qj_at(tc, 1));
@@ -730,6 +874,7 @@ qj *quadra_ix_search(quadra_ctx *x, const qj *f, const qj *person, long long pag
     qj_set(fo, dims[i], lst);
   }
   qj_set(out, "facets", fo);
+  if (own) quadra_commit(x);
   return out;
 }
 
