@@ -1,5 +1,5 @@
 .git
-.venv
+node_modules
 build
 var
 pilot

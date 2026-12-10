@@ -1,0 +1,15 @@
+{
+  "name": "quadra-pilot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pilot": "node pilot/pilot.mjs"
+  },
+  "dependencies": {
+    "jsonld": "^9.0.0",
+    "n3": "^2.13.12",
+    "pg": "^8.23.1",
+    "playwright": "1.65.2"
+  }
+}

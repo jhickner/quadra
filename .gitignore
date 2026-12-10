@@ -1,7 +1,5 @@
 build/
-.venv
-__pycache__/
-*.pyc
+node_modules/
 var/
 build-fuzz/
 build-san/
