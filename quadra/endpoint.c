@@ -434,6 +434,7 @@ static qj *app_query(quadra_ctx *x, const char *text0, const qj *person, long lo
   o.as_of = version;
   lim_opts(x, lim, &o, !trusted(x, person));
   acl_for(x, person, &o);
+  quadra_vectors_gate(x, quadra_ro(x), text, person, o.allow_sql, o.acl_all);
   o.limit = limit > 0 ? limit : qj_gi(lim, "page_rows", 10000);
   int pg = page > 0 && !fed;
   long long pc = page > 1000000000 ? 1000000000 : page, from = (pc - 1) * size, to = pc * size;
@@ -534,6 +535,7 @@ qj *quadra_app_explain(quadra_ctx *x, const char *text, const qj *person, long l
   lim_opts(x, lim, &o, 0);
   o.cost = 1;
   acl_for(x, person, &o);
+  quadra_vectors_gate(x, quadra_ro(x), text, person, o.allow_sql, o.acl_all);
   settings(x, text, &o, person);
   quadra_conn *c = quadra_ro(x);
   quadra_plan p;
@@ -953,6 +955,7 @@ void quadra_sparql_stream(quadra_ctx *x, quadra_req *r, const char *text, const 
   o.as_of = version;
   lim_opts(x, lim, &o, !trusted(x, person));
   acl_for(x, person, &o);
+  quadra_vectors_gate(x, quadra_ro(x), text, person, o.allow_sql, o.acl_all);
   settings(x, text, &o, person);
   quadra_conn *c = quadra_ro(x);
   quadra_plan p;

@@ -117,6 +117,10 @@ static int embed_texts(quadra_ctx *x, int task, const char *const *texts, int n,
 
 static void *loop(void *arg);
 
+#define VG_PRUNE                                                                    \
+  "delete from vec_graph vg using c where vg.model = c.model and vg.g = c.g " \
+  "and not exists (select 1 from quad_head q join node_vec v on v.term = q.s and v.model = c.model where q.g = c.g)"
+
 void quadra_vectors_start(quadra_ctx *x) {
   quadra_app *app = x->app;
   quadra_vectors *v = calloc(1, sizeof *v);
@@ -182,7 +186,7 @@ void quadra_vectors_start(quadra_ctx *x) {
   X0(x, "create table if not exists vec_state (id integer primary key, model text not null, dim integer not null)");
   qj *cur = Q10(x, "select model, dim from vec_state where id = 1");
   if (cur && qj_gi(cur, "dim", 0) != v->dim)
-    X0(x, "drop table if exists node_vec; drop table if exists vec_model; drop table if exists term_vec; drop table if exists text_vec");
+    X0(x, "drop table if exists node_vec; drop table if exists vec_model; drop table if exists term_vec; drop table if exists text_vec; drop table if exists vec_graph");
   X0(x, quadra_printf(A_, "create table if not exists node_vec (term bigint not null, model text not null, h text not null, src smallint not null default 0, "
                           "vec public.vector(%d) not null, primary key (term, model)); create table if not exists vec_model (model text primary key, dim integer not null, idx text not null)",
                       v->dim));
@@ -194,6 +198,35 @@ void quadra_vectors_start(quadra_ctx *x) {
   X0(x, "drop table if exists text_vec");
   X0(x, "alter table node_vec add column if not exists imp bigint; create index if not exists node_vec_imp on node_vec (imp, term) where imp is not null");
   X0(x, "alter table node_vec add column if not exists th text");
+  int fresh = !Q10(x, "select 1 as x from information_schema.tables where table_schema = current_schema() and table_name = 'vec_graph'");
+  X0(x, "create table if not exists vec_graph (model text not null, g bigint not null, primary key (model, g)); "
+        "create or replace function quadra_vg_vec_trg() returns trigger language plpgsql as $$ begin "
+        "if tg_op = 'INSERT' then "
+        "insert into vec_graph (model, g) select distinct n.model, q.g from vg_new n join quad_head q on q.s = n.term order by 1, 2 on conflict do nothing; "
+        "elsif tg_op = 'DELETE' then "
+        "with c as (select distinct o.model, q.g from vg_old o join quad_head q on q.s = o.term) " VG_PRUNE "; "
+        "else delete from vec_graph; end if; return null; end $$; "
+        "create or replace function quadra_vg_quad_trg() returns trigger language plpgsql as $$ begin "
+        "if tg_op in ('DELETE', 'UPDATE') then "
+        "with c as (select distinct v.model, o.g from (select distinct g, s from vg_old) o join node_vec v on v.term = o.s) " VG_PRUNE "; end if; "
+        "if tg_op in ('INSERT', 'UPDATE') then "
+        "insert into vec_graph (model, g) select distinct v.model, n.g from (select distinct g, s from vg_new) n join node_vec v on v.term = n.s order by 1, 2 on conflict do nothing; end if; "
+        "if tg_op = 'TRUNCATE' then delete from vec_graph; end if; return null; end $$; "
+        "drop trigger if exists vg_ins on node_vec; "
+        "create trigger vg_ins after insert on node_vec referencing new table as vg_new for each statement execute function quadra_vg_vec_trg(); "
+        "drop trigger if exists vg_del on node_vec; "
+        "create trigger vg_del after delete on node_vec referencing old table as vg_old for each statement execute function quadra_vg_vec_trg(); "
+        "drop trigger if exists vg_trunc on node_vec; "
+        "create trigger vg_trunc after truncate on node_vec for each statement execute function quadra_vg_vec_trg(); "
+        "drop trigger if exists vg_ins on quad_head; "
+        "create trigger vg_ins after insert on quad_head referencing new table as vg_new for each statement execute function quadra_vg_quad_trg(); "
+        "drop trigger if exists vg_upd on quad_head; "
+        "create trigger vg_upd after update on quad_head referencing new table as vg_new old table as vg_old for each statement execute function quadra_vg_quad_trg(); "
+        "drop trigger if exists vg_del on quad_head; "
+        "create trigger vg_del after delete on quad_head referencing old table as vg_old for each statement execute function quadra_vg_quad_trg(); "
+        "drop trigger if exists vg_trunc on quad_head; "
+        "create trigger vg_trunc after truncate on quad_head for each statement execute function quadra_vg_quad_trg()");
+  if (fresh) X0(x, "insert into vec_graph (model, g) select distinct v.model, q.g from node_vec v join quad_head q on q.s = v.term order by 1, 2 on conflict do nothing");
   X(x, "insert into vec_state (id, model, dim) values (1, $1, $2) on conflict (id) do update set model = excluded.model, dim = excluded.dim", v->model, quadra_i(x, v->dim));
   ensure_index(x, v->model);
   X0(x, "drop function if exists quadra_vec(rt)");
@@ -211,7 +244,7 @@ void quadra_vectors_start(quadra_ctx *x) {
                       "from (select quadra_vec(a, quadra_model(o)) as x, quadra_vec(b, quadra_model(o)) as y) z $$; "
                       "create or replace function quadra_similar(a rt, b rt) returns rt language sql stable as $$ select quadra_similar(a, b, null::rt) $$",
                       lit(x, v->model)));
-  if (app->reader_role) X0(x, quadra_printf(A_, "grant select on node_vec, vec_model, vec_state to %s", app->reader_role));
+  if (app->reader_role) X0(x, quadra_printf(A_, "grant select on node_vec, vec_model, vec_state, vec_graph to %s", app->reader_role));
   if (v->autoidx) {
     v->running = 1;
     pthread_create(&v->th, 0, loop, app);
@@ -478,7 +511,11 @@ static int name_at(const char *t, size_t i, const char *nm) {
   return (int)l;
 }
 
-static void query_calls(quadra_ctx *x, const char *text, const char *model, qj *want, qj *ks) {
+static void use_model(quadra_ctx *x, qj *models, const char *m) {
+  if (models && !qj_has_str(models, m)) qj_push(models, qj_str(A_, m));
+}
+
+static void query_calls(quadra_ctx *x, const char *text, const char *model, qj *want, qj *ks, qj *models) {
   size_t n = strlen(text);
   for (int pass = 0; pass < 2; pass++) {
     qj *names = call_names(x, text, pass ? QUADRA_FN_KNN : QUADRA_FN_SIMILAR), *nm;
@@ -498,6 +535,7 @@ static void query_calls(quadra_ctx *x, const char *text, const char *model, qj *
           mo = qj_s(qj_at(it, 1)) + 6;
           break;
         }
+        use_model(x, models, mo);
         QJ_EACH(k, it, its) if (!strcmp(qj_s(qj_at(it, 0)), "s") && !quadra_starts(qj_s(qj_at(it, 1)), "model=")) {
           qj *w = qj_arr(A_);
           qj_push(w, qj_str(A_, mo));
@@ -527,6 +565,7 @@ static void query_calls(quadra_ctx *x, const char *text, const char *model, qj *
           }
         }
         if (!nk) qj_push(ks, qj_int(A_, 10));
+        use_model(x, models, mo);
         qj *f = qj_at(its, 0);
         if (f && !strcmp(qj_s(qj_at(f, 0)), "s") && !quadra_starts(qj_s(qj_at(f, 1)), "model=") && strcmp(qj_s(qj_at(f, 1)), "exact")) {
           qj *w = qj_arr(A_);
@@ -597,12 +636,26 @@ static void cache_put(quadra_vectors *v, const char *key, const char *vec) {
   pthread_mutex_unlock(&v->mu);
 }
 
+void quadra_vectors_gate(quadra_ctx *x, quadra_conn *c, const char *text, const qj *person, const char *allow_sql, int acl_all) {
+  quadra_vectors *v = V(x);
+  if (!v || !v->on || !person || acl_all || !allow_sql || (!strstr(text, "similar") && !strstr(text, "knn"))) return;
+  qj *models = qj_arr(A_), *m;
+  query_calls(x, text, v->model, qj_arr(A_), qj_arr(A_), models);
+  QJ_EACH(i, m, models) {
+    quadra_err e = {0};
+    const char *p[1] = {qj_s(m)};
+    qj *r = quadra_exec(A_, c->pg, quadra_printf(A_, "select exists (select 1 from vec_graph vg where vg.model = $1 and vg.g in (%s)) as y", allow_sql), 1, p, &e);
+    if (!r) quadra_raise(x, 500, "%s", e.msg);
+    if (!qj_gb(qj_at(r, 0), "y")) quadra_raise(x, 403, "no readable graphs have vectors for model %s", qj_s(m));
+  }
+}
+
 qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person) {
   quadra_vectors *v = V(x);
   qj *out = qj_arr(A_);
   if (!v || !v->on || (!strstr(text, "similar") && !strstr(text, "knn"))) return out;
   qj *want = qj_arr(A_), *ks = qj_arr(A_);
-  query_calls(x, text, v->model, want, ks);
+  query_calls(x, text, v->model, want, ks, 0);
   qj *uniq = qj_arr(A_), *keys = qj_arr(A_), *w;
   QJ_EACH(i, w, want) {
     const char *k = quadra_printf(A_, "%s\n%s", qj_s(qj_at(w, 0)), qj_s(qj_at(w, 1)));

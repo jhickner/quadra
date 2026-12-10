@@ -7469,6 +7469,7 @@ function circle_vec(i, n = 400) {
 
 async function start_embedder(port) {
   const srv = http.createServer((req, res) => {
+    srv.hits++;
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
@@ -7479,6 +7480,7 @@ async function start_embedder(port) {
       res.end(out);
     });
   });
+  srv.hits = 0;
   srv.shutdown = () => {
     srv.close();
     srv.closeAllConnections?.();
@@ -7739,6 +7741,68 @@ async function g_extvec1(V) {
   r = await L.request("DELETE", `/api/vectors?model=${EXT_MODEL}`, { json: {} });
   d = await j(r);
   check(d.deleted === 404, `extvec: delete a model's loaded vectors ${pyrepr(d)}`);
+}
+
+const NOVEC_MODEL = "pilot-sealed-16";
+
+async function g_novec(V) {
+  const L = V.A.as_("dev-vec-loader");
+  const hd = { "Content-Type": "application/x-ndjson" };
+  const load = async (rows) => await j(await L.post(`/api/vectors?model=${NOVEC_MODEL}`, { content: rows.map((x) => JSON.stringify(x) + "\n").join(""), headers: hd }));
+  const a = await load(range(80).map((i) => ({ node: `${VEC}sealed/S-${i}`, hash: `s${i}`, vector: circle_vec(i * 5) })));
+  check(a.inserted === 80, `novec: 80 vectors load for sealed nodes only ${pyrepr(a).slice(0, 200)}`);
+  const want = `no readable graphs have vectors for model ${NOVEC_MODEL}`;
+  const qs = {
+    "knn text": `SELECT ?t WHERE { ?t quadra:knn ("power rail suspend" 10 "model=${NOVEC_MODEL}") }`,
+    "knn node": `SELECT ?t WHERE { ?t quadra:knn (<${VEC}sealed/S-3> 10 "model=${NOVEC_MODEL}") }`,
+    "similar()": `SELECT ?t ?s WHERE { ?t a <${VEC}ticket/Ticket> BIND(quadra:similar(?t, "power rail", "model=${NOVEC_MODEL}") AS ?s) } ORDER BY DESC(?s) LIMIT 5`,
+  };
+  const hq = { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json" };
+  const routes = {
+    "/api/query": (c, q) => c.post("/api/query", { json: { query: QV + q, size: 100 } }),
+    "/api/query page": (c, q) => c.post("/api/query", { json: { query: QV + q, page: 1, size: 100 } }),
+    "/sparql": (c, q) => c.post("/sparql", { content: QV + q, headers: hq }),
+    "/api/query/explain": (c, q) => c.post("/api/query/explain", { json: { query: QV + q } }),
+  };
+  const bad = [], ms = [];
+  const h0 = V.emb.hits;
+  for (const [qn, q] of Object.entries(qs)) {
+    for (const [rn, call] of Object.entries(routes)) {
+      const t = mono();
+      const r = await call(V.reader, q);
+      ms.push((mono() - t) * 1000);
+      if (r.status_code !== 403 || !r.text.includes(want)) bad.push([qn, rn, r.status_code, r.text.slice(0, 160)]);
+    }
+  }
+  console.log(`  novec: reader without ${NOVEC_MODEL} vectors gets 403 in ${Math.min(...ms).toFixed(1)}-${Math.max(...ms).toFixed(1)} ms over ${ms.length} calls`);
+  check(!bad.length, `novec: knn, node knn and similar() answer 403 "${want}" on /api/query, paged, /sparql and explain ${pyrepr(bad).slice(0, 600)}`);
+  check(V.emb.hits === h0, `novec: the refused queries never call the embedder ${h0} -> ${V.emb.hits}`);
+  check(Math.max(...ms) < 500, `novec: refusals answer fast ${pyrepr(ms.map((x) => Math.round(x)))}`);
+  let got = await V.sel(V.lead, qs["knn node"]);
+  let ids = Array.isArray(got) ? got.map((x) => tail(x.t)) : got;
+  const ex = await V.sel(V.lead, `SELECT ?t WHERE { ?t quadra:knn (<${VEC}sealed/S-3> 10 "exact" "model=${NOVEC_MODEL}") }`);
+  const exid = Array.isArray(ex) ? ex.map((x) => tail(x.t)) : ex;
+  check(Array.isArray(ids) && ids.length === 10 && ids[0] === "S-3" && eq(new Set(ids), new Set(exid)), `novec: the lead who reads the sealed graph still gets the 10 nearest sealed nodes ${pyrepr(ids)} ${pyrepr(exid)}`);
+  got = await V.sel(V.reader, 'SELECT ?t WHERE { ?t quadra:knn ("power rail suspend" 10) }');
+  ids = Array.isArray(got) ? got.map((x) => tail(x.t)) : got;
+  check(Array.isArray(ids) && ids.length === 10 && ids.every((i) => i.startsWith("T-")), `novec: the same reader still searches the default model ${pyrepr(ids)}`);
+  const b = await load([{ node: `${VEC}ticket/T-8`, hash: "t8", vector: circle_vec(15) }]);
+  got = await V.sel(V.reader, qs["knn node"]);
+  ids = Array.isArray(got) ? got.map((x) => tail(x.t)) : got;
+  check(b.inserted === 1 && eq(ids, ["T-8"]), `novec: a vector on a node the reader can read opens the model to the reader ${pyrepr(ids)}`);
+  const nn = `${VEC}ticket/T-new-novec`;
+  await j(await L.request("DELETE", `/api/vectors?model=${NOVEC_MODEL}`, { json: { nodes: [`${VEC}ticket/T-8`] } }));
+  let r = await V.reader.post("/api/query", { json: { query: QV + qs["knn node"] } });
+  check(r.status_code === 403, `novec: without that node the reader is refused again ${r.status_code}`);
+  await load([{ node: nn, hash: "new", vector: circle_vec(16) }]);
+  r = await V.reader.post("/api/query", { json: { query: QV + qs["knn node"] } });
+  check(r.status_code === 403, `novec: a vector on a node in no graph keeps the reader refused ${r.status_code}`);
+  r = await V.lead.post("/api/load?graph=tickets", { content: `<${nn}> <http://www.w3.org/2000/01/rdf-schema#label> "novec ticket" .\n`, headers: { "Content-Type": "text/turtle" } });
+  got = await V.sel(V.reader, qs["knn node"]);
+  ids = Array.isArray(got) ? got.map((x) => tail(x.t)) : got;
+  check(r.status_code === 201 && eq(ids, ["T-new-novec"]), `novec: loading that node into a readable graph opens the model to the reader ${r.status_code} ${pyrepr(ids)}`);
+  const d = await j(await L.request("DELETE", `/api/vectors?model=${NOVEC_MODEL}`, { json: {} }));
+  check(d.deleted === 81, `novec: drop the model's vectors ${pyrepr(d)}`);
 }
 
 const KBT = VEC + "kbt/";
@@ -8207,7 +8271,7 @@ async function cs_mcp(base, scen, term) {
   return out;
 }
 
-const VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts"];
+const VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts", "novec"];
 
 async function run_vec(groups, db, port) {
   const V = new Vec(db, port);
@@ -8215,7 +8279,7 @@ async function run_vec(groups, db, port) {
     let t = mono();
     await V.start();
     console.log(`vec setup ${(mono() - t).toFixed(1)}s, server ${V.base}`);
-    for (const [g, fn] of [["hnsw", g_hnsw], ["readonly", g_readonly], ["extvec", g_extvec], ["cuts", g_cuts]]) {
+    for (const [g, fn] of [["hnsw", g_hnsw], ["readonly", g_readonly], ["extvec", g_extvec], ["cuts", g_cuts], ["novec", g_novec]]) {
       if (!py_in(g, groups)) continue;
       t = mono();
       try {
