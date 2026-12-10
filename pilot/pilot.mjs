@@ -3984,7 +3984,7 @@ async function g_wb_flow(browser, base, ce) {
     const js = JSON.parse(await pg.innerText("#wbout .wb-json"));
     check(eq(js.head.vars, ["s", "p", "o"]) && js.results.bindings.length === Math.min(n_f, 50), "wb: JSON view shows SPARQL JSON bindings");
     await pg.click("#wbview [data-v=graph]");
-    await pg.waitForSelector("#wbout .wb-graph canvas");
+    await pg.waitForSelector("#wbout .wb-graph .qg:not([data-lay]) canvas");
     const gs = await pg.evaluate("document.querySelector('#wbout .wb-graph').__qg.state()");
     check(gs.shown >= 2 && gs.edges >= 1 && gs.labels.every((l) => truthy(l) && !l.startsWith("?")), `wb: Graph view draws nodes and predicate-labelled edges ${pyrepr(gs.labels.slice(0, 4))}`);
     await pg.click("#wbview [data-v=table]");
@@ -4299,6 +4299,41 @@ async function g_wb_cols(browser, base, theme, w, h) {
   }
 }
 
+const WB_LAYWORKER_JS = String.raw`async () => {
+  const out = [];
+  for (const n of [300, 1200, 2000]) {
+    const nodes = [...Array(n)].map((_, i) => ({ id: 'n' + i, label: 'n' + i, g: i % 5 }));
+    const edges = nodes.map((_, i) => ({ s: 'n' + i, t: 'n' + ((i * 7 + 3) % n), label: '' }));
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:600px;visibility:hidden';
+    document.body.appendChild(host);
+    const t0 = performance.now();
+    const qg = QuadraGraph.mount(host, { nodes, edges }, { max: 2000 });
+    const mount = performance.now() - t0;
+    const lay = host.firstChild.hasAttribute('data-lay');
+    let gap = 0, last = performance.now(), on = true;
+    const tick = () => { const t = performance.now(); gap = Math.max(gap, t - last); last = t; if (on) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    await qg.ready;
+    on = false;
+    const ready = performance.now() - t0;
+    const lw = host.firstChild.hasAttribute('data-lay') ? 1 : 0;
+    const got = qg.world(true);
+    const ref = nodes.map((p) => Object.assign({}, p));
+    const ix = new Map(ref.map((p) => [p.id, p]));
+    const re = edges.map((e) => ({ s: ix.get(e.s), t: ix.get(e.t) }));
+    const t1 = performance.now();
+    const v = qg.view();
+    QuadraGraph.layout(ref, re, v.w / v.h);
+    const sync = performance.now() - t1;
+    const same = ref.every((p) => got[p.id] && got[p.id][0] === p.x && got[p.id][1] === p.y);
+    qg.destroy();
+    host.remove();
+    out.push({ n, mount: Math.round(mount), gap: Math.round(gap), ready: Math.round(ready), sync: Math.round(sync), lay, lw, same });
+  }
+  return out;
+}`;
+
 const WBQG = "document.querySelector('#wbout .wb-graph').__qg.state()";
 
 async function g_wb_graph(browser, base, theme, w, h) {
@@ -4317,7 +4352,7 @@ async function g_wb_graph(browser, base, theme, w, h) {
     await pg.click("#wbrun");
     await wait_p(pg, "query", s);
     await pg.click("#wbview [data-v=graph]");
-    await pg.waitForSelector("#wbout .wb-graph canvas");
+    await pg.waitForSelector("#wbout .wb-graph .qg:not([data-lay]) canvas");
     const a = await pg.evaluate(WBQG);
     const bw = a.box[2] - a.box[0], bh = a.box[3] - a.box[1];
     check(eq(a.labels, ["rdf:type"]), `${tag}: edges carry the query predicate ${pyrepr(a.labels)}`);
@@ -4391,6 +4426,10 @@ async function g_wb_graph(browser, base, theme, w, h) {
     await pg.mouse.click(cb.x + ox, cb.y + oy);
     const g = await pg.evaluate(WBQG);
     check(g.sel === other && (await pg.locator("#wbout .qg-sel a[data-nav]").count()) === 2, `${tag}: clicking a node selects it ${g.sel}`);
+    if (w === 1440 && theme === "dark") {
+      const lw = await pg.evaluate(WB_LAYWORKER_JS);
+      check(lw.every((r) => r.same && r.lay && r.lw === 0 && r.mount < 40), `${tag}: big layouts run in a worker, keep the main thread free and match the in-thread layout ${pyrepr(lw.map((r) => `${r.n}: in-thread ${r.sync}ms, worker mount ${r.mount}ms, longest frame ${r.gap}ms, ready ${r.ready}ms`))}`);
+    }
     await pg.screenshot({ path: path.join(SHOTS, "wb", `graph-${w}-${theme}.png`) });
     await pg.click("#wbview [data-v=json]");
     await pg.waitForSelector("#wbout .wb-json .js-k");
