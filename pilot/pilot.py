@@ -3581,7 +3581,11 @@ async def g_wb(T):
         refs = {"cs": cs["items"][0]["ref"], "rule": rl["items"][0]["ref"]}
         jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h, refs) for th in ("dark", "light") for (w, h) in WB_SIZES] + [g_wb_cols(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES + [(1280, 800), (1366, 768)]] + [g_wb_graph(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES]
         combo = [g_wb_combo(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in ((1440, 900), (390, 844))]
-        res = await asyncio.gather(*jobs, *combo, return_exceptions=True)
+        sem = asyncio.Semaphore(6)
+        async def one(co):
+            async with sem:
+                return await co
+        res = await asyncio.gather(*[one(co) for co in jobs + combo], return_exceptions=True)
         for r in res:
             if isinstance(r, Exception):
                 import traceback
@@ -4315,10 +4319,14 @@ async def gv_st(pg):
     return await pg.evaluate("window.__gv")
 
 
+GV_AT_JS = """(u) => new Promise((ok) => { let last = '', n = 0; const go = () => requestAnimationFrame(() => { const cv = document.querySelector('#gvstage canvas'); const xy = QuadraGraphView.state.qg.screen(u); if (!cv || !xy) { if (++n > 600) ok(null); else go(); return; } const b = cv.getBoundingClientRect(); const x = b.left + xy[0], y = b.top + xy[1]; const k = [x, y, b.width, b.height].map(Math.round).join(','); if (k === last && document.elementFromPoint(x, y) === cv) ok([x, y]); else if (++n > 600) ok(null); else { last = k; go(); } }); go(); })"""
+
+
 async def gv_click_node(pg, iri):
-    xy = await pg.evaluate("(u) => QuadraGraphView.state.qg.screen(u)", iri)
-    b = await pg.locator("#gvstage canvas").bounding_box()
-    await pg.mouse.click(b["x"] + xy[0], b["y"] + xy[1])
+    xy = await pg.evaluate(GV_AT_JS, iri)
+    if not xy:
+        raise RuntimeError(f"node {iri} never settled on the canvas")
+    await pg.mouse.click(xy[0], xy[1])
 
 
 async def gv_select(pg, mode, iri):
@@ -6728,7 +6736,7 @@ async def g_win(S):
     for exe in exes:
         if os.path.exists(exe):
             os.remove(exe)
-    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "win"], cwd=ROOT, capture_output=True, text=True)
+    r = await asyncio.to_thread(subprocess.run, ["nice", "-n", "15", "make", "-s", "win"], cwd=ROOT, capture_output=True, text=True)
     for exe in exes:
         head = open(exe, "rb").read(2) if os.path.exists(exe) else b""
         check(r.returncode == 0 and head == b"MZ", f"win: make win cross-compiles and links {os.path.basename(exe)} {r.returncode} {(r.stderr or r.stdout)[-600:]}")
@@ -6741,16 +6749,30 @@ async def g_win(S):
         return
     gb = os.path.join(ROOT, "build", "win-gcc")
     gexe = os.path.join(gb, "bin", "quadra.exe")
-    shutil.rmtree(os.path.join(gb, "obj", "quadra"), ignore_errors=True)
-    if os.path.exists(os.path.join(gb, "obj", "qshacl.o")):
-        os.remove(os.path.join(gb, "obj", "qshacl.o"))
-    if os.path.exists(gexe):
-        os.remove(gexe)
-    r = await asyncio.to_thread(subprocess.run, ["make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_CXX={gcc[:-3]}g++", f"WIN_AR={gcc[:-3]}ar", f"WIN_RANLIB={gcc[:-3]}ranlib", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
+    h = hashlib.sha256(gcc.encode())
+    for d in ("quadra", "vendor/quadra-shacl", "vendor/sparql-c", "engine"):
+        for dp, _, fn in sorted(os.walk(os.path.join(ROOT, d))):
+            for x in sorted(fn):
+                if x.endswith((".c", ".h")):
+                    h.update(x.encode() + open(os.path.join(dp, x), "rb").read())
+    h.update(open(os.path.join(ROOT, "Makefile"), "rb").read())
+    stamp, key = os.path.join(gb, "clean.stamp"), h.hexdigest()
+    fresh = not (os.path.exists(stamp) and open(stamp).read() == key and os.path.exists(gexe))
+    if fresh:
+        shutil.rmtree(os.path.join(gb, "obj", "quadra"), ignore_errors=True)
+        if os.path.exists(os.path.join(gb, "obj", "qshacl.o")):
+            os.remove(os.path.join(gb, "obj", "qshacl.o"))
+        if os.path.exists(gexe):
+            os.remove(gexe)
+        if os.path.exists(stamp):
+            os.remove(stamp)
+    r = await asyncio.to_thread(subprocess.run, ["nice", "-n", "15", "make", "-s", "-j8", "win", f"WIN_CC={gcc}", f"WIN_CXX={gcc[:-3]}g++", f"WIN_AR={gcc[:-3]}ar", f"WIN_RANLIB={gcc[:-3]}ranlib", f"WB={gb}", f"WIN_PQ={os.path.join(wb, 'lib')}"],
                                 cwd=ROOT, capture_output=True, text=True)
     out = r.stdout + r.stderr
     warn = sorted(set(re.findall(r"-W(?:error=)?([a-z-]+)\]", out)))
     head = open(gexe, "rb").read(2) if os.path.exists(gexe) else b""
+    if r.returncode == 0 and head == b"MZ" and not warn:
+        open(stamp, "w").write(key)
     check(r.returncode == 0 and head == b"MZ" and not warn, f"win: mingw gcc builds quadra.exe with -Wall -Wextra -Werror (clobbered, format, use-after-free) {r.returncode} {warn} {out[-600:]}")
     objs = glob.glob(os.path.join(gb, "obj", "quadra", "*.o")) + [os.path.join(gb, "obj", n) for n in ("qshacl.o", "assets.o")]
     nm = subprocess.run([gcc[:-3] + "nm", "-u"] + objs, capture_output=True, text=True).stdout if head else ""
