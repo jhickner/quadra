@@ -40,12 +40,16 @@ typedef struct {
   int form;
   char *sql;
   char *decode_sql;
+  char *ids_sql;
+  char *decoded;
+  int ncols;
   char **vars;
   int nvars;
 } spg_plan;
 
 int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out);
 void spg_plan_free(spg_plan *p);
+const char *spg_decode_ids_sql(void);
 
 long long spg_version_begin(spg *g, const char *action, const char *params);
 int spg_version_finish(spg *g, long long version);

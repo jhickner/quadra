@@ -26,11 +26,27 @@ typedef struct qc_ent {
   struct qc_ent *next;
 } qc_ent;
 
+typedef struct qi_ent {
+  char *key;
+  quadra_idrows r;
+  size_t bytes;
+  struct qi_ent *next;
+} qi_ent;
+
 struct quadra_qcache {
   pthread_mutex_t mu;
   qc_ent *head;
   int n;
+  qi_ent *ids;
+  int nids;
+  size_t ibytes;
 };
+
+static void qi_free(qi_ent *e) {
+  free(e->key);
+  quadra_idrows_free(&e->r);
+  free(e);
+}
 
 quadra_qcache *quadra_qcache_new(void) {
   quadra_qcache *q = calloc(1, sizeof *q);
@@ -50,6 +66,69 @@ void quadra_qcache_clear(quadra_app *app) {
     q->head = n;
   }
   q->n = 0;
+  while (q->ids) {
+    qi_ent *n = q->ids->next;
+    qi_free(q->ids);
+    q->ids = n;
+  }
+  q->nids = 0;
+  q->ibytes = 0;
+  pthread_mutex_unlock(&q->mu);
+}
+
+int quadra_qcache_ids_page(quadra_app *app, const char *key, long long from, long long to, quadra_arena *a, quadra_idrows *out) {
+  quadra_qcache *q = app->qcache;
+  int hit = 0;
+  pthread_mutex_lock(&q->mu);
+  for (qi_ent **pp = &q->ids; *pp; pp = &(*pp)->next)
+    if (!strcmp((*pp)->key, key)) {
+      qi_ent *e = *pp;
+      quadra_idrows_slice(a, &e->r, from, to, out);
+      *pp = e->next;
+      e->next = q->ids;
+      q->ids = e;
+      hit = 1;
+      break;
+    }
+  pthread_mutex_unlock(&q->mu);
+  return hit;
+}
+
+void quadra_qcache_ids_put(quadra_app *app, const char *key, quadra_idrows *r) {
+  quadra_qcache *q = app->qcache;
+  size_t bytes = sizeof(qi_ent) + strlen(key) + (size_t)(r->n * r->ncols) * (sizeof(long long) + (r->txt ? sizeof(char *) : 0));
+  for (long long i = 0; r->txt && i < r->n * r->ncols; i++)
+    if (r->txt[i]) bytes += strlen(r->txt[i]) + 1;
+  if (bytes > (32u << 20)) {
+    quadra_idrows_free(r);
+    return;
+  }
+  qi_ent *e = calloc(1, sizeof *e);
+  if (!e || !(e->key = strdup(key))) abort();
+  e->r = *r;
+  e->bytes = bytes;
+  memset(r, 0, sizeof *r);
+  pthread_mutex_lock(&q->mu);
+  for (qi_ent **pp = &q->ids; *pp;)
+    if (!strcmp((*pp)->key, key)) {
+      qi_ent *d = *pp;
+      *pp = d->next;
+      q->ibytes -= d->bytes;
+      q->nids--;
+      qi_free(d);
+    } else pp = &(*pp)->next;
+  e->next = q->ids;
+  q->ids = e;
+  q->nids++;
+  q->ibytes += bytes;
+  while (q->ids->next && (q->nids > 64 || q->ibytes > (128u << 20))) {
+    qi_ent **pp = &q->ids;
+    while ((*pp)->next) pp = &(*pp)->next;
+    q->ibytes -= (*pp)->bytes;
+    q->nids--;
+    qi_free(*pp);
+    *pp = 0;
+  }
   pthread_mutex_unlock(&q->mu);
 }
 

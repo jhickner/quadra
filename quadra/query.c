@@ -50,6 +50,10 @@ int quadra_plan_compile(quadra_conn *c, const void *qv, const quadra_query_opts 
   if (!spg_compile(c->g, q, &so, &sp)) return quadra_conn_fail(c, e);
   p->form = sp.form;
   p->sql = quadra_strdup(a, sp.decode_sql);
+  p->ids_sql = quadra_strdup(a, sp.ids_sql);
+  p->ncols = sp.ncols;
+  p->decoded = quadra_alloc(a, (size_t)sp.ncols + 1);
+  if (sp.ncols) memcpy(p->decoded, sp.decoded, (size_t)sp.ncols);
   p->nvars = sp.form == SP_Q_SELECT ? sp.nvars : 3;
   p->vars = quadra_alloc(a, sizeof *p->vars * (size_t)(p->nvars + 1));
   static const char *spo[] = {"subject", "predicate", "object"};
@@ -89,7 +93,7 @@ int quadra_query_plan(quadra_conn *c, const char *text, size_t n, const quadra_q
     snprintf(t, sizeof t, "set local statement_timeout = %d", o->timeout_ms);
     if (pgx(c, t, e)) goto bad;
   }
-  qj *ex = quadra_exec(a, c->pg, quadra_printf(a, "explain (format json) %s", p->sql), 0, 0, e);
+  qj *ex = quadra_exec(a, c->pg, quadra_printf(a, "explain (format json) %s", o->ids ? p->ids_sql : p->sql), 0, 0, e);
   if (!ex) goto bad;
   qj *plan = qj_at(ex, 0);
   const char *txt = plan && plan->n ? qj_s(plan->v[0]) : 0;
@@ -220,4 +224,201 @@ qj *quadra_query_explain(quadra_conn *c, const quadra_plan *p, int analyze, quad
   qj *lines = qj_arr(a), *r;
   QJ_EACH(i, r, rows) qj_push(lines, qj_at(r, 0));
   return lines;
+}
+
+#define TEMP_ID 4611686018427387904LL
+
+static int cmp_ll(const void *a, const void *b) {
+  long long x = *(const long long *)a, y = *(const long long *)b;
+  return x < y ? -1 : x > y;
+}
+
+typedef struct {
+  long long *ids;
+  char **txt;
+  long long n;
+} id_map;
+
+static int decode_ids(quadra_conn *c, long long *ids, long long n, quadra_arena *a, id_map *m, quadra_err *e) {
+  memset(m, 0, sizeof *m);
+  if (!n) return 0;
+  qsort(ids, (size_t)n, sizeof *ids, cmp_ll);
+  long long k = 0;
+  for (long long i = 0; i < n; i++)
+    if (!k || ids[i] != ids[k - 1]) ids[k++] = ids[i];
+  quadra_buf b = {0};
+  quadra_buf_put(&b, "{");
+  for (long long i = 0; i < k; i++) quadra_buf_printf(&b, "%s%lld", i ? "," : "", ids[i]);
+  quadra_buf_put(&b, "}");
+  const char *vals[1] = {b.p};
+  PGresult *r = PQexecParams(c->pg, spg_decode_ids_sql(), 1, 0, vals, 0, 0, 0);
+  quadra_buf_free(&b);
+  if (PQresultStatus(r) != PGRES_TUPLES_OK) {
+    quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
+    PQclear(r);
+    return -1;
+  }
+  int nr = PQntuples(r);
+  m->ids = quadra_alloc(a, sizeof *m->ids * (size_t)(nr + 1));
+  m->txt = quadra_alloc(a, sizeof *m->txt * (size_t)(nr + 1));
+  for (int i = 0; i < nr; i++) {
+    m->ids[i] = atoll(PQgetvalue(r, i, 0));
+    m->txt[i] = PQgetisnull(r, i, 1) ? 0 : quadra_strdup(a, PQgetvalue(r, i, 1));
+  }
+  m->n = nr;
+  PQclear(r);
+  return 0;
+}
+
+static const char *map_get(const id_map *m, long long id) {
+  long long lo = 0, hi = m->n;
+  while (lo < hi) {
+    long long mid = (lo + hi) / 2;
+    if (m->ids[mid] < id) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < m->n && m->ids[lo] == id ? m->txt[lo] : 0;
+}
+
+void quadra_idrows_free(quadra_idrows *r) {
+  if (r->txt)
+    for (long long i = 0; i < r->n * r->ncols; i++) free(r->txt[i]);
+  free(r->txt);
+  free(r->ids);
+  for (int i = 0; r->vars && i < r->nvars; i++) free(r->vars[i]);
+  free(r->vars);
+  memset(r, 0, sizeof *r);
+}
+
+int quadra_query_ids(quadra_conn *c, const quadra_plan *p, long long limit, quadra_idrows *out, quadra_err *e) {
+  memset(out, 0, sizeof *out);
+  out->form = p->form;
+  out->ncols = p->ncols;
+  out->cost = p->cost;
+  out->nvars = p->nvars;
+  out->vars = calloc((size_t)p->nvars + 1, sizeof *out->vars);
+  if (!out->vars) abort();
+  for (int i = 0; i < p->nvars; i++)
+    if (!(out->vars[i] = strdup(p->vars[i]))) abort();
+  quadra_buf b = {0};
+  quadra_buf_put(&b, "declare quadra_rows no scroll cursor for ");
+  quadra_buf_put(&b, p->ids_sql);
+  if (limit > 0) quadra_buf_printf(&b, " limit %lld", limit + 1);
+  PGresult *r = PQexec(c->pg, b.p);
+  quadra_buf_free(&b);
+  if (PQresultStatus(r) != PGRES_COMMAND_OK) {
+    quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
+    PQclear(r);
+    quadra_idrows_free(out);
+    return -1;
+  }
+  PQclear(r);
+  int nc = p->ncols, hastxt = 0;
+  for (int j = 0; j < nc; j++) hastxt |= p->decoded[j];
+  long long cap = 0, ntemp = 0;
+  int rc = 0;
+  for (;;) {
+    r = PQexec(c->pg, "fetch 5000 from quadra_rows");
+    if (PQresultStatus(r) != PGRES_TUPLES_OK) {
+      quadra_fail(e, 400, "%s", PQresultErrorMessage(r));
+      PQclear(r);
+      rc = -1;
+      break;
+    }
+    int nr = PQntuples(r);
+    for (int i = 0; i < nr; i++) {
+      if (limit > 0 && out->n >= limit) {
+        out->truncated = 1;
+        break;
+      }
+      if (out->n == cap) {
+        cap = cap ? cap * 2 : 256;
+        out->ids = realloc(out->ids, sizeof *out->ids * (size_t)(cap * nc + 1));
+        if (!out->ids) abort();
+        if (hastxt) {
+          out->txt = realloc(out->txt, sizeof *out->txt * (size_t)(cap * nc + 1));
+          if (!out->txt) abort();
+        }
+      }
+      long long *row = out->ids + out->n * nc;
+      for (int j = 0; j < nc; j++) {
+        if (hastxt) out->txt[out->n * nc + j] = 0;
+        if (PQgetisnull(r, i, j)) row[j] = QUADRA_ID_NULL;
+        else if (p->decoded[j]) {
+          row[j] = QUADRA_ID_TEXT;
+          if (!(out->txt[out->n * nc + j] = strdup(PQgetvalue(r, i, j)))) abort();
+        } else {
+          row[j] = atoll(PQgetvalue(r, i, j));
+          if (row[j] >= TEMP_ID) ntemp++;
+        }
+      }
+      out->n++;
+    }
+    PQclear(r);
+    if (!nr || out->truncated) break;
+  }
+  PQclear(PQexec(c->pg, "close quadra_rows"));
+  if (!rc && ntemp) {
+    quadra_arena t = {0};
+    long long *tmp = quadra_alloc(&t, sizeof *tmp * (size_t)ntemp), k = 0, total = out->n * nc;
+    for (long long i = 0; i < total; i++)
+      if (out->ids[i] >= TEMP_ID) tmp[k++] = out->ids[i];
+    id_map m;
+    if (decode_ids(c, tmp, k, &t, &m, e)) rc = -1;
+    else {
+      if (!out->txt) {
+        out->txt = calloc((size_t)total + 1, sizeof *out->txt);
+        if (!out->txt) abort();
+      }
+      for (long long i = 0; i < total; i++)
+        if (out->ids[i] >= TEMP_ID) {
+          const char *v = map_get(&m, out->ids[i]);
+          out->ids[i] = v ? QUADRA_ID_TEXT : QUADRA_ID_NULL;
+          if (v && !(out->txt[i] = strdup(v))) abort();
+        }
+    }
+    quadra_arena_reset(&t);
+  }
+  if (rc) quadra_idrows_free(out);
+  return rc;
+}
+
+void quadra_idrows_slice(quadra_arena *a, const quadra_idrows *r, long long from, long long to, quadra_idrows *out) {
+  *out = *r;
+  if (from < 0) from = 0;
+  if (to > r->n) to = r->n;
+  if (from > to) from = to;
+  int nc = r->ncols;
+  long long n = to - from;
+  out->n = n;
+  out->total = r->n;
+  out->ids = quadra_alloc(a, sizeof *out->ids * (size_t)(n * nc + 1));
+  if (n) memcpy(out->ids, r->ids + from * nc, sizeof *out->ids * (size_t)(n * nc));
+  out->txt = 0;
+  if (r->txt) {
+    out->txt = quadra_alloc(a, sizeof *out->txt * (size_t)(n * nc + 1));
+    for (long long i = 0; i < n * nc; i++) out->txt[i] = r->txt[from * nc + i] ? quadra_strdup(a, r->txt[from * nc + i]) : 0;
+  }
+  out->vars = quadra_alloc(a, sizeof *out->vars * (size_t)(r->nvars + 1));
+  for (int i = 0; i < r->nvars; i++) out->vars[i] = quadra_strdup(a, r->vars[i]);
+}
+
+qj *quadra_idrows_decode(quadra_conn *c, const quadra_idrows *r, quadra_arena *a, quadra_err *e) {
+  long long total = r->n * r->ncols, k = 0;
+  long long *ids = quadra_alloc(a, sizeof *ids * (size_t)(total + 1));
+  for (long long i = 0; i < total; i++)
+    if (r->ids[i] != QUADRA_ID_NULL && r->ids[i] != QUADRA_ID_TEXT) ids[k++] = r->ids[i];
+  id_map m;
+  if (decode_ids(c, ids, k, a, &m, e)) return 0;
+  qj *rows = qj_arr(a);
+  for (long long i = 0; i < r->n; i++) {
+    qj *row = qj_arr(a);
+    for (int j = 0; j < r->ncols; j++) {
+      long long id = r->ids[i * r->ncols + j];
+      const char *v = id == QUADRA_ID_NULL ? 0 : id == QUADRA_ID_TEXT ? r->txt[i * r->ncols + j] : map_get(&m, id);
+      qj_push(row, v ? qj_str(a, v) : qj_null(a));
+    }
+    qj_push(rows, row);
+  }
+  return rows;
 }

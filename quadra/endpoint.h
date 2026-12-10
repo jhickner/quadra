@@ -6,6 +6,7 @@
 typedef struct quadra_runs quadra_runs;
 
 qj *quadra_app_query(quadra_ctx *x, const char *text, const qj *person, long long version, long long limit, const char *run);
+qj *quadra_app_query_page(quadra_ctx *x, const char *text, const qj *person, long long version, const char *run, long long page, long long size);
 void quadra_sparql_stream(quadra_ctx *x, quadra_req *r, const char *text, const qj *person, long long version, const char *accept);
 qj *quadra_app_explain(quadra_ctx *x, const char *text, const qj *person, long long version, int analyze);
 qj *quadra_sparql_json(quadra_ctx *x, const qj *res);
