@@ -319,7 +319,6 @@ int quadra_query_ids(quadra_conn *c, const quadra_plan *p, long long limit, quad
   quadra_buf b = {0};
   quadra_buf_put(&b, "declare quadra_rows no scroll cursor for ");
   quadra_buf_put(&b, p->ids_sql);
-  if (limit > 0) quadra_buf_printf(&b, " limit %lld", limit + 1);
   PGresult *r = PQexec(c->pg, b.p);
   quadra_buf_free(&b);
   if (PQresultStatus(r) != PGRES_COMMAND_OK) {
