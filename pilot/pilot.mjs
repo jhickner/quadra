@@ -1665,7 +1665,7 @@ async function g_gvis(A) {
   const lk = (n) => (n?.groups || []).some((g) => JSON.stringify(g).includes("gvisLink"));
   check(lk(an) && !lk(cn), `gvis: graph node shows the restricted link only to its readers ${pyrepr([lk(an), lk(cn)])}`);
   const anb = await j(await ad.get("/api/graph/nb", { params: { iri: pub } })), cnb = await j(await co.get("/api/graph/nb", { params: { iri: pub } }));
-  const hs = (n) => JSON.stringify(n?.rows || []).includes("GvisSecret");
+  const hs = (n) => JSON.stringify([n?.rows || [], n?.terms || []]).includes("GvisSecret");
   check(hs(anb) && !hs(cnb), `gvis: neighbours list the restricted term only to its readers ${pyrepr([anb?.total, cnb?.total])}`);
   const af = await j(await ad.get("/api/terms/count", { params: { iri: pub, tab: "facts" } })), cf = await j(await co.get("/api/terms/count", { params: { iri: pub, tab: "facts" } }));
   check(af?.n > cf?.n, `gvis: facts count hides restricted facts ${pyrepr([af, cf])}`);

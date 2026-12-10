@@ -401,14 +401,14 @@ void quadra_ctx_warm(quadra_ctx *x) {
   pthread_mutex_lock(&x->app->mu);
   int n = x->app->warmed++;
   pthread_mutex_unlock(&x->app->mu);
-  if (n >= 4) return;
   jmp_buf jb;
   x->jb = &jb;
   if (!setjmp(jb)) {
-    {
-      quadra_conn *c = quadra_ro(x);
+    quadra_conn *cs[2] = {quadra_wr(x), n < 4 ? quadra_ro(x) : 0};
+    for (int i = 0; i < 2; i++) {
+      if (!cs[i]) continue;
       quadra_err e = {0};
-      quadra_exec(&x->a, c->pg,
+      quadra_exec(&x->a, cs[i]->pg,
                   "select (select coalesce(max(id), 0) from version) as v, (select id from term where h = sp_hash(1, '', '', '')) as t, "
                   "(select count(*) from (select 1 from quad_head where s = 0 and p = 0 and o = 0 and g = 0 limit 1) z) as q",
                   0, 0, &e);
