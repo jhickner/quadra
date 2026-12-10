@@ -140,6 +140,56 @@ PGresult *dbqp(pgc *c, const char *sql, int n, const char *const *vals) {
   return r;
 }
 
+static unsigned long long tkey_hash(const char *s) {
+  unsigned long long h = 1469598103934665603ull;
+  while (*s) h = (h ^ (unsigned char)*s++) * 1099511628211ull;
+  return h;
+}
+
+static char *tkey(int k, const char *v, const char *dt, const char *lang) {
+  size_t n = strlen(v) + strlen(dt) + strlen(lang) + 16;
+  char *r = xrealloc(0, n);
+  snprintf(r, n, "%d\x1f%s\x1f%s\x1f%s", k, v, dt, lang);
+  return r;
+}
+
+static long long tc_get(pgc *c, const char *key) {
+  if (!c->ctc) return -1;
+  for (unsigned long long i = tkey_hash(key) & (unsigned long long)(c->ctc - 1);; i = (i + 1) & (unsigned long long)(c->ctc - 1)) {
+    if (!c->tc[i].key) return -1;
+    if (!strcmp(c->tc[i].key, key)) return c->tc[i].id;
+  }
+}
+
+static void tc_free(pgc *c) {
+  for (int i = 0; i < c->ctc; i++) free(c->tc[i].key);
+  free(c->tc);
+  c->tc = 0;
+  c->ntc = c->ctc = 0;
+}
+
+static void tc_put(pgc *c, char *key, long long id) {
+  if (c->ntc >= 65536) tc_free(c);
+  if (2 * (c->ntc + 1) > c->ctc) {
+    int cap = c->ctc ? c->ctc * 2 : 256;
+    tcent *t = xrealloc(0, sizeof *t * (size_t)cap);
+    memset(t, 0, sizeof *t * (size_t)cap);
+    for (int i = 0; i < c->ctc; i++)
+      if (c->tc[i].key) {
+        unsigned long long j = tkey_hash(c->tc[i].key) & (unsigned long long)(cap - 1);
+        while (t[j].key) j = (j + 1) & (unsigned long long)(cap - 1);
+        t[j] = c->tc[i];
+      }
+    free(c->tc);
+    c->tc = t;
+    c->ctc = cap;
+  }
+  unsigned long long j = tkey_hash(key) & (unsigned long long)(c->ctc - 1);
+  while (c->tc[j].key) j = (j + 1) & (unsigned long long)(c->ctc - 1);
+  c->tc[j] = (tcent){key, id};
+  c->ntc++;
+}
+
 long long term_lookup(pgc *c, int k, const char *v, const char *dt, const char *lang, int intern) {
   dt = dt ? dt : "";
   lang = lang ? lang : "";
@@ -148,6 +198,12 @@ long long term_lookup(pgc *c, int k, const char *v, const char *dt, const char *
     if (t->k == k && !strcmp(t->v, v) && !strcmp(t->dt, dt) && !strcmp(t->lang, lang))
       return t->id;
   }
+  char *key = tkey(k, v, dt, lang);
+  long long id = tc_get(c, key);
+  if (id >= 0) {
+    free(key);
+    return id;
+  }
   char ks[8];
   snprintf(ks, sizeof ks, "%d", k);
   const char *vals[4] = {ks, v, dt, lang};
@@ -155,9 +211,17 @@ long long term_lookup(pgc *c, int k, const char *v, const char *dt, const char *
                      intern ? "select sp_intern(row($1::int2, $2, $3, $4)::rt)"
                             : "select id from term where h = sp_hash($1::int, $2, $3, $4)",
                      4, vals);
-  if (!r) return -2;
-  long long id = PQntuples(r) && !PQgetisnull(r, 0, 0) ? atoll(PQgetvalue(r, 0, 0)) : -1;
+  if (!r) {
+    free(key);
+    return -2;
+  }
+  id = PQntuples(r) && !PQgetisnull(r, 0, 0) ? atoll(PQgetvalue(r, 0, 0)) : -1;
   PQclear(r);
+  if (id >= 0 && !intern) {
+    tc_put(c, key, id);
+    return id;
+  }
+  free(key);
   if (id < 0) return id;
   if (c->nconst == c->cconst) {
     c->cconst = c->cconst ? c->cconst * 2 : 32;
@@ -182,25 +246,35 @@ void pgc_init(pgc *c, PGconn *db) {
   spm_quad_init(&c->q, &c->qh);
 }
 
-static int pstat(pgc *c, long long p, double *n, double *ns, double *no) {
-  if (!c->ps_loaded) {
-    PGresult *r = dbq(c, "select p, sum(n), max(ns), max(no) from pred_stats group by p");
-    if (!r) return 0;
-    c->nps = c->cps = PQntuples(r);
-    c->ps_p = realloc(c->ps_p, sizeof *c->ps_p * (size_t)(c->cps + 1));
-    c->ps_n = realloc(c->ps_n, sizeof *c->ps_n * (size_t)(c->cps + 1));
-    c->ps_s = realloc(c->ps_s, sizeof *c->ps_s * (size_t)(c->cps + 1));
-    c->ps_o = realloc(c->ps_o, sizeof *c->ps_o * (size_t)(c->cps + 1));
-    c->ps_total = 0;
-    for (int i = 0; i < c->nps; i++) {
-      c->ps_p[i] = atoll(PQgetvalue(r, i, 0));
-      c->ps_total += c->ps_n[i] = atof(PQgetvalue(r, i, 1));
-      c->ps_s[i] = atof(PQgetvalue(r, i, 2));
-      c->ps_o[i] = atof(PQgetvalue(r, i, 3));
-    }
-    PQclear(r);
-    c->ps_loaded = 1;
+int pgc_load_stats(pgc *c) {
+  if (c->ps_loaded) return 1;
+  PGresult *r = dbq(c, "select p, sum(n), max(ns), max(no), bool_or(coalesce((to_jsonb(ps) ->> 'nd')::bigint, 1) > 0) from pred_stats ps group by p");
+  if (!r) return 0;
+  int n = PQntuples(r);
+  c->nps = c->cps = c->npd = n;
+  c->ps_p = xrealloc(c->ps_p, sizeof *c->ps_p * (size_t)(n + 1));
+  c->ps_n = xrealloc(c->ps_n, sizeof *c->ps_n * (size_t)(n + 1));
+  c->ps_s = xrealloc(c->ps_s, sizeof *c->ps_s * (size_t)(n + 1));
+  c->ps_o = xrealloc(c->ps_o, sizeof *c->ps_o * (size_t)(n + 1));
+  c->pd_p = xrealloc(c->pd_p, sizeof *c->pd_p * (size_t)(n + 1));
+  c->pd_f = xrealloc(c->pd_f, (size_t)n + 1);
+  c->ps_total = 0;
+  c->pd_any = n == 0;
+  for (int i = 0; i < n; i++) {
+    c->pd_p[i] = c->ps_p[i] = atoll(PQgetvalue(r, i, 0));
+    c->ps_total += c->ps_n[i] = atof(PQgetvalue(r, i, 1));
+    c->ps_s[i] = atof(PQgetvalue(r, i, 2));
+    c->ps_o[i] = atof(PQgetvalue(r, i, 3));
+    c->pd_f[i] = PQgetvalue(r, i, 4)[0] == 't';
+    c->pd_any |= c->pd_f[i];
   }
+  PQclear(r);
+  c->ps_loaded = c->pd_loaded = 1;
+  return 1;
+}
+
+static int pstat(pgc *c, long long p, double *n, double *ns, double *no) {
+  if (!pgc_load_stats(c)) return 0;
   if (p < 0) {
     *n = c->ps_total;
     *ns = *no = 1;
@@ -216,25 +290,7 @@ static int pstat(pgc *c, long long p, double *n, double *ns, double *no) {
 }
 
 static int pred_dup(pgc *c, long long p) {
-  if (!c->pd_loaded) {
-    c->pd_loaded = 1;
-    c->pd_any = 1;
-    PGresult *r = dbq(c, "select exists (select 1 from pg_attribute where attrelid = to_regclass('pred_stats') and attname = 'nd' and not attisdropped)");
-    if (!r) return 1;
-    int have = PQntuples(r) && PQgetvalue(r, 0, 0)[0] == 't';
-    PQclear(r);
-    if (!have || !(r = dbq(c, "select p, bool_or(nd is null or nd > 0) from pred_stats group by p"))) return 1;
-    c->npd = PQntuples(r);
-    c->pd_p = pa(c, sizeof *c->pd_p * (size_t)(c->npd + 1));
-    c->pd_f = pa(c, (size_t)c->npd + 1);
-    c->pd_any = c->npd == 0;
-    for (int i = 0; i < c->npd; i++) {
-      c->pd_p[i] = atoll(PQgetvalue(r, i, 0));
-      c->pd_f[i] = PQgetvalue(r, i, 1)[0] == 't';
-      c->pd_any |= c->pd_f[i];
-    }
-    PQclear(r);
-  }
+  if (!pgc_load_stats(c)) return 1;
   if (p < 0) return c->pd_any;
   for (int i = 0; i < c->npd; i++)
     if (c->pd_p[i] == p) return c->pd_f[i];
@@ -246,7 +302,7 @@ static int closure_pred(pgc *c, long long p) {
     PGresult *r = dbq(c, "select p from closure_pred");
     if (!r) return 0;
     c->ncpreds = PQntuples(r);
-    c->cpreds = pa(c, sizeof *c->cpreds * (size_t)(c->ncpreds + 1));
+    c->cpreds = xrealloc(0, sizeof *c->cpreds * (size_t)(c->ncpreds + 1));
     for (int i = 0; i < c->ncpreds; i++) c->cpreds[i] = atoll(PQgetvalue(r, i, 0));
     PQclear(r);
     c->cpreds_loaded = 1;
@@ -275,7 +331,7 @@ int pgc_spc_err(pgc *c, spc *k) {
   return 1;
 }
 
-void pgc_reset(pgc *c) {
+void pgc_clear(pgc *c) {
   while (c->arena) {
     ablk *n = c->arena->next;
     free(c->arena);
@@ -284,7 +340,19 @@ void pgc_reset(pgc *c) {
   free(c->consts);
   c->consts = 0;
   c->nconst = c->cconst = 0;
-  c->cpreds_loaded = 0;
+  spm_quad_clear(&c->q);
+  c->q.as_of = -1;
+  c->q.fixed_order = 0;
+  c->q.acl_on = c->q.acl_rel = c->q.dflt_rel = c->q.explicit_ds = 0;
+  c->base = 0;
+  c->err[0] = 0;
+  snprintf(c->salt, sizeof c->salt, "%lx%lx", (unsigned long)rand(), (unsigned long)rand());
+}
+
+void pgc_flush(pgc *c) {
+  free(c->cpreds);
+  c->cpreds = 0;
+  c->ncpreds = c->cpreds_loaded = 0;
   free(c->ps_p);
   free(c->ps_n);
   free(c->ps_s);
@@ -292,10 +360,15 @@ void pgc_reset(pgc *c) {
   c->ps_p = 0;
   c->ps_n = c->ps_s = c->ps_o = 0;
   c->nps = c->cps = c->ps_loaded = 0;
+  free(c->pd_p);
+  free(c->pd_f);
   c->pd_p = 0;
   c->pd_f = 0;
   c->npd = c->pd_loaded = c->pd_any = 0;
-  spm_quad_clear(&c->q);
-  c->err[0] = 0;
+  tc_free(c);
 }
 
+void pgc_reset(pgc *c) {
+  pgc_clear(c);
+  pgc_flush(c);
+}

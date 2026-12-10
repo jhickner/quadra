@@ -170,6 +170,8 @@ void quadra_auth_conf(quadra_app *app) {
 }
 
 void quadra_auth_load(quadra_ctx *x) {
+  long long gen;
+  if (quadra_auth_cached(x->app, &x->au, &gen)) return;
   x->au = x->app->auth.d;
   qj *st = Q10(x, "select mode, policy from auth_setting where id = 1");
   qj *pol = qj_get(st, "policy");
@@ -177,17 +179,19 @@ void quadra_auth_load(quadra_ctx *x) {
     qj *v = qj_get(pol, POLICY[i].k);
     if (qj_is(v, QJ_INT)) pol_set(&x->au, i, v->i);
   }
-  if (x->app->auth.pinned) return;
-  const char *m = qj_gs(st, "mode");
-  if (m && (!strcmp(m, "none") || !strcmp(m, "users"))) {
-    x->au.none = !strcmp(m, "none");
-    x->au.mode = x->au.none ? "none" : "users";
-    x->au.source = "db";
-  } else {
-    x->au.none = 1;
-    x->au.mode = "none";
-    x->au.source = "default";
+  if (!x->app->auth.pinned) {
+    const char *m = qj_gs(st, "mode");
+    if (m && (!strcmp(m, "none") || !strcmp(m, "users"))) {
+      x->au.none = !strcmp(m, "none");
+      x->au.mode = x->au.none ? "none" : "users";
+      x->au.source = "db";
+    } else {
+      x->au.none = 1;
+      x->au.mode = "none";
+      x->au.source = "default";
+    }
   }
+  quadra_auth_cache_put(x->app, &x->au, gen);
 }
 
 static int fixtures(quadra_ctx *x) { return qj_gb(CFG->dev, "fixture_logins"); }
@@ -573,6 +577,7 @@ qj *quadra_auth_set_policy(quadra_ctx *x, const qj *b, const char **detail) {
   X(x, "insert into auth_setting (id, policy, updated) values (1, $1::jsonb, $2::timestamptz) on conflict (id) do update set policy = auth_setting.policy || excluded.policy, "
        "updated = excluded.updated",
     qj_text(A_, b), quadra_now(x));
+  quadra_auth_changed(x->app);
   quadra_auth_load(x);
   quadra_buf d = {0};
   int any = 0;
@@ -618,6 +623,7 @@ qj *quadra_auth_set_mode(quadra_ctx *x, const qj *mv, const qj *admin, const cha
     quadra_now(x));
   quadra_commit(x);
   x->jb = old;
+  quadra_auth_changed(x->app);
   quadra_auth_load(x);
   return u;
 }

@@ -89,6 +89,12 @@ void spg_reset(spg *g) {
   hook(g);
 }
 
+void spg_clear(spg *g) { pgc_clear(&g->c); }
+
+void spg_flush(spg *g) { pgc_flush(&g->c); }
+
+int spg_prime(spg *g) { return pgc_load_stats(&g->c); }
+
 const char *spg_errmsg(const spg *g) { return g->c.err[0] ? g->c.err : 0; }
 
 void spg_opts_init(spg_opts *o) {

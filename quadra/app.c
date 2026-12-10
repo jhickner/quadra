@@ -1,9 +1,11 @@
 #include "app.h"
 #include "auth.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -261,6 +263,13 @@ quadra_conn *quadra_ro(quadra_ctx *x) {
     quadra_err e = {0};
     if (quadra_conn_use(x->ro, x->app->schema, x->app->fns, x->app->knn_sql ? "urn:quadra:knn" : 0, x->app->knn_sql, &e)) quadra_raise(x, 503, "%s", e.msg);
   }
+  pthread_mutex_lock(&x->app->mu);
+  long long g = x->app->lsn.live ? x->app->lsn.gen : -1;
+  pthread_mutex_unlock(&x->app->mu);
+  if (g < 0 || x->ro->sgen != g) {
+    spg_flush(x->ro->g);
+    x->ro->sgen = g;
+  }
   return x->ro;
 }
 
@@ -305,6 +314,135 @@ void quadra_unlock_apply(quadra_ctx *x) {
 }
 
 long long quadra_head(quadra_ctx *x) { return qj_gi(Q10(x, "select coalesce(max(id), 0) as v from version"), "v", 0); }
+
+long long quadra_head_fast(quadra_ctx *x) {
+  quadra_app *app = x->app;
+  pthread_mutex_lock(&app->mu);
+  int ok = app->lsn.live && app->lsn.head_ok;
+  long long v = app->lsn.head, g = app->lsn.gen;
+  pthread_mutex_unlock(&app->mu);
+  if (ok) return v;
+  v = quadra_head(x);
+  pthread_mutex_lock(&app->mu);
+  if (app->lsn.live && app->lsn.gen == g) {
+    app->lsn.head = v;
+    app->lsn.head_ok = 1;
+  }
+  pthread_mutex_unlock(&app->mu);
+  return v;
+}
+
+int quadra_auth_cached(quadra_app *app, quadra_auth_set *out, long long *gen) {
+  pthread_mutex_lock(&app->mu);
+  int ok = app->lsn.live && app->lsn.au_ok;
+  if (ok) *out = app->lsn.au;
+  *gen = app->lsn.live ? app->lsn.au_gen : -1;
+  pthread_mutex_unlock(&app->mu);
+  return ok;
+}
+
+void quadra_auth_cache_put(quadra_app *app, const quadra_auth_set *au, long long gen) {
+  pthread_mutex_lock(&app->mu);
+  if (gen >= 0 && app->lsn.live && app->lsn.au_gen == gen) {
+    app->lsn.au = *au;
+    app->lsn.au_ok = 1;
+  }
+  pthread_mutex_unlock(&app->mu);
+}
+
+void quadra_auth_changed(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  app->lsn.au_ok = 0;
+  app->lsn.au_gen++;
+  pthread_mutex_unlock(&app->mu);
+}
+
+static void lsn_drop(quadra_app *app, int live) {
+  pthread_mutex_lock(&app->mu);
+  app->lsn.live = live;
+  app->lsn.head_ok = app->lsn.au_ok = 0;
+  app->lsn.gen++;
+  app->lsn.au_gen++;
+  pthread_mutex_unlock(&app->mu);
+}
+
+static PGconn *lsn_connect(quadra_app *app) {
+  char listen[128];
+  snprintf(listen, sizeof listen, "listen \"qn_%s\"", app->schema);
+  PGconn *pg = PQconnectdb(app->db_url);
+  int ok = PQstatus(pg) == CONNECTION_OK;
+  if (ok) {
+    PQclear(PQexec(pg, "set application_name = 'quadra-listen'"));
+    PGresult *r = PQexec(pg, listen);
+    ok = PQresultStatus(r) == PGRES_COMMAND_OK;
+    PQclear(r);
+  }
+  if (!ok) {
+    PQfinish(pg);
+    return 0;
+  }
+  lsn_drop(app, 1);
+  return pg;
+}
+
+static void *lsn_loop(void *arg) {
+  quadra_app *app = arg;
+  PGconn *pg = app->lsn.pg;
+  app->lsn.pg = 0;
+  for (;;) {
+    pthread_mutex_lock(&app->mu);
+    int stop = app->stopping;
+    pthread_mutex_unlock(&app->mu);
+    if (stop) break;
+    if (!pg) pg = lsn_connect(app);
+    int ok = pg != 0;
+    while (ok) {
+      fd_set rs;
+      FD_ZERO(&rs);
+      int fd = PQsocket(pg), mx = fd > app->lsn.fd[0] ? fd : app->lsn.fd[0];
+      FD_SET(fd, &rs);
+      FD_SET(app->lsn.fd[0], &rs);
+      struct timeval tv = {60, 0};
+      int n = select(mx + 1, &rs, 0, 0, &tv);
+      if (n < 0 && errno != EINTR) ok = 0;
+      if (n > 0 && FD_ISSET(app->lsn.fd[0], &rs)) break;
+      if (!PQconsumeInput(pg) || PQstatus(pg) != CONNECTION_OK) ok = 0;
+      PGnotify *nf;
+      int head = 0, au = 0;
+      while ((nf = PQnotifies(pg))) {
+        if (!strcmp(nf->extra, "auth_setting")) au = 1;
+        else head = 1;
+        PQfreemem(nf);
+      }
+      if (head) {
+        pthread_mutex_lock(&app->mu);
+        app->lsn.head_ok = 0;
+        app->lsn.gen++;
+        pthread_mutex_unlock(&app->mu);
+      }
+      if (au) quadra_auth_changed(app);
+    }
+    lsn_drop(app, 0);
+    if (pg) PQfinish(pg);
+    pg = 0;
+    pthread_mutex_lock(&app->mu);
+    if (!app->stopping) {
+      struct timeval now;
+      gettimeofday(&now, 0);
+      struct timespec until = {now.tv_sec + 1, (long)now.tv_usec * 1000};
+      pthread_cond_timedwait(&app->cv, &app->mu, &until);
+    }
+    pthread_mutex_unlock(&app->mu);
+  }
+  return 0;
+}
+
+void quadra_listen_start(quadra_app *app) {
+  if (app->lsn.running || pipe(app->lsn.fd)) return;
+  app->lsn.pg = lsn_connect(app);
+  app->lsn.running = 1;
+  pthread_create(&app->lsn.th, 0, lsn_loop, app);
+}
 
 long long quadra_tid(quadra_ctx *x, const char *iri) {
   if (!iri) return -1;
@@ -356,6 +494,8 @@ void quadra_head_changed(quadra_app *app) {
   quadra_qcache_clear(app);
   pthread_mutex_lock(&app->mu);
   app->head_seq++;
+  app->lsn.head_ok = 0;
+  app->lsn.gen++;
   pthread_cond_broadcast(&app->cv);
   pthread_mutex_unlock(&app->mu);
 }
@@ -380,7 +520,7 @@ int quadra_wait_seq(quadra_app *app, long long *seq, int head, double timeout_ms
 void quadra_sync_graphs(quadra_ctx *x) {
   quadra_config *c = x->app->cfg;
   if (!qj_len(c->graph_prefixes)) return;
-  long long h = quadra_head(x);
+  long long h = quadra_head_fast(x);
   pthread_mutex_lock(&x->app->mu);
   long long since = x->app->graphs_v;
   pthread_mutex_unlock(&x->app->mu);
@@ -399,6 +539,10 @@ void quadra_sync_graphs(quadra_ctx *x) {
 void quadra_sync_graph_meta(quadra_ctx *x) {
   quadra_config *c = x->app->cfg;
   quadra_reg *rg = quadra_cfg_reg(c);
+  pthread_mutex_lock(&x->app->mu);
+  int seen = x->app->meta_reg == rg;
+  pthread_mutex_unlock(&x->app->mu);
+  if (seen) return;
   qj *iris = qj_arr(A_), *keys = qj_arr(A_), *marks = qj_arr(A_), *pres = qj_arr(A_), *pmarks = qj_arr(A_), *gp;
   for (int i = 0; i < rg->graphs->n; i++) {
     qj *g = rg->graphs->v[i];
@@ -409,6 +553,7 @@ void quadra_sync_graph_meta(quadra_ctx *x) {
   }
   pthread_mutex_lock(&x->app->mu);
   int same = x->app->meta_n == iris->n;
+  if (same) x->app->meta_reg = rg;
   pthread_mutex_unlock(&x->app->mu);
   if (same) return;
   QJ_EACH(i, gp, c->graph_prefixes) {
@@ -429,6 +574,7 @@ void quadra_sync_graph_meta(quadra_ctx *x) {
   quadra_vis_sync(x);
   pthread_mutex_lock(&x->app->mu);
   x->app->meta_n = iris->n;
+  x->app->meta_reg = rg;
   pthread_mutex_unlock(&x->app->mu);
 }
 
@@ -472,7 +618,8 @@ void quadra_ctx_reset(quadra_ctx *x) {
     quadra_conn *c = i ? x->ro : x->wr;
     if (!c) continue;
     if (PQtransactionStatus(c->pg) != PQTRANS_IDLE) PQclear(PQexec(c->pg, "rollback"));
-    spg_reset(c->g);
+    if (i) spg_clear(c->g);
+    else spg_reset(c->g);
   }
   quadra_arena_reset(&x->a);
   quadra_err_clear(&x->err);
@@ -489,12 +636,13 @@ void quadra_ctx_reset(quadra_ctx *x) {
 
 void quadra_ctx_warm(quadra_ctx *x) {
   pthread_mutex_lock(&x->app->mu);
-  int n = x->app->warmed++;
+  x->app->warmed++;
   pthread_mutex_unlock(&x->app->mu);
   jmp_buf jb;
   x->jb = &jb;
   if (!setjmp(jb)) {
-    quadra_conn *cs[2] = {quadra_wr(x), n < 4 ? quadra_ro(x) : 0};
+    quadra_conn *cs[2] = {quadra_wr(x), quadra_ro(x)};
+    spg_prime(cs[1]->g);
     for (int i = 0; i < 2; i++) {
       if (!cs[i]) continue;
       quadra_err e = {0};
@@ -687,6 +835,13 @@ void quadra_app_free(quadra_app *app) {
     PQcancel(app->qix.cancel, eb, sizeof eb);
   }
   pthread_mutex_unlock(&app->mu);
+  if (app->lsn.running) {
+    if (write(app->lsn.fd[1], "x", 1) < 0) quadra_log(QUADRA_WARN, "listen stop: %s", strerror(errno));
+    pthread_join(app->lsn.th, 0);
+    close(app->lsn.fd[0]);
+    close(app->lsn.fd[1]);
+    app->lsn.running = 0;
+  }
   quadra_catalog_stop(app);
   quadra_ix_stop(app);
   quadra_counts_stop(app);

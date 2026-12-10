@@ -367,6 +367,7 @@ a.open { margin-left: 8px; font-size: 12px; font-weight: 500; color: var(--blue)
 .qsel { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 12px; color: var(--muted); }
 .qsel select { field-sizing: content; border: 0; background-color: transparent; font-family: var(--mono); font-weight: 600; color: var(--ink); font-size: 12px; outline: 0; max-width: 180px; }
 .cost { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 7px; background: var(--side); font-size: 12px; color: var(--muted); }
+.cost[hidden] { display: none; }
 .cost b { font-family: var(--mono); font-weight: 600; color: var(--green); }
 .cost b.med { color: var(--amber); } .cost b.high { color: var(--red); }
 .qhead .btn { height: 32px; }

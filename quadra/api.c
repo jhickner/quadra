@@ -2941,14 +2941,14 @@ static const route ROUTES[] = {
     {"GET", "/api/resolve", h_resolve, 1, 0},
     {"GET", "/api/impact", h_impact, 1, 0},
     {"GET", "/api/schema", h_schema, 1, 0},
-    {"POST", "/api/query", h_ui_query, 1, "sparql"},
-    {"GET", "/api/graph/node", h_gv_node, 1, "sparql"},
-    {"GET", "/api/graph/nb", h_gv_nb, 1, "sparql"},
-    {"GET", "/api/graph/reach", h_gv_reach, 1, "sparql"},
-    {"GET", "/api/graph/classes", h_gv_classes, 1, "sparql"},
-    {"GET", "/api/graph/uses", h_gv_uses, 1, "sparql"},
-    {"POST", "/api/query/cancel", h_ui_query_cancel, 1, "sparql"},
-    {"POST", "/api/query/catalog", h_cnt_catalog, 1, "sparql"},
+    {"POST", "/api/query", h_ui_query, 1, 0},
+    {"GET", "/api/graph/node", h_gv_node, 1, 0},
+    {"GET", "/api/graph/nb", h_gv_nb, 1, 0},
+    {"GET", "/api/graph/reach", h_gv_reach, 1, 0},
+    {"GET", "/api/graph/classes", h_gv_classes, 1, 0},
+    {"GET", "/api/graph/uses", h_gv_uses, 1, 0},
+    {"POST", "/api/query/cancel", h_ui_query_cancel, 1, 0},
+    {"POST", "/api/query/catalog", h_cnt_catalog, 1, 0},
     {"POST", "/api/query/explain", h_explain, 1, 0},
     {"GET", "/api/vectors", h_vectors, 1, "vectors"},
     {"POST", "/api/vectors", h_vectors, 1, "vectors"},
@@ -3057,6 +3057,7 @@ static void sparql_ep(call *c) {
   int ust;
   const char *csrf;
   qj *volatile p = 0;
+  const char *volatile u = 0;
   jmp_buf jb, *old = x->jb;
   if (setjmp(jb)) {
     x->jb = old;
@@ -3065,7 +3066,7 @@ static void sparql_ep(call *c) {
     qj *extra = x->err.extra;
     int st = x->err.status >= 400 && x->err.status < 600 ? x->err.status : 400;
     quadra_rollback(x);
-    audit_quiet(x, p, "sparql", "", "rejected", msg, 0);
+    if (u) audit_quiet(x, p, "sparql", "", "rejected", msg, 0);
     if (!c->r->started) send_err(c, st, msg, extra);
     return;
   }
@@ -3079,7 +3080,7 @@ static void sparql_ep(call *c) {
   c->p = p;
   const char *ct = quadra_req_header(c->r, "content-type");
   if (!ct) ct = "";
-  const char *q = 0, *u = 0;
+  const char *q = 0;
   if (!strcmp(c->r->method, "GET")) q = qp(c, "query");
   else {
     quadra_err e = {0};
@@ -3117,7 +3118,6 @@ static void sparql_ep(call *c) {
   const char *accept = quadra_req_header(c->r, "accept");
   if (!accept || !*accept) accept = qp(c, "format") ? qp(c, "format") : "";
   if (quadra_stream_accept(accept)) {
-    audit(x, p, "sparql", "", "ok", "", 0);
     quadra_sparql_stream(x, c->r, q, p, v, accept);
     x->jb = old;
     return;
@@ -3126,7 +3126,6 @@ static void sparql_ep(call *c) {
   size_t n;
   const char *mt;
   const char *b = quadra_sparql_format(x, r, accept, &n, &mt);
-  audit(x, p, "sparql", "", "ok", "", 0);
   quadra_resp_send(c->r, 200, mt, qj_gb(r, "truncated") ? "X-Onto-Truncated: 1\r\n" : "X-Onto-Truncated: 0\r\n", b, n);
   x->jb = old;
 }
@@ -3173,7 +3172,7 @@ static const char *etag_of(call *c) {
   quadra_ctx *x = c->x;
   quadra_req *r = c->r;
   if ((strcmp(r->method, "GET") && !r->head_only) || !in_list(ETAG_ROUTES, r->path)) return 0;
-  qj *st = Q10(x, "select coalesce(max(id), 0)::text as s from version");
+  const char *st = quadra_i(x, quadra_head_fast(x));
   quadra_app *app = x->app;
   pthread_mutex_lock(&app->mu);
   long long gen = app->data_gen * 1000003 + app->ev_seq * 1009 + app->head_seq, ixv = app->ix.version, ixp = app->ix.passes;
@@ -3181,7 +3180,7 @@ static const char *etag_of(call *c) {
   pthread_mutex_unlock(&app->mu);
   const char *asof = quadra_req_header(r, "x-quadra-asof"), *hide = quadra_req_header(r, "x-quadra-hide");
   quadra_buf k = {0};
-  quadra_buf_printf(&k, "%lld%c%s%c%lld%c%lld%c%lld%c%d%c%s%c%s%c%s%c%s", app->boot_us, 0, S(st, "s"), 0, gen, 0, ixv, 0, ixp, 0, ixr, 0, c->p ? S(c->p, "id") : "", 0,
+  quadra_buf_printf(&k, "%lld%c%s%c%lld%c%lld%c%lld%c%d%c%s%c%s%c%s%c%s", app->boot_us, 0, st, 0, gen, 0, ixv, 0, ixp, 0, ixr, 0, c->p ? S(c->p, "id") : "", 0,
                     asof ? asof : "", 0, hide ? hide : "", 0, r->target);
   char h[65];
   quadra_sha256_hex(k.p, k.n, h);

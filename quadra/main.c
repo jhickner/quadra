@@ -322,6 +322,7 @@ int main(int argc, char **argv) {
   if (!strcmp(cmd, "serve")) {
     app = start(config, db, schema, 1, 1, flag(&a, "--accept-breaking"), &x, &jb);
     quadra_ctx_free(&x);
+    quadra_listen_start(app);
     int w = engines();
     app->workers = w < 16 ? 16 : w;
     quadra_server_opts so = {opt(&a, "--host") ? opt(&a, "--host") : "127.0.0.1", opt(&a, "--port") ? atoi(opt(&a, "--port")) : 7480, w < 16 ? 16 : w,

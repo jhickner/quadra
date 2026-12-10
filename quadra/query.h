@@ -16,7 +16,7 @@ typedef struct {
   double max_cost;
   const char *const *settings;
   int nsettings;
-  int no_txn, ids;
+  int no_txn, ids, cost;
 } quadra_query_opts;
 
 typedef struct {

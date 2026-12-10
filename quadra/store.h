@@ -17,7 +17,8 @@ typedef struct quadra_conn {
   int read_only, ro_ready;
   const char *fns, *knn_iri, *knn_sql;
   char vis[4][17];
-  long long vis_t[4], vis_tick;
+  long long vis_t[4], vis_tick, sgen;
+  char *pre;
 } quadra_conn;
 
 typedef struct {
