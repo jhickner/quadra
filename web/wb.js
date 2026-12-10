@@ -3,6 +3,7 @@ const W3 = 'http://www.w3.org/';
 const STD = new Set(['rdf', 'rdfs', 'owl', 'xsd', 'skos', 'dcterms', 'prov', 'sh', 'oboInOwl', 'vs', 'quadra']);
 const PAGE = 50;
 const VPAGE = 25;
+const VKNN = 200;
 const PEEK = 5;
 const CAT_PAGE = 50;
 const KEY = 'quadra.wb';
@@ -255,7 +256,7 @@ async function header() {
     const g = await C.api('/api/graphs');
     W.graphs = g.items || [];
     const t = W.graphs.reduce((a, x) => a + (x.triples || 0), 0);
-    $('#wbstats').textContent = `${n(t)} triples · ${n(W.graphs.length)} graphs`;
+    $('#wbstats').textContent = `${n(t)} triples · ${n(W.graphs.reduce((a, x) => a + (x.graphs || 1), 0))} graphs`;
   } catch (_) { $('#wbstats').textContent = ''; }
 }
 
@@ -1148,7 +1149,8 @@ function vecQuery() {
   const pat = f.graph ? `GRAPH ${iri(f.graph)} { ?node a ?class }` : '?node a ?class';
   const cls = f.cls ? `\n  FILTER(?class = ${iri(f.cls)})` : '';
   const min = f.min != null ? ` && ?score >= ${Number(f.min)}` : '';
-  return `PREFIX quadra: <urn:quadra:>\nSELECT DISTINCT ?node ?score\nWHERE {\n  ${pat} .${cls}\n  BIND(quadra:similar(?node, ${lit(W.vec.text)}) AS ?score)\n  FILTER(BOUND(?score)${min})\n}\nORDER BY ${W.vec.asc ? 'ASC' : 'DESC'}(?score) ?node`;
+  const knn = W.vec.asc ? '' : `?node quadra:knn (${lit(W.vec.text)} ${VKNN}) .\n  `;
+  return `PREFIX quadra: <urn:quadra:>\nSELECT DISTINCT ?node ?score\nWHERE {\n  ${knn}${pat} .${cls}\n  BIND(quadra:similar(?node, ${lit(W.vec.text)}) AS ?score)\n  FILTER(BOUND(?score)${min})\n}\nORDER BY ${W.vec.asc ? 'ASC' : 'DESC'}(?score) ?node`;
 }
 
 async function vecSearch() {

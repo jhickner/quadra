@@ -374,6 +374,10 @@ async function model() {
   const cap = S.mode === 'b' ? CAP_B : CAP_A;
   const hidden = new Set(S.hidden);
   const groups = f.groups.map((g) => Object.assign({}, g, { state: gstate(g) }));
+  if (!groups.some((g) => g.state === 'show')) {
+    const top = groups.filter((g) => g.state === 'count' && !S.pred[g.key]).sort((a, b) => b.n - a.n)[0];
+    if (top) top.state = 'show';
+  }
   const vis = groups.filter((g) => g.state !== 'off');
   const lists = await settled(vis.map((g) => g.state === 'show' ? nb(S.focus, g, 0, Math.min(g.n, S.more[g.key] || cap), { sort: 'deg' }) : (filtered() ? nb(S.focus, g, 0, 1) : Promise.resolve({ rows: [], total: g.n }))), (i) => ({ rows: [], total: vis[i].n, failed: true }));
   const nodes = new Map();
@@ -495,9 +499,10 @@ async function start() {
     if (V !== mine) return;
     V.graphs = g.items || [];
     const t = V.graphs.reduce((a, x) => a + (x.triples || 0), 0);
+    V.gcount = V.graphs.reduce((a, x) => a + (x.graphs || 1), 0);
     const st = $('#gvstats');
-    if (st) st.textContent = `${n(t)} triples · ${n(V.graphs.length)} graphs`;
-    $$('[data-gtot]').forEach((e) => { e.textContent = n(V.graphs.length); });
+    if (st) st.textContent = `${n(t)} triples · ${n(V.gcount)} graphs`;
+    $$('[data-gtot]').forEach((e) => { e.textContent = n(V.gcount); });
   }, () => {});
   $('#gvat').textContent = '@ ' + (ver() ? 'v' + ver() : 'v' + C.head);
   if (!V.S.focus) {
@@ -996,7 +1001,7 @@ function railSections(m) {
   const hopsHtml = `<div class="gv-hrow"><span class="gv-lab">Hops</span><div class="gv-seg mono" data-seg="hops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on acc' : ''}">${h}</button>`).join('')}</div><div class="gv-seg" data-seg="dir">${[['out', 'Out'], ['in', 'In'], ['both', 'Both']].map(([k, l]) => `<button data-dir="${k}" class="${S.dir === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
   const predHtml = `<div class="gv-sec"><div class="gv-sh"><span>Predicates</span><span class="mono">${n(g.length)}</span></div>${g.map((x) => `<button class="gv-row ${x.state}" data-pred="${esc(x.key)}" aria-pressed="${x.state === 'show'}" title="${esc(x.dir + ' ' + x.pq)}"><i class="gv-box${x.state === 'show' ? ' on' : ''}"></i><span class="nm mono">${x.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${brk(x.pq)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
   const on = f.graphs.filter((x) => S.gr[x.iri] !== false).length;
-  const grHtml = `<div class="gv-sec"><div class="gv-sh"><span>Named graphs</span><span class="mono">${n(f.graphs.length)} of <span data-gtot>${n(V.graphs.length)}</span></span></div>${f.graphs.map((x) => `<button class="gv-row${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}"><i class="gv-box${S.gr[x.iri] !== false ? ' on' : ''}"></i><span class="nm mono">${esc(x.key)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
+  const grHtml = `<div class="gv-sec"><div class="gv-sh"><span>Named graphs</span><span class="mono">${n(f.graphs.length)} of <span data-gtot>${n(V.gcount || V.graphs.length)}</span></span></div>${f.graphs.map((x) => `<button class="gv-row${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}"><i class="gv-box${S.gr[x.iri] !== false ? ' on' : ''}"></i><span class="nm mono">${esc(x.key)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
   return { hopsHtml, predHtml, grHtml, vis, on };
 }
 

@@ -4062,7 +4062,7 @@ async function g_wb_flow(browser, base, ce) {
     const stats = await pg.innerText("#wbstats");
     const g = await j(await ce.get("/api/graphs"));
     const want = sum((g.items ?? []).map((x) => x.triples ?? 0));
-    check(stats === `${want.toLocaleString("en-US")} triples · ${g.items.length} graphs`, `wb: header counts triples and graphs from /api/graphs ${pyrepr(stats)}`);
+    check(stats === `${want.toLocaleString("en-US")} triples · ${sum((g.items ?? []).map((x) => x.graphs ?? 1)).toLocaleString("en-US")} graphs`, `wb: header counts triples and named graphs from /api/graphs ${pyrepr(stats)}`);
     check((await pg.innerText("#wbdsid")) === "ce" && (await pg.innerText("#wbdsat")).startsWith("@ v"), "wb: dataset pill shows the server and version");
 
     const api_count = async (qs) => {
@@ -5758,6 +5758,14 @@ async function g_gv_flow(browser, G) {
     await gv_open(pg, G.base, "/graph");
     let st = await gv_st(pg);
     check(truthy(st.focus) && st.mode === "a", `gview flow: with no focus the view opens on a node in Canvas ${st.focus} ${st.mode}`);
+    const gr = await j(await G.c.get("/api/graphs"));
+    const gn = sum((gr.items ?? []).map((x) => x.graphs ?? 1));
+    const stats = await pg.innerText("#gvstats");
+    check(stats.endsWith(` · ${gn.toLocaleString("en-US")} graphs`), `gview flow: header counts named graphs, not modules ${pyrepr(stats)} ${gn}`);
+    await gv_open(pg, G.base, "/graph?" + urlencode({ iri: GV_FW + "Ticket", mode: "a" }));
+    const tk = (await gv_st(pg)).drawn.filter((u) => u.startsWith(GV_M + "ticket/"));
+    check(tk.length > 0, `gview flow: a class whose only edges are 1,206 rdf:type instances draws a sample of them ${tk.length}`);
+    await gv_open(pg, G.base, "/graph");
     await gv_do(pg, () => pg.fill(".gv-search input", "clk_ramp_st"));
     const first = await pg.getAttribute(".gv-res [data-pick] >> nth=0", "data-pick");
     check(first === GV_STEP, `gview flow: node search lists matches ${first}`);
