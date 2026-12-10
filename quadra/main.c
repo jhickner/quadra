@@ -21,7 +21,7 @@ static const char *USAGE =
     "usage: quadra [--config YAML] [--db URL] [--schema NAME] COMMAND ...\n"
     "\n"
     "Team data graph server: Git-pinned ontology, validated loads, change sets and approvals over Postgres, SPARQL 1.1 with SERVICE,\n"
-    "quadra:similar() vector similarity and quadra:knn nearest-neighbour search on pgvector HNSW (PREFIX quadra: <urn:quadra:>; embeddings: in the config).\n"
+    "quadra:similar() vector similarity and quadra:knn nearest-neighbour search on pgvector HNSW by node, text or query vector \"[0.12, ...]\" (PREFIX quadra: <urn:quadra:>; embeddings: in the config).\n"
     "Queries run as a read-only database role (ONTO_READ_PG_URL to supply your own).\n"
     "\n"
     "options:\n"

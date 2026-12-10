@@ -7611,6 +7611,16 @@ async function g_hnsw(V) {
   rows = await V.sel(V.reader, `SELECT ?t WHERE { ?t quadra:knn (<${VEC}ticket/T-3> 3) }`);
   const nid = Array.isArray(rows) ? rows.map((r) => tail(r.t)) : rows;
   check(Array.isArray(nid) && nid.length === 3 && nid.includes("T-3"), `hnsw: knn from a node finds the node and its neighbours ${pyrepr(nid)}`);
+  const qv = (await V.db1("select v.vec::text from pilot_vec.node_vec v join pilot_vec.term t on t.id = v.term where t.lex = %s and v.model = 'pilot-words-16'", [`${VEC}ticket/T-3`]))[0];
+  const vq = (x) => `SELECT ?t ?s WHERE { ?t quadra:knn (${x} 3) BIND(quadra:similar(?t, ${x}) AS ?s) } ORDER BY DESC(?s)`;
+  const byv = await V.sel(V.reader, vq(JSON.stringify(qv)));
+  const byn = await V.sel(V.reader, vq(`<${VEC}ticket/T-3>`));
+  check(Array.isArray(byv) && byv.length === 3 && eq(byv.map((r) => r.t), Array.isArray(byn) ? byn.map((r) => r.t) : byn)
+    && zip(byv, byn).every(([a, b]) => Math.abs(parseFloat(a.s) - parseFloat(b.s)) < 1e-6), `hnsw: knn and similar() take a query vector and match the node it came from ${pyrepr(byv)} ${pyrepr(byn)}`);
+  const bad = await V.reader.post("/api/query", { json: { query: QV + 'SELECT ?t WHERE { ?t quadra:knn ("[0.5, 0.25, 1]" 3) }' } });
+  const nan = await V.reader.post("/api/query", { json: { query: QV + 'SELECT ?t WHERE { ?t quadra:knn ("[0.5, \\"x\\"]" 3) }' } });
+  check(bad.status_code === 400 && bad.text.includes("query vector has 3 numbers; model pilot-words-16 takes 16") && nan.status_code === 400 && nan.text.includes("JSON array of numbers"),
+    `hnsw: a query vector of the wrong size or with non-numbers is a query error ${bad.status_code} ${bad.text.slice(0, 200)} ${nan.status_code} ${nan.text.slice(0, 200)}`);
   const base = 'SELECT ?t ?d WHERE { ?t quadra:knn ("fan noise" 5) . ?t <https://example.org/vec/ticket/opened> ?d %s }';
   const allr = await V.sel(V.reader, base.replace("%s", () => ""));
   rows = await V.sel(V.reader, base.replace("%s", () => 'FILTER(?d >= "2026-06-01")'));

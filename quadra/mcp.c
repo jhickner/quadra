@@ -18,8 +18,8 @@ enum { T_GET, T_POST, T_SPECIAL };
 static const char *SPARQL_DESC =
     "Run a SPARQL 1.1 query (SELECT, ASK, CONSTRUCT, DESCRIBE). Every fact lives in a named graph; the default graph is the union of graphs you may read. version: number "
     "or release name. changeset: preview with that change set staged. quadra:similar(a, b) with PREFIX quadra: <urn:quadra:> gives the cosine similarity (xsd:double) of two "
-    "terms or of a term and a text, e.g. BIND(quadra:similar(?t, \"rail stays on after suspend\") AS ?score) ORDER BY DESC(?score). For nearest-neighbour search over the vector "
-    "index, put ?t quadra:knn (\"rail stays on after suspend\" 20) first in the pattern: it binds the 20 nearest nodes you may read; add \"exact\" for exact search or "
+    "terms, of a term and a text, or of a term and a query vector given as a JSON array string of the embedding's numbers, e.g. BIND(quadra:similar(?t, \"rail stays on after suspend\") AS ?score) ORDER BY DESC(?score). For nearest-neighbour search over the vector "
+    "index, put ?t quadra:knn (\"rail stays on after suspend\" 20) first in the pattern: it binds the 20 nearest nodes you may read; a node IRI or a query vector string \"[0.12, -0.5, ...]\" works in place of the text; add \"exact\" for exact search or "
     "\"model=ID\" for loaded vectors of another model.";
 
 static const tool TOOLS[] = {

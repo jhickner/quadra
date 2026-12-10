@@ -444,6 +444,14 @@ static void depth1(quadra_ctx *x, const char *t, size_t i, size_t n, qj *items) 
       i = j;
       continue;
     }
+    if (c == '<') {
+      size_t j = i + 1;
+      while (j < n && t[j] != '>' && !isspace((unsigned char)t[j])) j++;
+      if (j < n && t[j] == '>') {
+        i = j + 1;
+        continue;
+      }
+    }
     if (depth == 1 && (isdigit((unsigned char)c) || (c == '+' && i + 1 < n && isdigit((unsigned char)t[i + 1]))) &&
         (i == 0 || !(isalnum((unsigned char)t[i - 1]) || strchr("_:?$", t[i - 1])))) {
       size_t j = i + (c == '+');
@@ -532,6 +540,27 @@ static void query_calls(quadra_ctx *x, const char *text, const char *model, qj *
   }
 }
 
+static float to_f4(double d);
+
+static const char *query_vec(quadra_ctx *x, const char *model, const char *s) {
+  const char *p = s;
+  while (isspace((unsigned char)*p)) p++;
+  if (*p != '[') return 0;
+  quadra_vectors *v = V(x);
+  quadra_err e = {0};
+  qj *a = qj_parse(A_, s, strlen(s), &e);
+  int ok = qj_is(a, QJ_ARR) && a->n > 0;
+  for (int i = 0; ok && i < a->n; i++)
+    if (a->v[i]->t != QJ_INT && a->v[i]->t != QJ_NUM) ok = 0;
+  if (!ok) quadra_raise(x, 400, "query vector must be a JSON array of numbers, e.g. \"[0.12, -0.5, ...]\"");
+  if (a->n != v->dim) quadra_raise(x, 400, "query vector has %d numbers; model %s takes %d", a->n, model, v->dim);
+  float *f = quadra_alloc(A_, sizeof *f * (size_t)a->n);
+  int nz = 0;
+  for (int i = 0; i < a->n; i++) nz |= (f[i] = to_f4(qj_d(a->v[i]))) != 0;
+  if (!nz) quadra_raise(x, 400, "query vector is all zeros");
+  return vec_lit(x, f, a->n);
+}
+
 static const char *cache_get(quadra_vectors *v, const char *key, quadra_arena *a) {
   const char *r = 0;
   pthread_mutex_lock(&v->mu);
@@ -583,7 +612,8 @@ qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person) {
   }
   qj *vecs = qj_obj(A_), *need = qj_arr(A_), *k;
   QJ_EACH(i, k, keys) {
-    const char *c = cache_get(v, qj_s(k), A_);
+    const char *c = query_vec(x, qj_s(qj_at(uniq->v[i], 0)), qj_s(qj_at(uniq->v[i], 1)));
+    if (!c) c = cache_get(v, qj_s(k), A_);
     if (c) qj_set(vecs, qj_s(k), qj_str(A_, c));
     else qj_push(need, qj_int(A_, i));
   }
