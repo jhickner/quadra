@@ -5810,6 +5810,276 @@ async def g_cuts(V):
 
 
 
+CS = "https://example.org/kb/"
+CSK, CSG, CSS, CSP = CS + "ticket/", CS + "g/", CS + "schema/", CS + "person/"
+CS_N = int(os.environ.get("PILOT_CS_TICKETS") or 17000)
+CS_REQ_MS = float(os.environ.get("PILOT_CS_REQ_MS") or 1000)
+CS_T0 = dt.datetime(2016, 1, 1, tzinfo=dt.timezone.utc)
+CS_SPAN = (dt.datetime(2026, 6, 30, tzinfo=dt.timezone.utc) - CS_T0).total_seconds()
+CS_WORDS = ["rail", "droop", "resume", "hang", "fan", "clock", "gate", "reset", "thermal", "throttle", "voltage", "spike", "boot", "loop", "fuse",
+            "sensor", "drift", "link", "train", "retry", "timeout", "deadlock", "power", "state", "wake", "sleep", "firmware", "mailbox", "doorbell", "fault",
+            "watchdog", "stall", "lane", "margin", "jitter", "current", "limit", "ramp", "telemetry", "counter", "overflow", "parity", "ecc", "scrub", "flush"]
+
+
+def cs_key(k):
+    return f"RAIL-{k + 1}"
+
+
+def cs_created(k):
+    return CS_T0 + dt.timedelta(seconds=k * CS_SPAN / CS_N)
+
+
+def cs_shape(k):
+    nv = 1 + k % 3
+    nc = 25 if k % 100 == 0 else k % 7
+    later = k + CS_N // 3 if k % 50 == 0 and k + CS_N // 3 < CS_N else None
+    return nv, nc, later
+
+
+def cs_versions(k):
+    c, nv = cs_created(k), cs_shape(k)[0]
+    return [(c + dt.timedelta(days=40 * v), c + dt.timedelta(days=40 * (v + 1)) if v + 1 < nv else None) for v in range(nv)]
+
+
+def cs_label(k, v):
+    r = k * 7919 + v * 104729
+    return f"{cs_key(k)} {CS_WORDS[r % 45]} {CS_WORDS[(r // 45) % 45]} {CS_WORDS[(r // 2025) % 45]} rev{v + 1}"
+
+
+def cs_data(path):
+    import random
+    rnd = random.Random(7)
+    lit = lambda x: '"' + str(x).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    iso = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
+    T, L = RDF_T, GV_LBL
+    pg = f"<{CS}graph/people>"
+    validity = []
+    with open(path, "w") as f:
+        for p in range(300):
+            f.write(f"<{CSP}p{p:03d}> {L} {lit(f'Person {p:03d}')} {pg} .\n")
+        for k in range(CS_N):
+            key, tk, c = cs_key(k), f"<{CSK}{cs_key(k)}>", cs_created(k)
+            nv, nc, later = cs_shape(k)
+            g = f"{CSG}{key}"
+            out = [f"{tk} {T} <{CSS}Ticket>", f"{tk} <{CSS}key> {lit(key)}", f"{tk} <{CSS}status> {lit(['Open', 'In Progress', 'Closed', 'Resolved'][k % 4])}",
+                   f"{tk} <{CSS}priority> {lit(['P1', 'P2', 'P3'][k % 3])}", f"{tk} <{CSS}assignee> <{CSP}p{k % 300:03d}>", f"{tk} <{CSS}created> {lit(iso(c))}",
+                   f"{tk} <{CSS}component> {lit('Module ' + 'ABCDEFGH'[k % 8])}"]
+            if k > 10:
+                out.append(f"{tk} <{CSS}relates> <{CSK}{cs_key(k - 1 - k % 10)}>")
+            if later is not None:
+                out += [f"{tk} <{CSS}relates> <{CSK}{cs_key(later)}>", f"<{CSK}{cs_key(later)}> <{CSS}mentioned> {lit(iso(c)[:10])}"]
+            for q in out:
+                f.write(f"{q} <{g}> .\n")
+            validity.append({"graph": g, "valid_from": iso(c), "keys": [key]})
+            for v, (vf, vt) in enumerate(cs_versions(k)):
+                gv = f"{g}/s{v + 1}"
+                logs = "\n".join(f"[{iso(vf)}] smu: msg 0x{rnd.getrandbits(32):08x} arg 0x{rnd.getrandbits(32):08x} resp 0x{rnd.getrandbits(16):04x}" for _ in range(30))
+                desc = (f"h2. Summary\n{cs_label(k, v)}.\n\nh3. Steps\n# Suspend the board\n# Resume after {10 + k % 50} s\n# Read the rail state\n\n"
+                        f"h3. Expected\nRail returns within {k % 9 + 1} ms.\n\nh3. Log\n{{noformat}}\n{logs}\n{{noformat}}\n")
+                f.write(f"{tk} {L} {lit(cs_label(k, v))} <{gv}> .\n{tk} <{CSS}description> {lit(desc)} <{gv}> .\n")
+                validity.append({"graph": gv, "valid_from": iso(vf), **({"valid_to": iso(vt)} if vt else {}), "keys": [key]})
+            for i in range(nc):
+                gc, cm, at = f"{g}/c{i + 1}", f"<{CSK}{key}/c{i + 1}>", c + dt.timedelta(days=5 * (i + 1))
+                body = f"Comment {i + 1} on {key}: checked the {CS_WORDS[(k + i) % 45]} path again.\n" + " ".join(CS_WORDS[(k * 3 + i * 5 + j) % 45] for j in range(70))
+                for q in (f"{tk} <{CSS}hasComment> {cm}", f"{cm} {T} <{CSS}Comment>", f"{cm} <{CSS}body> {lit(body)}", f"{cm} <{CSS}author> <{CSP}p{(k + i) % 300:03d}>",
+                          f"{cm} <{CSS}created> {lit(iso(at))}"):
+                    f.write(f"{q} <{gc}> .\n")
+                validity.append({"graph": gc, "valid_from": iso(at), "keys": [key]})
+    return validity
+
+
+async def g_cutscale(db):
+    import psycopg
+    import statistics
+    from urllib.parse import urlparse as up
+    u = up(db)
+    sdb = db.rsplit("/", 1)[0] + "/onto_cutscale"
+    keep = os.environ.get("PILOT_CS_KEEP") == "1"
+    d = os.path.join(SHOTS, "cutscale")
+    os.makedirs(d, exist_ok=True)
+    cfg = os.path.join(ROOT, "pilot/fixture/cutscale.yaml")
+    env = dict(os.environ, ONTO_PG_URL=sdb, ONTO_CONFIG=cfg, QUADRA_SLOW_MS="500")
+    cli = lambda *a: subprocess.run(cli_cmd("--schema", "kb", *a), cwd=ROOT, env=env, capture_output=True, text=True)
+    stamp = f"{CS_N}:" + hashlib.sha256(__import__("inspect").getsource(cs_data).encode()).hexdigest()[:12]
+
+    def have():
+        try:
+            with psycopg.connect(sdb, autocommit=True) as c:
+                r = c.execute("select val from kb.meta where key = 'cs_stamp'").fetchone()
+                return r and r[0]
+        except Exception:
+            return None
+    if subprocess.run(["psql", sdb, "-Atc", "select 1"], capture_output=True).returncode != 0:
+        subprocess.run(["createdb", "-h", u.hostname, "-p", str(u.port), "-U", u.username or "onto", "onto_cutscale"], check=True)
+    seeded = await asyncio.to_thread(have) != stamp
+    validity = None
+    if seeded:
+        t = time.monotonic()
+        nq = os.path.join(d, "kb.nq")
+        validity = await asyncio.to_thread(cs_data, nq)
+        print(f"  cutscale: generated {CS_N} tickets, {len(validity)} dated graphs, {os.path.getsize(nq) / 1e6:.0f} MB in {time.monotonic() - t:.1f}s", flush=True)
+        r = await asyncio.to_thread(cli, "init", "--reset")
+        check(r.returncode == 0, f"cutscale: init {r.stderr[-300:]}")
+        t = time.monotonic()
+        r = await asyncio.to_thread(cli, "load", nq)
+        check(r.returncode == 0, f"cutscale: load {r.stdout[-200:]} {r.stderr[-300:]}")
+        print(f"  cutscale: load {time.monotonic() - t:.1f}s", flush=True)
+    port = free_port(7790)
+    log = os.path.join(SHOTS, "server-cutscale.log")
+    t = time.monotonic()
+    proc = subprocess.Popen(cli_cmd("--schema", "kb", "serve", "--port", str(port)), cwd=ROOT, env=env, stdout=open(log, "w"), stderr=subprocess.STDOUT)
+    base = f"http://127.0.0.1:{port}"
+    A = Api(base)
+    try:
+        if not await wait_http(base + "/api/login/fixtures", proc, n=24000, log=log):
+            raise RuntimeError("cutscale server did not start " + open(log).read()[-500:])
+        up_s = time.monotonic() - t
+        LD, R, K = A.as_("dev-kb-lead"), A.as_("dev-kb-reader"), A.as_("dev-kb-agent")
+        st = {}
+        for _ in range(1200):
+            st = await j(await R.get("/api/index/status", params={"while": "rebuilding", "timeout": "25"}))
+            if st.get("state") in ("ready", "failed") or "state" not in st:
+                break
+        print(f"  cutscale: server listening {up_s:.1f}s, index {st.get('state')} {time.monotonic() - t:.1f}s after start ({st.get('terms')} terms)", flush=True)
+        if seeded:
+            t = time.monotonic()
+            for i in range(0, len(validity), 5000):
+                r = await LD.post("/api/graphs/validity", json={"graphs": validity[i:i + 5000]}, timeout=600)
+                check(r.status_code == 200, f"cutscale: validity batch {i} {r.status_code} {r.text[:200]}")
+            print(f"  cutscale: validity for {len(validity)} graphs {time.monotonic() - t:.1f}s", flush=True)
+            for _ in range(1200):
+                st = await j(await R.get("/api/index/status", params={"while": "rebuilding", "timeout": "25"}))
+                if st.get("state") != "rebuilding":
+                    break
+            with psycopg.connect(sdb, autocommit=True) as c:
+                c.execute("analyze")
+                c.execute("insert into kb.meta values ('cs_stamp', %s) on conflict (key) do update set val = excluded.val", (stamp,))
+        with psycopg.connect(sdb, autocommit=True) as c:
+            size = c.execute("select pg_database_size(current_database())").fetchone()[0]
+            nq_ = c.execute("select count(*) from kb.quad_head").fetchone()[0]
+            ng = c.execute("select count(*) from kb.graph_meta").fetchone()[0]
+            nix = c.execute("select count(*) from kb.ix").fetchone()[0]
+        print(f"  cutscale: DB {size / 1e9:.2f} GB, {nq_} quads, {ng} graphs, {nix} index rows", flush=True)
+
+        def last_before(cut, cond):
+            return max(k for k in range(CS_N) if cs_created(k) <= cut and cond(k))
+        c18 = dt.datetime(2018, 6, 1, tzinfo=dt.timezone.utc)
+        vis18 = sum(1 for k in range(CS_N) if cs_created(k) <= c18)
+        X = max(12, CS_N // 85)
+        Y = last_before(c18, lambda k: cs_shape(k)[0] == 3 and cs_versions(k)[1][0] <= c18 < cs_versions(k)[1][1])
+        O = next(k for k in range(CS_N) if cs_shape(k)[2] is not None and cs_created(cs_shape(k)[2]) > c18 and cs_created(k) <= c18)
+        LT = cs_shape(O)[2]
+        iri = lambda k: CSK + cs_key(k)
+        hide200 = ",".join(cs_key(k) for k in range(0, 4000, 20))
+        scen = [("no cut", R), ("cut 2018", A.as_("dev-kb-agent", **{"X-Quadra-Asof": "2018-06-01"})),
+                ("cut 2022", A.as_("dev-kb-agent", **{"X-Quadra-Asof": "2022-01-01"})), ("cut 2025", A.as_("dev-kb-agent", **{"X-Quadra-Asof": "2025-06-01"})),
+                ("hide 1", A.as_("dev-kb-reader", **{"X-Quadra-Hide": cs_key(X)})), ("hide 200", A.as_("dev-kb-reader", **{"X-Quadra-Hide": hide200})),
+                ("cut 2022 + hide 200", A.as_("dev-kb-agent", **{"X-Quadra-Asof": "2022-01-01", "X-Quadra-Hide": hide200}))]
+        probes = [("terms list", "/api/search", {"size": "50"}), ("terms list p20", "/api/search", {"size": "50", "page": "20"}),
+                  ("search droop", "/api/search", {"q": "droop", "size": "50"}), ("search key", "/api/search", {"q": cs_key(X + 7), "size": "20"}),
+                  ("type facet", "/api/search", {"type": CSS + "Ticket", "size": "50"}),
+                  ("term page", "/api/terms", {"iri": iri(X + 1)}), ("facts", "/api/terms/facts", {"iri": iri(X + 1)}),
+                  ("facts in", "/api/terms/facts", {"iri": iri(X + 1), "direction": "in"}), ("preview", "/api/terms/preview", {"iri": iri(X + 1)}),
+                  ("comments", "/api/terms/thread", {"iri": iri(X)}),
+                  ("facts count", "/api/terms/count", {"iri": iri(X + 1), "tab": "facts"})]
+        res = {}
+        for name, c in scen:
+            for pn, path, params in probes:
+                ms, r = [], None
+                for _ in range(5):
+                    t = time.monotonic()
+                    r = await c.get(path, params=params, timeout=120)
+                    ms.append((time.monotonic() - t) * 1000)
+                res[(name, pn)] = (statistics.median(ms), max(ms), r.status_code)
+                check(r.status_code == 200, f"cutscale: {name} {pn} {r.status_code} {r.text[:160]}")
+        try:
+            mcp = await cs_mcp(base, [("no cut", "dev-kb-reader", {}), ("cut 2018", "dev-kb-agent", {"ONTO_ASOF": "2018-06-01"}),
+                                      ("cut 2022 + hide 200", "dev-kb-agent", {"ONTO_ASOF": "2022-01-01", "ONTO_HIDE": hide200})], iri(X + 1))
+        except BaseExceptionGroup as e:
+            mcp = {}
+            def leaves(x):
+                return [y for z in x.exceptions for y in leaves(z)] if isinstance(x, BaseExceptionGroup) else [x]
+            check(False, f"cutscale: mcp session {[f'{type(x).__name__}: {str(x)[:300]}' for x in leaves(e)]}")
+        for (name, pn), ms in mcp.items():
+            res[(name, pn)] = ms
+        print("  cutscale: median ms (max) per request", flush=True)
+        pns = [p[0] for p in probes] + ["mcp onto_search", "mcp onto_get", "mcp onto_facts"]
+        print("  cutscale: " + " | ".join(["probe".ljust(15)] + [n[0].ljust(14) for n in scen]), flush=True)
+        for pn in pns:
+            cells = [f"{res[(n, pn)][0]:7.0f} ({res[(n, pn)][1]:5.0f})" if (n, pn) in res else "-".ljust(14) for n, _ in scen]
+            print("  cutscale: " + " | ".join([pn.ljust(15)] + cells), flush=True)
+        slow = [(n, p, round(v[0])) for (n, p), v in res.items() if v[0] > CS_REQ_MS]
+        check(not slow, f"cutscale: every median request under {CS_REQ_MS:.0f} ms {slow[:8]}")
+        C18 = scen[1][1]
+        tf = await j(await C18.get("/api/search", params={"type": CSS + "Ticket", "size": "1"}))
+        t0 = await j(await R.get("/api/search", params={"type": CSS + "Ticket", "size": "1"}))
+        cap0 = t0.get("cap") or 10000
+        check(tf.get("total") == vis18 and not tf.get("total_capped") and t0.get("total") == min(CS_N, cap0) and t0.get("total_capped") == (CS_N > cap0),
+              f"cutscale: ticket totals at 2018 {tf.get('total')} want {vis18}, no cut {t0.get('total')} capped {t0.get('total_capped')} want {min(CS_N, cap0)}")
+        seen = []
+        for q in ("droop", "rail", "rev3", ""):
+            for pgn in (1, 2, 3):
+                b = await j(await C18.get("/api/search", params={"q": q, "size": "100", "page": str(pgn)}))
+                seen += [x for x in b.get("items", []) if x["iri"].startswith(CSK)]
+        late = [x["iri"] for x in seen if "/c" not in x["iri"][len(CSK):] and cs_created(int(x["iri"][len(CSK) + 5:]) - 1) > c18]
+        check(seen and not late, f"cutscale: search at 2018 lists only tickets created by then ({len(seen)} seen) {late[:4]}")
+        yl = {x["iri"]: x.get("label") for x in (await j(await C18.get("/api/search", params={"q": cs_key(Y), "size": "20"}))).get("items", [])}
+        tp = await j(await C18.get("/api/terms", params={"iri": iri(Y)}))
+        check(yl.get(iri(Y)) == cs_label(Y, 1) and tp.get("label") == cs_label(Y, 1), f"cutscale: at 2018 {cs_key(Y)} shows the summary valid then {yl.get(iri(Y))} {tp.get('label')} want {cs_label(Y, 1)}")
+        y0 = await j(await R.get("/api/terms", params={"iri": iri(Y)}))
+        check(y0.get("label") == cs_label(Y, 2), f"cutscale: without a cut {cs_key(Y)} shows the current summary {y0.get('label')}")
+        st_ = [(await C18.get(p, params={"iri": iri(LT)})).status_code for p in ("/api/terms", "/api/terms/preview")]
+        fl = await j(await C18.get("/api/terms/facts", params={"iri": iri(LT)}))
+        f0 = await j(await R.get("/api/terms/facts", params={"iri": iri(LT)}))
+        to = await j(await C18.get("/api/terms", params={"iri": iri(O)}))
+        links = [x.get("value", {}).get("label") for x in to.get("facts", {}).get("items", []) if x.get("value", {}).get("iri") == iri(LT)]
+        check(st_ == [404, 404] and fl.get("items") == [] and f0.get("items"), f"cutscale: {cs_key(LT)} (created after the cut, mentioned in {cs_key(O)}'s graph) has no term page or facts at 2018 {st_} {str(fl)[:150]}")
+        check(links and all(lb is None for lb in links), f"cutscale: {cs_key(O)} at 2018 links to {cs_key(LT)} without its label {links}")
+        H = scen[4][1]
+        hs = await j(await H.get("/api/search", params={"q": cs_key(X)}))
+        hf = await j(await H.get("/api/terms/facts", params={"iri": iri(X)}))
+        hc = await j(await H.get("/api/terms/thread", params={"iri": iri(X)}))
+        check(not any(x["iri"] == iri(X) for x in hs.get("items", [])) and hf.get("items") == [] and hc.get("total") == 0 and (await H.get("/api/terms", params={"iri": iri(X)})).status_code == 404,
+              f"cutscale: a hidden ticket has no search hit, facts, comments or term page {str(hs)[:120]} {str(hf)[:120]} {hc.get('total')}")
+        cc = await j(await C18.get("/api/terms/thread", params={"iri": iri(Y)}))
+        want = sum(1 for i in range(cs_shape(Y)[1]) if cs_created(Y) + dt.timedelta(days=5 * (i + 1)) <= c18)
+        check(cc.get("total") == want, f"cutscale: comments at 2018 are those posted by then {cc.get('total')} want {want}")
+        a = (await K.get("/api/search", params={"q": "droop"})).status_code
+        b = (await scen[1][1].get("/api/changesets")).status_code
+        check(a == 400 and b in (400, 403), f"cutscale: the KB agent token needs a cut and keeps to its routes {a} {b}")
+    finally:
+        await A.close()
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        if not keep:
+            subprocess.run(["dropdb", "-h", u.hostname, "-p", str(u.port), "-U", u.username or "onto", "--if-exists", "onto_cutscale"], capture_output=True)
+            shutil.rmtree(d, ignore_errors=True)
+
+
+async def cs_mcp(base, scen, term):
+    import statistics
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    out = {}
+    for name, token, extra in scen:
+        params = StdioServerParameters(command=mcp_cmd()[0], args=mcp_cmd()[1], env=dict(os.environ, ONTO_URL=base, ONTO_TOKEN=token, **extra), cwd=ROOT)
+        async with stdio_client(params) as (r, w):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                for tool, args in (("onto_search", {"q": "droop", "size": 20}), ("onto_get", {"iri": term}), ("onto_facts", {"iri": term})):
+                    ms, res = [], None
+                    for _ in range(5):
+                        t = time.monotonic()
+                        res = await s.call_tool(tool, args)
+                        ms.append((time.monotonic() - t) * 1000)
+                    out[(name, "mcp " + tool)] = (statistics.median(ms), max(ms), 0 if res.is_error else 200)
+                    check(not res.is_error, f"cutscale: {name} mcp {tool} {res.content[0].text[:160] if res.content else ''}")
+    return out
+
+
 VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts"]
 
 
@@ -7659,7 +7929,7 @@ async def run_ix(db, port):
 
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings")
+    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings; cutscale (opt-in) builds a scratch onto_cutscale DB of AMD-size dated ticket graphs, times Terms, term page, Facts and MCP with and without cuts, then drops it (PILOT_CS_KEEP=1 keeps it)")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
@@ -7698,6 +7968,19 @@ async def main():
     t0 = time.monotonic()
     os.makedirs(SHOTS, exist_ok=True)
     subprocess.run(["make", "-s"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    if "cutscale" in groups:
+        t = time.monotonic()
+        try:
+            await g_cutscale(a.db)
+        except Exception as e:
+            import traceback
+            check(False, f"group cutscale raised {type(e).__name__}: {str(e)[:300]} at {[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith('pilot.py')][-1:]}")
+        print(f"group cutscale {time.monotonic() - t:.1f}s", flush=True)
+        groups.remove("cutscale")
+        if not groups:
+            dt_ = time.monotonic() - t0
+            print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt_:.1f}s (budget {a.budget:.0f}s)")
+            return 1 if FAILS or dt_ > a.budget else 0
     os.environ.setdefault("PGGSSENCMODE", "disable")
     os.environ.setdefault("ONTO_ENGINES", "2")
     if MODE["server"] == "c":

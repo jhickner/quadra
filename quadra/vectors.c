@@ -171,6 +171,7 @@ void quadra_vectors_start(quadra_ctx *x) {
                                "where q.g = any(nullif(current_setting('quadra.knn_vis', true), '')::bigint[]))) "
                                "order by d offset 0) z where (select count(*) from a) < {k} and {vis(z.s)} order by z.d limit {k})",
                                m, q, q, m);
+  X0(x, "select pg_advisory_xact_lock(7275617762)");
   X0(x, "create extension if not exists vector with schema public");
   X0(x, "create table if not exists vec_state (id integer primary key, model text not null, dim integer not null)");
   qj *cur = Q10(x, "select model, dim from vec_state where id = 1");
