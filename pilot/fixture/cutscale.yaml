@@ -1,0 +1,61 @@
+instance:
+  id: kb
+  name: Cut scale pilot
+  base_iri: "https://example.org/kb/"
+  graph_pattern: "https://example.org/kb/graph/{key}"
+
+auth:
+  mode: users
+
+dev:
+  fixture_logins: true
+
+board: kb-leads
+
+statuses:
+  draft: Draft
+  released: Released
+  deprecated: Deprecated
+
+graphs:
+  people: {label: People, steward: kb-leads}
+  tickets: {label: Tickets, steward: kb-leads}
+
+modules:
+  kb:
+    label: KB tickets
+    steward: kb-leads
+    graph_prefix: "https://example.org/kb/g/*"
+
+namespaces:
+  - {prefix: tk, iri: "https://example.org/kb/ticket/", graph: tickets}
+  - {prefix: ks, iri: "https://example.org/kb/schema/", graph: tickets}
+  - {prefix: pp, iri: "https://example.org/kb/person/", graph: people}
+
+owner_groups:
+  kb-leads: {label: Leads}
+  kb-readers: {label: Readers}
+
+labels:
+  label: ["http://www.w3.org/2000/01/rdf-schema#label"]
+  definition: ["https://example.org/kb/schema/description", "https://example.org/kb/schema/body"]
+
+roles:
+  steward: {kind: human, can: [propose, approve, comment, release]}
+  contributor: {kind: human, can: [propose, comment]}
+  kb: {kind: agent, can: [], routes: [sparql, search, similar, terms, facts], asof: required}
+
+people:
+  - {id: lead, name: Lead, title: Steward, role: steward, token: dev-kb-lead, groups: [kb-leads]}
+  - {id: reader, name: Reader, title: Contributor, role: contributor, token: dev-kb-reader, groups: [kb-readers]}
+  - {id: kbsrv, name: kbsrv, role: kb, token: dev-kb-agent, groups: [kb-readers]}
+
+mcp:
+  steward: {tools: ["*"], sparql_update: false}
+  contributor: {tools: ["*"], sparql_update: false}
+  kb: {tools: [onto_search, onto_get, onto_facts, onto_similar, onto_sparql], sparql_update: false}
+
+limits:
+  human: {timeout_ms: 30000, max_patterns: 30, page_rows: 10000, max_cost: 0}
+  agent: {timeout_ms: 30000, max_patterns: 30, page_rows: 10000, max_cost: 0}
+  service: {timeout_ms: 60000, max_patterns: 30, page_rows: 100000, max_cost: 0}
