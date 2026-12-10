@@ -34,7 +34,7 @@ function engine_app(run) {
 }
 const SHOTS = path.join(ROOT, "var", "pilot");
 const T0 = "2026-11-11T16:00:00+00:00";
-const GROUPS = ["api", "rules", "reindex", "notfound", "ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks", "terms", "gvis"];
+const GROUPS = ["api", "rules", "reindex", "notfound", "ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks", "terms", "gvis", "account"];
 
 const FAILS = [];
 const PASSES = [0];
@@ -3221,6 +3221,36 @@ async function g_nav(browser, base, A) {
         await pg.click("#qrtheme");
       }
       check(!truthy(errs), `nav ${tag}: no page errors ${pyrepr(errs.slice(0, 3))}`);
+    } finally {
+      await ctx.close();
+    }
+  };
+  const jobs = [];
+  for (const [w, h] of [[1440, 900], [1024, 768], [390, 844]]) for (const th of ["dark", "light"]) jobs.push(one(w, h, th));
+  await Promise.all(jobs);
+}
+
+async function g_account(browser, base) {
+  const out = path.join(SHOTS, "account");
+  makedirs(out);
+  const one = async (w, h, theme) => {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    ctx.setDefaultTimeout(8000);
+    await ctx.addCookies([{ name: "onto_token", value: "dev-steward2", url: base }]);
+    await ctx.addInitScript(`if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.setItem('quadra.theme', '${theme}'); }`);
+    const pg = await ctx.newPage();
+    const errs = [];
+    pg.on("pageerror", (e) => errs.push(e.message.slice(0, 200)));
+    const tag = `account ${w} ${theme}`;
+    try {
+      await nav(pg, base, "/account", "account");
+      const ms = await pg.evaluate("fetch('/api/me/sessions').then((r) => r.json())");
+      check(ms.total === 1 && ms.items.length === 1 && ms.items[0].current === true, `${tag}: fixture sign-in lists its own session ${pyrepr(ms)}`);
+      check((await pg.locator("[data-sessions] [data-sid]").count()) === 1, `${tag}: sessions list shows the current session`);
+      const sw = await pg.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1");
+      check(sw, `${tag}: no horizontal overflow`);
+      await pg.screenshot({ path: path.join(out, `account-${w}-${theme}.png`), fullPage: true });
+      check(!truthy(errs), `${tag}: no page errors ${pyrepr(errs.slice(0, 3))}`);
     } finally {
       await ctx.close();
     }
@@ -10183,7 +10213,7 @@ options:
         await tb.post("/api/admin/reset", { json: { mark: "seed" } });
         await tb.post("/api/admin/clock", { json: { set: T0 } });
       }
-      const par = groups.filter((g) => ["ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "terms"].includes(g));
+      const par = groups.filter((g) => ["ui", "nav", "account", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "terms"].includes(g));
       if (par.includes("terms")) {
         const ld = await tb.post("/api/load?graph=hw/power", { content: Buffer.from(TERMS_NONE), headers: { "Content-Type": "application/n-triples" } });
         check(ld.status_code < 300, `terms: load unprefixed terms ${ld.status_code} ${ld.text.slice(0, 200)}`);
@@ -10192,11 +10222,11 @@ options:
         const t = mono();
         const browser = await launch();
         try {
-          const fns = { ui: () => g_ui(browser, base, A), nav: () => g_nav(browser, base, A), narrow: () => g_narrow(browser, base, A), mcp: () => g_mcp(base),
+          const fns = { ui: () => g_ui(browser, base, A), nav: () => g_nav(browser, base, A), account: () => g_account(browser, base), narrow: () => g_narrow(browser, base, A), mcp: () => g_mcp(base),
             busy: () => g_busy(browser, base, A, a.db), detail: () => g_detail(browser, base, A), offline: () => g_offline(browser, base), fmt: () => g_fmt(browser, base, A),
             qback: () => g_qback(browser, base), sclear: () => g_sclear(browser, base), inst: () => g_inst(browser, base), selects: () => g_selects(browser, base),
             termload: () => g_termload(browser, base, A), rowclick: () => g_rowclick(browser, base), vdiff: () => g_vdiff(browser, base, A, a.db), terms: () => g_terms(browser, base, A, a.db) };
-          const order = ["ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "terms"];
+          const order = ["ui", "nav", "account", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "terms"];
           const jobs = order.filter((g) => par.includes(g));
           const res = await Promise.allSettled(jobs.map((g) => fns[g]()));
           jobs.forEach((g, i) => {

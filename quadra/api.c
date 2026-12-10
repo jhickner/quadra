@@ -248,6 +248,7 @@ static qj *person_view(quadra_ctx *x, const qj *p) {
   qj_set(o, "roles", quadra_auth_roles_of(x, p));
   qj_set(o, "admin", qj_bool(A_, qj_gb(p, "admin")));
   qj_set(o, "kind", qj_str(A_, quadra_cfg_kind_of(CFG, p)));
+  qj_set(o, "via", qj_sorn(A_, qj_gs(p, "_via")));
   qj *groups = qj_get(p, "groups") ? qj_get(p, "groups") : qj_arr(A_);
   qj_set(o, "groups", groups);
   QJ_EACH(i, g, groups) qj_push(gl, qj_str(A_, quadra_cfg_group_label(CFG, qj_s(g))));
@@ -2680,8 +2681,21 @@ static qj *h_me_sessions(call *c) {
     return ended(c, quadra_auth_end_sessions(x, S(c->p, "id"), qj_gs(c->p, "_session")));
   }
   if (!user) {
-    qj *o = obj(x);
-    paged(x, o, (paging){1, 50, 0}, 0, qj_arr(A_));
+    qj *o = obj(x), *items = qj_arr(A_);
+    if (!strcmp(S(c->p, "_via"), "fixture")) {
+      qj *s = obj(x);
+      const char *now = quadra_now(x);
+      qj_set(s, "id", qj_str(A_, ""));
+      qj_set(s, "user", qj_get(c->p, "id"));
+      qj_set(s, "created", qj_str(A_, now));
+      qj_set(s, "seen", qj_str(A_, now));
+      qj_set(s, "expires", qj_null(A_));
+      qj_set(s, "ip", qj_str(A_, quadra_req_peer(c->r)));
+      qj_set(s, "user_agent", qj_str(A_, quadra_auth_agent(x, quadra_req_header(c->r, "user-agent"))));
+      qj_set(s, "current", qj_bool(A_, 1));
+      qj_push(items, s);
+    }
+    paged(x, o, (paging){1, 50, 0}, qj_len(items), items);
     return o;
   }
   return list_sessions(c, S(c->p, "id"));
