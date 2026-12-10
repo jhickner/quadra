@@ -71,6 +71,28 @@ static int wake_pair(int fd[2]) { return pipe(fd); }
 
 #define HDR_MAX (64 * 1024)
 
+int quadra_wake_pair(int fd[2]) {
+  net_init();
+  return wake_pair(fd);
+}
+
+int quadra_wake_send(int fd) {
+  char c = 1;
+  return wake_write(fd, &c, 1) < 0 ? -1 : 0;
+}
+
+void quadra_wake_close(int fd[2]) {
+  sock_close(fd[0]);
+  sock_close(fd[1]);
+}
+
+int quadra_wait_read(int fd, int wake, int ms, int *woke) {
+  struct pollfd pf[2] = {{(SOCKET_T)fd, POLLIN, 0}, {(SOCKET_T)wake, POLLIN, 0}};
+  int n = poll(pf, 2, ms);
+  *woke = n > 0 && pf[1].revents;
+  return n < 0 && errno == EINTR ? 0 : n;
+}
+
 struct quadra_conn_io {
   int fd;
   char peer[64];
@@ -414,11 +436,7 @@ typedef struct {
   const quadra_server_opts *o;
 } pool;
 
-static void wake(pool *p) {
-  char c = 1;
-  ssize_t k = wake_write(p->wake[1], &c, 1);
-  (void)k;
-}
+static void wake(pool *p) { quadra_wake_send(p->wake[1]); }
 
 static void serve_one(pool *p, quadra_ctx *x, quadra_conn_io *io) {
   int keep = 0;
@@ -668,8 +686,7 @@ int quadra_serve(const quadra_server_opts *o, quadra_err *e) {
   free(th);
   free(pf);
   free(map);
-  sock_close(p.wake[0]);
-  sock_close(p.wake[1]);
+  quadra_wake_close(p.wake);
   return 0;
 }
 

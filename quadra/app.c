@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/select.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -13,6 +12,7 @@
 #include "catalog.h"
 #include "counts.h"
 #include "endpoint.h"
+#include "http.h"
 #include "ix.h"
 #include "ontology.h"
 #include "rules.h"
@@ -397,15 +397,9 @@ static void *lsn_loop(void *arg) {
     if (!pg) pg = lsn_connect(app);
     int ok = pg != 0;
     while (ok) {
-      fd_set rs;
-      FD_ZERO(&rs);
-      int fd = PQsocket(pg), mx = fd > app->lsn.fd[0] ? fd : app->lsn.fd[0];
-      FD_SET(fd, &rs);
-      FD_SET(app->lsn.fd[0], &rs);
-      struct timeval tv = {60, 0};
-      int n = select(mx + 1, &rs, 0, 0, &tv);
-      if (n < 0 && errno != EINTR) ok = 0;
-      if (n > 0 && FD_ISSET(app->lsn.fd[0], &rs)) break;
+      int woke = 0;
+      if (quadra_wait_read(PQsocket(pg), app->lsn.fd[0], 60000, &woke) < 0) ok = 0;
+      if (woke) break;
       if (!PQconsumeInput(pg) || PQstatus(pg) != CONNECTION_OK) ok = 0;
       PGnotify *nf;
       int head = 0, au = 0;
@@ -438,7 +432,7 @@ static void *lsn_loop(void *arg) {
 }
 
 void quadra_listen_start(quadra_app *app) {
-  if (app->lsn.running || pipe(app->lsn.fd)) return;
+  if (app->lsn.running || quadra_wake_pair(app->lsn.fd)) return;
   app->lsn.pg = lsn_connect(app);
   app->lsn.running = 1;
   pthread_create(&app->lsn.th, 0, lsn_loop, app);
@@ -848,10 +842,9 @@ void quadra_app_free(quadra_app *app) {
   }
   pthread_mutex_unlock(&app->mu);
   if (app->lsn.running) {
-    if (write(app->lsn.fd[1], "x", 1) < 0) quadra_log(QUADRA_WARN, "listen stop: %s", strerror(errno));
+    if (quadra_wake_send(app->lsn.fd[1])) quadra_log(QUADRA_WARN, "listen stop: %s", strerror(errno));
     pthread_join(app->lsn.th, 0);
-    close(app->lsn.fd[0]);
-    close(app->lsn.fd[1]);
+    quadra_wake_close(app->lsn.fd);
     app->lsn.running = 0;
   }
   quadra_catalog_stop(app);

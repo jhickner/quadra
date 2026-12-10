@@ -31,6 +31,11 @@ typedef struct {
   void (*warm)(quadra_ctx *x);
 } quadra_server_opts;
 
+int quadra_wake_pair(int fd[2]);
+int quadra_wake_send(int fd);
+void quadra_wake_close(int fd[2]);
+int quadra_wait_read(int fd, int wake, int ms, int *woke);
+
 int quadra_serve(const quadra_server_opts *o, quadra_err *e);
 void quadra_server_stop(void);
 

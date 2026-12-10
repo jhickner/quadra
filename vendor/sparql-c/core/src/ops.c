@@ -1140,10 +1140,10 @@ static int key_only(spc *c, const sp_node *e, const sp_node *keys) {
   return ok && nv > 0 && !c->rc;
 }
 
-static void conj(const sp_node *e, const sp_node **out, int *n, int cap) {
+static void and_split(const sp_node *e, const sp_node **out, int *n, int cap) {
   if (e->type == SP_N_AND && e->nkids == 2) {
-    conj(e->kids[0], out, n, cap);
-    conj(e->kids[1], out, n, cap);
+    and_split(e->kids[0], out, n, cap);
+    and_split(e->kids[1], out, n, cap);
   } else if (*n < cap) {
     out[(*n)++] = e;
   }
@@ -1155,7 +1155,7 @@ static spc_rel *c_group_lift(spc *c, const sp_node *x, const sp_node *g) {
   if (f->type == SP_A_FILTER && x->kids[1]->nkids)
     for (int i = 1; i < f->nkids; i++) {
       int before = na;
-      conj(f->kids[i], all, &na, 64);
+      and_split(f->kids[i], all, &na, 64);
       if (na == before || na == 64) full = 0;
     }
   for (int i = 0; full && i < na; i++) {
