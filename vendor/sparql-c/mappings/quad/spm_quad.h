@@ -11,6 +11,7 @@ typedef struct {
   int (*named_graphs)(void *ctx, long long **ids, int *n);
   const char *(*knn)(void *ctx, const char *iri);
   int (*pdup)(void *ctx, long long p);
+  const char *(*knn_score)(void *ctx, const char *iri);
 } spm_quad_host;
 
 typedef struct {

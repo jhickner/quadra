@@ -293,6 +293,15 @@ static spc_rel *c_minus(spc *c, spc_rel *a, spc_rel *b2) {
   return spc_rel_done(c, a, b);
 }
 
+static int ext_call(spc *c, const sp_node *e, const spc_scope *s) {
+  if (!e || e->type == SP_N_EXISTS || e->type == SP_N_NOTEXISTS) return 0;
+  int m = 0;
+  if (e->type == SP_N_FUNC && e->s && strncmp(e->s, "http://www.w3.org/2001/XMLSchema#", 33) && spc_alias_find(c, e, s, &m) < 0) return 1;
+  for (int i = 0; i < e->nkids; i++)
+    if (ext_call(c, e->kids[i], s)) return 1;
+  return 0;
+}
+
 static spc_rel *c_extend(spc *c, spc_rel *a, const sp_node *var, const sp_node *e) {
   if (!a) return 0;
   if (spc_has_call(e, 0) && !(a = spc_with_rn(c, a))) return 0;
@@ -347,9 +356,10 @@ static spc_rel *c_extend(spc *c, spc_rel *a, const sp_node *var, const sp_node *
     c->d->expr(c, t, e, &s);
   }
   char *ex = spc_fin(c, t), *js = spc_xj_fin(c, &xj);
+  const char *fence = c->d->flavor == SPC_PG && ext_call(c, e, &s) ? " OFFSET 0" : "";
   spc_sb *b = spc_sb_new();
   if (f >= 0) {
-    spc_sb_appendf(b, "SELECT %s.*, %s AS v%d FROM (%s) AS %s%s", A, ex ? ex : "", id, a->sql, A, js ? js : "");
+    spc_sb_appendf(b, "SELECT %s.*, %s AS v%d FROM (%s) AS %s%s%s", A, ex ? ex : "", id, a->sql, A, js ? js : "", fence);
   } else {
     spc_sb_appendall(b, "SELECT ");
     int first = 1;
@@ -360,7 +370,7 @@ static spc_rel *c_extend(spc *c, spc_rel *a, const sp_node *var, const sp_node *
       c->d->slot_of(c, b, "x.e_", k);
       spc_sb_appendf(b, " AS v%d%s", id, sfx(c, k));
     }
-    spc_sb_appendf(b, " FROM (SELECT %s.*, %s AS e_ FROM (%s) AS %s%s) AS x", A, ex ? ex : "", a->sql, A, js ? js : "");
+    spc_sb_appendf(b, " FROM (SELECT %s.*, %s AS e_ FROM (%s) AS %s%s%s) AS x", A, ex ? ex : "", a->sql, A, js ? js : "", fence);
   }
   spc_free(ex);
   spc_free(js);

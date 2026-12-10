@@ -551,12 +551,20 @@ static void ev(spc *c, spc_sb *b, const sp_node *e, const spc_scope *s) {
       spc_error(c, spc_mprintf("unsupported: extension function <%s>", e->s));
       return;
     }
+    int maybe = 0, av = spc_alias_find(c, e, s, &maybe);
+    const char *nat = 0;
+    if (av >= 0) spc_scope_form(s, av, &nat);
+    if (nat && !maybe) {
+      spc_sb_appendall(b, nat);
+      return;
+    }
+    if (nat) spc_sb_appendf(b, "coalesce(%s, ", nat);
     spc_sb_appendf(b, "%s(", fn);
     for (int i = 0; i < e->nkids; i++) {
       if (i) spc_sb_appendall(b, ", ");
       ev(c, b, e->kids[i], s);
     }
-    spc_sb_appendall(b, ")");
+    spc_sb_appendall(b, nat ? "))" : ")");
     return;
   }
   }

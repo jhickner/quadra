@@ -78,7 +78,7 @@ int quadra_conn_use(quadra_conn *c, const char *schema, const char *fns, const c
     c->fns = fns;
   }
   if (knn_iri && knn_sql && (!c->knn_sql || strcmp(c->knn_sql, knn_sql))) {
-    if (!spg_register_knn(c->g, knn_iri, knn_sql)) return quadra_conn_fail(c, e);
+    if (!spg_register_knn(c->g, knn_iri, knn_sql) || !spg_register_knn_score(c->g, knn_iri, "urn:quadra:similar")) return quadra_conn_fail(c, e);
     c->knn_iri = knn_iri;
     c->knn_sql = knn_sql;
   }

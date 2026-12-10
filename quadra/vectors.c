@@ -162,16 +162,17 @@ void quadra_vectors_start(quadra_ctx *x) {
   app->fns = QUADRA_FN_SIMILAR "=quadra_similar";
   const char *m = quadra_printf(A_, "coalesce(nullif({model}, ''), %s)", lit(x, v->model));
   const char *q = quadra_printf(A_, "quadra_vec(row({kind}, {arg}, '', '')::rt, %s)", m);
+  const char *sc = "case when %s.d is not null then row(3, (1 - %s.d)::float8::text, 'http://www.w3.org/2001/XMLSchema#double', '')::rt end as sc";
   app->knn_sql = quadra_printf(&app->perm,
-                               "with a as materialized (select v.term as s from node_vec v where v.model = %s and not {exact} "
+                               "with a as materialized (select v.term as s, v.vec operator(public.<=>) (select %s) as d from node_vec v where v.model = %s and not {exact} "
                                "and coalesce(current_setting('quadra.knn_vis', true), '') = '' and {vis(v.term)} "
                                "order by v.vec operator(public.<=>) %s limit {k}) "
-                               "select a.s from a where (select count(*) from a) >= {k} "
-                               "union all (select z.s from (select v.term as s, (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v "
+                               "select a.s, %s from a where (select count(*) from a) >= {k} "
+                               "union all (select z.s, %s from (select v.term as s, (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v "
                                "where v.model = %s and (coalesce(current_setting('quadra.knn_vis', true), '') = '' or v.term in (select q.s from quad_head q "
                                "where q.g = any(nullif(current_setting('quadra.knn_vis', true), '')::bigint[]))) "
                                "order by d offset 0) z where (select count(*) from a) < {k} and {vis(z.s)} order by z.d limit {k})",
-                               m, q, q, m);
+                               q, m, q, quadra_printf(A_, sc, "a", "a"), quadra_printf(A_, sc, "z", "z"), q, m);
   X0(x, "select pg_advisory_xact_lock(7275617762)");
   X0(x, "create extension if not exists vector with schema public");
   X0(x, "create table if not exists vec_state (id integer primary key, model text not null, dim integer not null)");

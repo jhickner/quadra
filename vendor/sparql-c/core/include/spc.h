@@ -53,6 +53,12 @@ typedef struct {
 typedef struct spc spc;
 typedef struct spc_ex spc_ex;
 
+typedef struct {
+  const char *fn;
+  const sp_node *a[3];
+  int na, var;
+} spc_alias;
+
 struct spc_ex {
   const spc_scope *s;
   spc_ex *up;
@@ -146,6 +152,8 @@ struct spc {
   int *gfreen;
   int ngfree;
   const sp_query *q;
+  spc_alias *alias;
+  int nalias;
 };
 
 typedef struct {
@@ -168,6 +176,8 @@ int spc_var_synthetic(spc *c);
 const char *spc_var_name(spc *c, int id);
 int spc_is_const(const sp_node *n);
 int spc_has_call(const sp_node *n, int what);
+int spc_alias_add(spc *c, const char *fn, const sp_node *const *a, int na, int var);
+int spc_alias_find(spc *c, const sp_node *call, const spc_scope *s, int *maybe);
 sp_node *spc_tmp_node(spc *c, int type, int nkids, const char *label);
 int spc_tmp_own(spc *c, void *p);
 void spc_lit(spc_sb *b, const char *v);

@@ -224,6 +224,8 @@ typedef struct {
   long long k;
   int exact;
   const char *model;
+  const sp_node *mnode;
+  int sv;
 } knn_t;
 
 static int same_node(const sp_node *a, const sp_node *b) { return a->type == b->type && a->s && b->s && !strcmp(a->s, b->s); }
@@ -248,6 +250,7 @@ static int knn_item(spc *c, knn_t *kn, const sp_node *x, int first) {
   if (x->type == SP_N_LIT && !strcmp(x->s, "exact")) return kn->exact = 1;
   if (x->type == SP_N_LIT && !strncmp(x->s, "model=", 6) && x->s[6]) {
     kn->model = x->s + 6;
+    kn->mnode = x;
     return 1;
   }
   return spc_error(c, spc_mprintf("vector search options are k (an integer), \"exact\" and \"model=ID\""));
@@ -367,6 +370,15 @@ static int order_triples(spc *c, const sp_node *n, int *ord) {
 
 static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn);
 
+static void knn_alias(spc *c, const sp_node *node, const char *iri, knn_t *kn) {
+  const spm_quad_host *h = Q(c)->host;
+  const char *fn = h->knn_score ? h->knn_score(h->ctx, iri) : 0;
+  if (!fn || node->type != SP_N_VAR || (node->flags & SP_NF_HIDDEN)) return;
+  if ((kn->sv = spc_var_synthetic(c)) < 0) return;
+  const sp_node *a[3] = {node, kn->arg, kn->mnode};
+  spc_alias_add(c, fn, a, kn->mnode ? 3 : 2, kn->sv);
+}
+
 static spc_rel *m_bgp(spc *c, const sp_node *n, const sp_node *g) {
   if (!ds(c)) return 0;
   spm_quad *m = Q(c);
@@ -389,7 +401,8 @@ static spc_rel *m_bgp(spc *c, const sp_node *n, const sp_node *g) {
     const char *tpl = p->type == SP_N_IRI ? m->host->knn(m->host->ctx, p->s) : 0;
     if (tpl) {
       kn[i].tpl = tpl;
-      knn_parse(c, n, i, &kn[i], drop);
+      kn[i].sv = -1;
+      if (knn_parse(c, n, i, &kn[i], drop)) knn_alias(c, n->kids[i]->kids[0], p->s, &kn[i]);
     }
   }
   int k = 0;
@@ -477,6 +490,7 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
         spc_sb_appendf(where, " and %s = %lld", col, id);
       }
     }
+    if (kt && kt->sv >= 0 && !c->rc) first[kt->sv] = spc_mprintf("%s.sc", q), spc_rel_addf(c, r, kt->sv, 0, 1);
   }
   spc_sb *b = spc_sb_new();
   spc_sb_appendall(b, "select ");

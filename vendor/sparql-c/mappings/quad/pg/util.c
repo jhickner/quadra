@@ -177,7 +177,7 @@ void pgc_init(pgc *c, PGconn *db) {
   memset(c, 0, sizeof *c);
   c->db = db;
   snprintf(c->salt, sizeof c->salt, "%lx%lx", (unsigned long)rand(), (unsigned long)rand());
-  c->qh = (spm_quad_host){c, h_lookup, h_pstat, h_closure, 0, 0, h_pdup};
+  c->qh = (spm_quad_host){c, h_lookup, h_pstat, h_closure, 0, 0, h_pdup, 0};
   c->dh = (spd_pg_host){c, h_intern, c->salt, 0, 0, h_lookup};
   spm_quad_init(&c->q, &c->qh);
 }
