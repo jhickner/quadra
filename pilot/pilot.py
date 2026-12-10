@@ -4012,7 +4012,7 @@ def gv_data(d):
     return files
 
 
-GV_GROUPS = ["gview"]
+GV_GROUPS = ["gview", "gvnav"]
 GV_SIZES = [(1440, 900), (1024, 768), (390, 844)]
 GV_F = GV_M + "feature-a"
 GV_STEP = GV_C + "clk_ramp_step"
@@ -4692,15 +4692,93 @@ async def g_gview(G):
         await browser.close()
 
 
+GVN_JS = "(a) => (" + GV_IDLE + ")() && Object.entries(a).every(([k, v]) => window.__gv[k] === v)"
+
+
+async def g_gvnav(G):
+    from playwright.async_api import async_playwright
+    R = GV_R + "RAMP_CTRL"
+    qs = lambda u: urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        ctx, pg, errs = await gv_ctx(browser, G.base, 1440, 900, "light")
+        try:
+            async def to(fn, tag, **want):
+                await fn()
+                try:
+                    await pg.wait_for_function(GVN_JS, arg=want, timeout=8000)
+                except Exception:
+                    st = await gv_st(pg)
+                    check(False, f"gvnav: {tag} want {want} got {({k: st.get(k) for k in want})} {pg.url}")
+                    raise
+                q = qs(pg.url)
+                check(all(q.get(k) == [str(v)] for k, v in (("iri", want.get("focus")), ("mode", want.get("mode")), ("hops", want.get("hops"))) if v is not None), f"gvnav: {tag} URL carries the state {pg.url}")
+
+            async def dbl(u):
+                xy = await pg.evaluate(GV_AT_JS, u)
+                if not xy:
+                    raise RuntimeError(f"node {u} never settled on the canvas")
+                await pg.mouse.dblclick(xy[0], xy[1])
+
+            back = lambda: pg.evaluate("history.back()")
+            fwd = lambda: pg.evaluate("history.forward()")
+            await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": "a"}))
+            await to(lambda: dbl(GV_STEP), "canvas double-click focuses", focus=GV_STEP, mode="a", hops=1)
+            await to(lambda: dbl(R), "second double-click focuses", focus=R, mode="a", hops=1)
+            await to(lambda: pg.click("#gvrail [data-hop='2']"), "hops", focus=R, hops=2)
+            await to(lambda: pg.click(".gv-modes [data-mode=b]"), "mode", focus=R, mode="b", hops=2)
+            x = await pg.evaluate("(skip) => [...document.querySelectorAll('.gv-ring [data-id]')].map((e) => e.dataset.id).find((u) => !skip.includes(u) && !u.startsWith('chip:'))", [GV_F, GV_STEP, R])
+            check(bool(x), "gvnav: rings draw a fresh neighbour")
+            await to(lambda: pg.dblclick(f".gv-ring [data-id='{x}']"), "rings double-click focuses", focus=x, mode="b", hops=2)
+            await to(back, "Back 1 returns to the previous focus", focus=R, mode="b", hops=2)
+            await to(back, "Back 2 restores the mode", focus=R, mode="a", hops=2)
+            await to(back, "Back 3 restores the hops", focus=R, mode="a", hops=1)
+            await to(back, "Back 4 undoes the double-click", focus=GV_STEP, mode="a", hops=1)
+            await to(fwd, "Forward redoes the double-click", focus=R, mode="a", hops=1)
+            await to(lambda: pg.keyboard.press("Alt+ArrowLeft"), "Alt+Left goes back", focus=GV_STEP, mode="a")
+            await to(lambda: pg.keyboard.press("Alt+ArrowRight"), "Alt+Right goes forward", focus=R, mode="a")
+            await pg.reload()
+            await gv_wait(pg, 0)
+            await to(lambda: asyncio.sleep(0), "reload keeps the focus", focus=R, mode="a", hops=1)
+            await to(back, "Back after reload", focus=GV_STEP, mode="a", hops=1)
+            await gv_do(pg, lambda: gv_click_node(pg, R))
+            check((await gv_st(pg))["sel"] == R and (await gv_st(pg))["focus"] == GV_STEP, "gvnav: a single click selects without moving focus")
+            await to(lambda: pg.keyboard.press("Enter"), "Enter focuses the selected node", focus=R, mode="a")
+            cr = await pg.eval_on_selector_all(".gv-crumbs [data-go]", "els => els.map((e) => [e.dataset.go, e.dataset.gi])")
+            check([c[0] for c in cr] == [GV_F, GV_STEP], f"gvnav: crumbs list the visited trail {cr}")
+            await to(lambda: pg.click(f".gv-crumbs [data-go='{GV_F}']"), "crumb focuses", focus=GV_F)
+            n = await pg.locator(".gv-crumbs [data-go]").count()
+            check(n == 0, f"gvnav: a crumb click cuts the trail after it {n}")
+            await to(back, "Back from a crumb", focus=R, mode="a")
+            n = await pg.locator(".gv-crumbs [data-go]").count()
+            check(n == 2, f"gvnav: Back restores the trail {n}")
+            at0 = await pg.inner_text("#gvat")
+            await pg.click("#gvds")
+            await pg.wait_for_selector(".wb-menu.ver [data-ver]:not([data-ver=''])")
+            v = await pg.get_attribute(".wb-menu.ver [data-ver]:not([data-ver='']):not(.on) >> nth=-1", "data-ver")
+            await to(lambda: pg.click(f".wb-menu.ver [data-ver='{v}']"), "version pick", focus=R)
+            await pg.wait_for_function("(v) => document.querySelector('#gvat').textContent === '@ v' + v", arg=v)
+            check(qs(pg.url).get("v") == [v], f"gvnav: the version is in the URL {pg.url}")
+            await back()
+            await pg.wait_for_function("(t) => document.querySelector('#gvat').textContent === t", arg=at0)
+            await pg.wait_for_function(GV_IDLE)
+            check("v" not in qs(pg.url) and (await gv_st(pg))["focus"] == R, f"gvnav: Back restores the version {pg.url}")
+            check(not errs, f"gvnav: no page errors {errs[:3]}")
+        finally:
+            await ctx.close()
+            await browser.close()
+
+
 async def run_gview(groups, db, port):
     G = GView(db, port)
     try:
         t = time.monotonic()
         await G.start()
         print(f"gview setup {time.monotonic() - t:.1f}s, server {G.base}, empty {G.ebase}", flush=True)
-        t = time.monotonic()
-        await g_gview(G)
-        print(f"group gview {time.monotonic() - t:.1f}s", flush=True)
+        for g in groups:
+            t = time.monotonic()
+            await {"gview": g_gview, "gvnav": g_gvnav}[g](G)
+            print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
     finally:
         await G.close()
 

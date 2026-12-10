@@ -420,18 +420,36 @@ function shellHtml() {
 function mount(el, ctx) {
   C = ctx;
   const p = new URLSearchParams(location.search);
+  if (V && V.el === el && el.querySelector('.gv')) {
+    fromUrl(p);
+    syncUrl(false);
+    modeTabs();
+    $('#gvat').textContent = '@ ' + (ver() ? 'v' + ver() : 'v' + C.head);
+    return render();
+  }
   V = { el, S: loadS(), cache: new Map(), pend: new Map(), ac: new AbortController(), busy: 0, graphs: [], seq: 0, gq: null, hops: {}, menu: null };
-  const want = p.get('iri') || p.get('focus');
-  if (want) { const w = wbState(), pv = /^\d+$/.test(p.get('v') || '') ? +p.get('v') : null; if ((w.ver || null) !== pv) { w.ver = pv; writeJ(WBKEY, w); } }
-  if (p.get('mode') && MODES.some((m) => m[0] === p.get('mode'))) V.S.mode = p.get('mode');
-  if (want && want !== V.S.focus) setFocus(want, true);
-  if (want && p.has('sel')) { V.S.sel = want; save(); }
+  fromUrl(p);
+  syncUrl(false);
   el.innerHTML = shellHtml();
   document.title = 'Quadra · Graph';
   applyW();
   bindResize();
   bindTop();
   return start();
+}
+
+function fromUrl(p) {
+  const S = V.S;
+  const want = p.get('iri') || p.get('focus');
+  if (want) { const w = wbState(), pv = /^\d+$/.test(p.get('v') || '') ? +p.get('v') : null; if ((w.ver || null) !== pv) { w.ver = pv; writeJ(WBKEY, w); } }
+  if (p.get('mode') && MODES.some((m) => m[0] === p.get('mode'))) S.mode = p.get('mode');
+  const h = +p.get('hops');
+  if (h >= 1 && h <= 3) S.hops = h;
+  const st = history.state && history.state.gv;
+  if (st && Array.isArray(st.trail)) S.trail = st.trail.slice();
+  if (want && want !== S.focus) { if (st) resetFocus(want); else setFocus(want, true); }
+  if (want && p.has('sel')) S.sel = want;
+  save();
 }
 
 async function start() {
@@ -471,6 +489,9 @@ function bindTop() {
         const i = V.el.querySelector('.gv-search input');
         if (i) { e.preventDefault(); i.focus(); }
       }
+      const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+      if (e.altKey && !typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); if (e.key === 'ArrowLeft') history.back(); else history.forward(); return; }
+      if (e.key === 'Enter' && !typing && !e.altKey && !(e.target.closest && e.target.closest('button, a, [data-rz]'))) { const u = V.S.sel; if (u && u !== V.S.focus && !u.startsWith('chip:')) { e.preventDefault(); setFocus(u); return; } }
       if (e.key === 'Escape') { closeMenu(); const r = V.el.querySelector('.gv-res.drop'); if (r) r.classList.add('hidden'); }
     });
     document.addEventListener('click', (e) => {
@@ -508,7 +529,7 @@ async function versionMenu(anchor) {
     writeJ(WBKEY, w);
     closeMenu();
     $('#gvat').textContent = '@ ' + (w.ver ? 'v' + w.ver : 'v' + C.head);
-    syncUrl();
+    syncUrl(true);
     V.cache.clear();
     render();
   });
@@ -523,13 +544,22 @@ function setMode(m) {
   if (V.qg) { V.view = V.qg.view(); }
   V.S.mode = m;
   save();
+  syncUrl(true);
   modeTabs();
   render();
 }
 
-function setFocus(u, quiet) {
+function setFocus(u, quiet, trail) {
   const S = V.S;
-  if (S.focus && S.focus !== u) { S.trail = S.trail.filter((x) => x !== u && x !== S.focus).concat([S.focus]).slice(-6); }
+  if (trail) S.trail = trail;
+  else if (S.focus && S.focus !== u) S.trail = S.trail.filter((x) => x !== u && x !== S.focus).concat([S.focus]).slice(-6);
+  resetFocus(u);
+  save();
+  syncUrl(!quiet);
+  if (!quiet) render();
+}
+function resetFocus(u) {
+  const S = V.S;
   S.focus = u;
   S.sel = null;
   S.exp = [];
@@ -537,14 +567,14 @@ function setFocus(u, quiet) {
   S.cols = [{ iri: u }];
   V.view = null;
   V.bview = null;
-  save();
-  syncUrl();
-  if (!quiet) render();
 }
-function syncUrl() {
-  if (!V.S.focus) return;
-  const url = '/graph?' + new URLSearchParams(Object.assign({ iri: V.S.focus }, ver() ? { v: ver() } : {}));
-  if (location.pathname + location.search !== url) history.replaceState({}, '', url);
+function syncUrl(push) {
+  const S = V.S;
+  if (!S.focus) return;
+  const url = '/graph?' + new URLSearchParams(Object.assign({ iri: S.focus, mode: S.mode, hops: String(S.hops) }, ver() ? { v: ver() } : {}));
+  const st = { gv: { trail: S.trail.slice() } };
+  if (push && location.pathname + location.search !== url) history.pushState(st, '', url);
+  else history.replaceState(Object.assign({}, history.state, st), '', url);
 }
 function select(u) {
   V.S.sel = u;
@@ -696,7 +726,7 @@ function crumbs() {
   const t = S.trail.slice(-2);
   const nm = (u) => V.names[u] || local(qname(u));
   const cr = (u, w, f) => { const x = nm(u), y = fitW(x, w, f) || fitW(local(qname(u)), w, f) || '…'; return { t: esc(y), ti: y !== x ? ` title="${esc(x)}"` : '' }; };
-  const parts = t.map((u) => { const c = cr(u, 96, fnt(400, 13)); return `<button class="gv-cr" data-go="${esc(u)}"${c.ti}>${c.t}</button>`; });
+  const parts = t.map((u, i) => { const c = cr(u, 96, fnt(400, 13)); return `<button class="gv-cr" data-go="${esc(u)}" data-gi="${S.trail.length - t.length + i}"${c.ti}>${c.t}</button>`; });
   const cf = cr(S.focus, S.mode === 'b' && S.sel && S.sel !== S.focus ? 150 : 220, fnt(600, 13));
   parts.push(`<span class="gv-cr on"${cf.ti}>${cf.t}</span>`);
   if (S.mode === 'b' && S.sel && S.sel !== S.focus) { const c = cr(S.sel, 110, fnt(400, 12)); parts.push(`<span class="gv-cr sel"${c.ti}>${c.t}</span>`); }
@@ -742,7 +772,7 @@ function bindLayout() {
   const box = $('.gv-sbox');
   if (box) bindSearch(box);
   $$('.gv-zoom [data-z]').forEach((b) => b.addEventListener('click', () => zoom(b.dataset.z)));
-  $$('[data-go]').forEach((b) => b.addEventListener('click', () => setFocus(b.dataset.go)));
+  $$('[data-go]').forEach((b) => b.addEventListener('click', () => setFocus(b.dataset.go, false, V.S.trail.slice(0, +b.dataset.gi))));
   const hops = $('#gvhops');
   if (hops) hops.addEventListener('click', (e) => { const b = e.target.closest('[data-hop]'); if (b) setHops(+b.dataset.hop); });
   const sv = $('#gvsave'), sq = $('#gvsparql');
@@ -750,7 +780,7 @@ function bindLayout() {
   if (sq) sq.addEventListener('click', () => toWorkbench('Path from ' + local(qname(V.S.focus)), pathQuery()));
 }
 
-function setHops(h) { V.S.hops = h; save(); render(); }
+function setHops(h) { V.S.hops = h; save(); syncUrl(true); render(); }
 
 function zoom(z) {
   if (V.S.mode === 'a' && V.qg) { if (z === 'fit') V.qg.fit(); else V.qg.zoomBy(z === 'in' ? 1.4 : 1 / 1.4); done(); return; }
