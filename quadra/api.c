@@ -2236,7 +2236,8 @@ static qj *h_admin_reset(call *c) {
   X(x, "delete from vmeta where version > $1", T);
   X(x, "delete from alias where since_version > $1", T);
   X0(x, "truncate pred_stats");
-  X0(x, "insert into pred_stats (p, part_group, n, ns, no) select p, 0, count(*), count(distinct s), count(distinct o) from quad_head group by p");
+  X0(x, "insert into pred_stats (p, part_group, n, ns, no, nd) select q.p, 0, count(*), count(distinct q.s), count(distinct q.o), "
+        "(select count(*) from (select 1 from quad_head d where d.p = q.p group by d.s, d.o having count(*) > 1) z) from quad_head q group by q.p");
   X0(x, "truncate approval_rule restart identity");
   quadra_ix_reset_end(x, to);
   if (mark) {

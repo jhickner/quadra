@@ -384,3 +384,6 @@ create table if not exists auth_setting (
 );
 alter table auth_setting add column if not exists updated timestamptz;
 drop table if exists auth_setup;
+
+alter table pred_stats add column if not exists nd bigint;
+update pred_stats ps set nd = (select count(*) from (select 1 from quad_head q where q.p = ps.p group by q.s, q.o having count(*) > 1) d) where nd is null;

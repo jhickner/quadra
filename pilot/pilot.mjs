@@ -7992,6 +7992,16 @@ async function g_qfilter(Q) {
   check(n1.length === 2 && eq(n2, []), `qfilter: blank nodes and typed literals stay errors under NOT and without STR ${pyrepr(n1)} ${pyrepr(n2)}`);
   const [, n3] = await Q.sel(`SELECT ?s WHERE { ?s <${QL}> ?l OPTIONAL { ?s <${COMP}size> ?z } FILTER(!BOUND(?z) || !STRSTARTS(STR(?z), "4")) }`);
   check(n3.length === 7, `qfilter: unbound variables in fast filters behave like the generic path ${n3.length}`);
+  const nds = async () => with_db(Q.db, { autocommit: true }, (db) => db.all(`select t.lex, ps.nd, (select count(*) from (select 1 from ${Q.schema}.quad_head q where q.p = ps.p group by q.s, q.o having count(*) > 1) d)
+    from ${Q.schema}.pred_stats ps join ${Q.schema}.term t on t.id = ps.p`));
+  const f = path.join(Q.dir, "dup.nt");
+  write(f, `<${COMP}Q-1> <${COMP}feeds> <${COMP}Q-2> .\n`);
+  const ld = await Q.cli("load", f, "--graph", "interface");
+  const nd = await nds();
+  const by = Object.fromEntries(nd.map((r) => [r[0], parseInt(r[1], 10)]));
+  const [, fr] = await Q.sel(`SELECT ?o WHERE { <${COMP}Q-1> <${COMP}feeds> ?o }`);
+  check(ld.returncode === 0 && nd.every((r) => r[1] !== null && String(r[1]) === String(r[2])) && by[COMP + "feeds"] === 1 && by["http://www.w3.org/2000/01/rdf-schema#label"] === 0 && fr.length === 1,
+    `qfilter: loads record per predicate how many triples sit in more than one graph ${pyrepr(by)} ${fr.length}`);
 }
 
 async function run_query(groups, db, port) {
