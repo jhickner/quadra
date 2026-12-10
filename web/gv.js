@@ -385,7 +385,8 @@ function mount(el, ctx) {
   C = ctx;
   const p = new URLSearchParams(location.search);
   V = { el, S: loadS(), cache: new Map(), pend: new Map(), ac: new AbortController(), busy: 0, graphs: [], seq: 0, gq: null, hops: {}, menu: null };
-  const want = p.get('iri');
+  const want = p.get('iri') || p.get('focus');
+  if (want) { const w = wbState(), pv = /^\d+$/.test(p.get('v') || '') ? +p.get('v') : null; if ((w.ver || null) !== pv) { w.ver = pv; writeJ(WBKEY, w); } }
   if (p.get('mode') && MODES.some((m) => m[0] === p.get('mode'))) V.S.mode = p.get('mode');
   if (want && want !== V.S.focus) setFocus(want, true);
   el.innerHTML = shellHtml();
@@ -470,6 +471,7 @@ async function versionMenu(anchor) {
     writeJ(WBKEY, w);
     closeMenu();
     $('#gvat').textContent = '@ ' + (w.ver ? 'v' + w.ver : 'v' + C.head);
+    syncUrl();
     V.cache.clear();
     render();
   });
@@ -499,9 +501,13 @@ function setFocus(u, quiet) {
   V.view = null;
   V.bview = null;
   save();
-  const url = '/graph?' + new URLSearchParams({ iri: u });
-  if (location.pathname + location.search !== url) history.replaceState({}, '', url);
+  syncUrl();
   if (!quiet) render();
+}
+function syncUrl() {
+  if (!V.S.focus) return;
+  const url = '/graph?' + new URLSearchParams(Object.assign({ iri: V.S.focus }, ver() ? { v: ver() } : {}));
+  if (location.pathname + location.search !== url) history.replaceState({}, '', url);
 }
 function select(u) {
   V.S.sel = u;
@@ -1316,7 +1322,7 @@ async function drawPanel() {
   const isF = u === S.focus;
   const expd = isExp(u, null);
   const head = `<div class="gv-dhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span>${esc(ty ? ty.name : '')}</span>${f.home ? `<span class="gv-dot">·</span><span class="mono">${esc(f.home)}</span>` : ''}${nw ? `<span class="gv-dn mono">${n(f.total)} edges</span>` : ''}${S.mode === 'b' && !nw ? '<button class="gv-x" data-close aria-label="Close">×</button>' : ''}</div><div class="gv-dt${f.label && !/^[\w.]+$/.test(disp(f).t) ? '' : ' mono'}">${esc(disp(f).t)}</div><div class="gv-di mono">${esc(f.props.find((p) => /file|path/i.test(p[0])) ? f.props.find((p) => /file|path/i.test(p[0]))[1] : f.qname)}</div></div>`;
-  const acts = `<div class="gv-acts"><button class="gv-btn pri" data-act="focus" ${isF ? 'disabled' : ''}>Focus</button><button class="gv-btn${expd ? ' on' : ''}" data-act="expand" aria-pressed="${expd}">Expand</button><button class="gv-btn" data-act="query">Query</button></div>`;
+  const acts = `<div class="gv-acts"><button class="gv-btn pri" data-act="focus" ${isF ? 'disabled' : ''}>Focus</button><button class="gv-btn${expd ? ' on' : ''}" data-act="expand" aria-pressed="${expd}">Expand</button><button class="gv-btn" data-act="query">Query</button><a class="gv-btn" data-term href="${esc(C.termHref(u))}" data-nav>Open term</a></div>`;
   const edgeRow = (g) => {
     const on = S.mode === 'c' ? S.cols.some((c) => c.iri === u && c.key === g.key) : isF ? g.state === 'show' || (g.state === undefined && gstate(g) === 'show') : isExp(u, g.key);
     return `<button class="gv-er${on ? ' on' : ''}" data-ek="${esc(g.key)}" aria-pressed="${on}"><span class="d">${g.dir}</span><span class="nm mono">${esc(g.pq)}</span><span class="n mono">${n(g.n)}</span><span class="t">${on ? '✓' : '+'}</span></button>`;
@@ -1325,7 +1331,7 @@ async function drawPanel() {
   const propsHtml = props.length ? `<div class="gv-dsec gv-kv">${props.map(([k, v]) => `<div class="kv"><span>${esc(local(k))}</span><span class="mono">${esc(v)}</span></div>`).join('')}${f.props.length > 8 ? `<button class="gv-lnk" data-act="query">${n(f.props.length - 8)} more</button>` : ''}</div>` : '';
   const groups = isF && V.model ? V.model.groups : f.groups;
   const edges = `<div class="gv-dsec gv-edges"><div class="gv-sh"><span>Edges</span><span class="mono">${n(f.total)}</span></div>${groups.map(edgeRow).join('') || '<div class="wb-none">0</div>'}</div>`;
-  const foot = `<div class="gv-dfoot"><a href="${esc(C.termHref(u))}" data-nav>Open source</a><button data-act="copy">Copy IRI</button>${!isF && S.mode !== 'c' ? '<button data-act="hide">Hide</button>' : ''}</div>`;
+  const foot = `<div class="gv-dfoot"><button data-act="copy">Copy IRI</button>${!isF && S.mode !== 'c' ? '<button data-act="hide">Hide</button>' : ''}</div>`;
   const mini = S.mode === 'c' && !nw ? `<div class="gv-dsec gv-mini">${miniSvg(f, 340, 180)}</div>` : '';
   const uh = ur ? usesHtml(u, ur) : '';
   const bindU = () => { const sec = V.el.querySelector('.gv-uses'); if (sec) bindUses(sec, u); };

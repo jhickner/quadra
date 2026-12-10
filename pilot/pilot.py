@@ -4755,7 +4755,7 @@ def gvs_data(d, n):
     return files
 
 
-GVS_GROUPS = ["gvscale", "gvvals"]
+GVS_GROUPS = ["gvscale", "gvvals", "gvterm"]
 GVS_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 GVS_FIRST_S = float(os.environ.get("PILOT_GVS_FIRST_S") or 3.0)
 GVS_STEP_S = float(os.environ.get("PILOT_GVS_STEP_S") or 2.0)
@@ -5068,6 +5068,77 @@ async def g_gvvals(G):
         check(v <= GVS_STEP_S, f"gvvals: {k} under {GVS_STEP_S:.1f}s ({v:.2f}s)")
 
 
+async def g_gvterm(G):
+    from playwright.async_api import async_playwright
+    tk = f"{GS_T}T-00030"
+    qs = lambda u: urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+    tq = lambda u, **k: "/term?" + urllib.parse.urlencode(dict(iri=u, **k))
+
+    async def to_graph(pg):
+        s = await seq(pg)
+        await pg.click("#tgraph")
+        await wait_ready(pg, "gv", s)
+        await pg.wait_for_function(GV_IDLE, timeout=30000)
+
+    async def to_term(pg):
+        s = await seq(pg)
+        await pg.click("#gvpanel [data-term]")
+        await wait_ready(pg, "term", s)
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+
+        async def kinds():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                for kind, u, m in (("class", GS_HUB, "c"), ("property", GS_RC, "a"), ("instance", tk, "b")):
+                    await nav(pg, G.base, tq(u), "term")
+                    await to_graph(pg)
+                    st = await gv_st(pg)
+                    q = qs(pg.url)
+                    check(urllib.parse.urlparse(pg.url).path == "/graph" and q.get("iri") == [u] and st["focus"] == u, f"gvterm: {kind} term page Graph opens the graph at the term {pg.url} {st['focus']}")
+                    await pg.reload()
+                    await wait_ready(pg, "gv", -1)
+                    await pg.wait_for_function(GV_IDLE, timeout=30000)
+                    check((await gv_st(pg))["focus"] == u, f"gvterm: {kind} graph link survives reload")
+                    await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": u, "mode": m}))
+                    await to_term(pg)
+                    check(urllib.parse.urlparse(pg.url).path == "/term" and qs(pg.url).get("iri") == [u] and await pg.locator(".th h1").count() == 1, f"gvterm: {kind} graph Open term opens its term page in mode {m} {pg.url}")
+                await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"focus": GS_RC}))
+                check((await gv_st(pg))["focus"] == GS_RC, "gvterm: focus param opens the graph at the term")
+                check(not errs, f"gvterm: kinds no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        async def version():
+            ctx, pg, errs = await gvs_page(browser, G)
+            try:
+                await nav(pg, G.base, tq(GS_RC, v="2"), "term")
+                await to_graph(pg)
+                at = await pg.inner_text("#gvat")
+                check(qs(pg.url).get("v") == ["2"] and at == "@ v2", f"gvterm: Graph keeps the term page version {pg.url} {at!r}")
+                await to_term(pg)
+                check(qs(pg.url).get("v") == ["2"] and qs(pg.url).get("iri") == [GS_RC], f"gvterm: Open term keeps the graph version {pg.url}")
+                await nav(pg, G.base, tq(GS_RC), "term")
+                await to_graph(pg)
+                at = await pg.inner_text("#gvat")
+                check("v" not in qs(pg.url) and at != "@ v2", f"gvterm: latest term page opens the latest graph {pg.url} {at!r}")
+                await pg.set_viewport_size({"width": 390, "height": 844})
+                await gvs_go(pg, G, "/graph?" + urllib.parse.urlencode({"iri": GS_HUB, "mode": "c"}))
+                await to_term(pg)
+                check(qs(pg.url).get("iri") == [GS_HUB], f"gvterm: phone Open term opens the term page {pg.url}")
+                check(not errs, f"gvterm: version no page errors {errs[:3]}")
+            finally:
+                await ctx.close()
+
+        res = await asyncio.gather(kinds(), version(), return_exceptions=True)
+        for r in res:
+            if isinstance(r, Exception):
+                import traceback
+                check(False, f"gvterm raised {type(r).__name__}: {str(r)[:300]} at {[f.lineno for f in traceback.extract_tb(r.__traceback__) if f.filename.endswith('pilot.py')][-3:]}")
+        await browser.close()
+
+
 async def run_gvscale(groups, db, port):
     G = GvScale(db, port)
     try:
@@ -5076,7 +5147,7 @@ async def run_gvscale(groups, db, port):
         print(f"gvscale setup {time.monotonic() - t:.1f}s{' (seeded)' if seeded else ''}, server {G.base}", flush=True)
         for g in groups:
             t = time.monotonic()
-            await {"gvscale": g_gvscale, "gvvals": g_gvvals}[g](G)
+            await {"gvscale": g_gvscale, "gvvals": g_gvvals, "gvterm": g_gvterm}[g](G)
             print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
         return seeded
     finally:

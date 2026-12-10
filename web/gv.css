@@ -35,7 +35,7 @@
 .gv-rmore button:not(.wb-pg):hover { color: var(--text); }
 .gv-pgs { display: inline-flex; gap: 4px; }
 
-.gv-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px; border-radius: 7px; border: 1px solid var(--line-strong); color: var(--text); font-size: 13px; line-height: 16px; white-space: nowrap; background: transparent; }
+.gv-btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px; border-radius: 7px; border: 1px solid var(--line-strong); color: var(--text); font-size: 13px; line-height: 16px; white-space: nowrap; background: transparent; }
 .gv-btn:hover { background: var(--hover); }
 .gv-btn.on { border-color: var(--accent); color: var(--accent); }
 .gv-btn.pri { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }

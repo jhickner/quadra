@@ -142,6 +142,7 @@ function instQuery(iri) { return `SELECT ?instance ?g WHERE {\n  GRAPH ?g { ?ins
 function instHref(iri, label) { return '/query?' + new URLSearchParams({ text: instQuery(iri), name: 'Instances of ' + (label || iri.split(/[#/:]/).pop()), run: '1' }); }
 function redirHref(iri, label) { return '/query?' + new URLSearchParams({ text: `SELECT ?alias ?g WHERE {\n  GRAPH ?g { ?alias <http://purl.org/dc/terms/isReplacedBy> <${iri}> }\n}\nLIMIT 100`, name: 'Redirects to ' + (label || iri.split(/[#/:]/).pop()), run: '1' }); }
 function termHref(iri) { return '/term?iri=' + enc(iri) + vparam('&'); }
+function graphHref(iri) { return '/graph?iri=' + enc(iri) + vparam('&'); }
 function vparam(sep = '?') { const v = new URLSearchParams(location.search).get('v'); return v ? sep + 'v=' + enc(v) : ''; }
 function curV() { return new URLSearchParams(location.search).get('v') || ''; }
 function personName(id) { return id; }
@@ -817,7 +818,7 @@ async function vTerm(view, p) {
     <div class="crumbs">${crumbs.map((c) => `<span>${esc(c)}</span><span class="sep">/</span>`).join('')}<b>${esc(t.label)}</b></div>
     <div class="th"><h1>${esc(t.label)}</h1><div class="chips">${t.types.slice(0, 2).map(typeChip).join('')}${statusChip(t.status, t.status_label)}</div>
       <div class="acts">${t.link ? openLink(t.link, 'btn md', 'open') : ''}${t.link && t.link.download ? dlLink(t.link.download, 'btn md', 'download') : ''}<button class="btn md" id="watch">${IC.eye}<span>${t.watching ? 'Watching' : 'Watch'}</span></button>
-      ${t.has_instances ? `<a class="btn md" id="instq" href="${instHref(t.iri, t.label)}" data-nav>Instances</a>` : ''}
+      ${t.has_instances ? `<a class="btn md" id="instq" href="${instHref(t.iri, t.label)}" data-nav>Instances</a>` : ''}<a class="btn md" id="tgraph" href="${graphHref(t.iri)}" data-nav>Graph</a>
       ${t.read_only ? '' : '<button class="btn md dark" id="edit">Edit as proposal</button>'}</div></div>
     <div class="tiri">${esc(t.iri)}</div>
     <div class="tabs">${TERM_TABS.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
