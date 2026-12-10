@@ -1379,6 +1379,62 @@ static spc_rel *c_filter_push(spc *c, const sp_node *x, const sp_node *g) {
   return r;
 }
 
+static void vals_walk(const sp_node *t, int tab, const sp_node **out, int *n) {
+  if (!t || *n >= 64) return;
+  switch (t->type) {
+  case SP_A_TABLE:
+    if (tab && t->nkids > 1) out[(*n)++] = t;
+    return;
+  case SP_A_BGP:
+    if (!tab && t->nkids) out[(*n)++] = t;
+    return;
+  case SP_A_JOIN: vals_walk(t->kids[0], tab, out, n), vals_walk(t->kids[1], tab, out, n); return;
+  case SP_A_UNION:
+    if (!tab) vals_walk(t->kids[0], tab, out, n), vals_walk(t->kids[1], tab, out, n);
+    return;
+  case SP_A_LEFTJOIN:
+  case SP_A_MINUS:
+  case SP_A_FILTER:
+  case SP_A_EXTEND: vals_walk(t->kids[0], tab, out, n); return;
+  case SP_A_GRAPH: vals_walk(t->kids[1], tab, out, n); return;
+  }
+}
+
+static void vals_join(spc *c, const sp_node *x) {
+  const sp_node *tab[64], *bgp[64];
+  int nt = 0, nb = 0;
+  vals_walk(x, 1, tab, &nt);
+  if (!nt) return;
+  vals_walk(x, 0, bgp, &nb);
+  for (int i = 0; i < nb; i++)
+    for (int j = 0; j < nt; j++) {
+      int have = 0;
+      for (int k = 0; k < c->nvp && !have; k++) have = c->vp[k].bgp == bgp[i] && c->vp[k].tab == tab[j];
+      if (have) continue;
+      spc_vpair *vp = spc_realloc(c->vp, sizeof *vp * (size_t)(c->nvp + 1));
+      if (!vp) return;
+      c->vp = vp;
+      vp[c->nvp++] = (spc_vpair){bgp[i], tab[j]};
+    }
+}
+
+int spc_vals(spc *c, const sp_node *bgp, int id, int k, const sp_node **tab, int *col) {
+  for (int i = 0; i < c->nvp; i++) {
+    if (c->vp[i].bgp != bgp) continue;
+    const sp_node *t = c->vp[i].tab, *vars = t->kids[0];
+    int ci = -1;
+    for (int j = 0; j < vars->nkids && ci < 0; j++)
+      if (spc_var_id(c, vars->kids[j]) == id) ci = j;
+    if (ci < 0) continue;
+    int undef = 0;
+    for (int r = 1; r < t->nkids && !undef; r++) undef = t->kids[r]->kids[ci]->type == SP_N_UNDEF;
+    if (undef || k--) continue;
+    *tab = t, *col = ci;
+    return 1;
+  }
+  return 0;
+}
+
 static spc_rel *compile_(spc *c, const sp_node *x, const sp_node *g) {
   if (c->rc) return 0;
   switch (x->type) {
@@ -1386,8 +1442,12 @@ static spc_rel *compile_(spc *c, const sp_node *x, const sp_node *g) {
     if (!x->nkids) return spc_unit(c, g);
     return c->m->bgp(c, x, g);
   case SP_A_JOIN: {
+    int save = c->nvp;
+    vals_join(c, x);
     spc_rel *a = spc_compile(c, x->kids[0], g);
-    return spc_join(c, a, a ? spc_compile(c, x->kids[1], g) : 0, 0, 0, 0);
+    spc_rel *r = spc_join(c, a, a ? spc_compile(c, x->kids[1], g) : 0, 0, 0, 0);
+    c->nvp = save;
+    return r;
   }
   case SP_A_LEFTJOIN: {
     spc_rel *a = spc_compile(c, x->kids[0], g);

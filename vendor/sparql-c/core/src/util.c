@@ -141,6 +141,8 @@ void spc_clear(spc *c) {
   spc_free(c->gfreen);
   spc_free(c->alias);
   c->alias = 0, c->nalias = 0;
+  spc_free(c->vp);
+  c->vp = 0, c->nvp = 0;
   c->params = 0, c->paramn = 0, c->np = 0, c->vn = 0, c->nvn = 0, c->tmp = 0, c->ntmp = 0;
   c->from = c->named = 0, c->deferr = 0, c->err = 0, c->gfree = 0, c->gfreen = 0;
 }
