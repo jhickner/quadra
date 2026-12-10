@@ -237,13 +237,18 @@ function rowNode(c, cls, extra) {
   return Object.assign({ iri: c.iri, name: nameOf(c), qname: c.qname || qname(c.iri), cls: cls ? cls.iri : null, clsName: cls ? nameOf(cls) : '' }, extra || {});
 }
 
+function nbRows(r) {
+  const t = r.terms || [];
+  return (r.rows || []).map((row) => Object.assign({}, row, { x: t[row.x], cls: row.cls == null ? null : t[row.cls], p: row.p == null ? undefined : t[row.p] }));
+}
+
 function nb(u, g, off, size, opt = {}) {
   const text = (opt.text || '').toLowerCase();
   const sort = g.n > BIG ? 'name' : (opt.sort || 'deg');
   const ex = opt.excl || [];
   return memo(`nb ${u} ${g.key} ${off} ${size} ${sort} ${text} ${ex.join(' ')}`, async () => {
     const r = await gq('nb', { iri: u, p: g.p, dir: g.dir, off, size, sort, text, ex, ...clsQ(), gr_off: offGr() });
-    const rows = (r.rows || []).map((row) => rowNode(row.x, row.cls, { deg: row.deg != null ? +row.deg : null, key: g.key, pq: g.pq, dir: g.dir }));
+    const rows = nbRows(r).map((row) => rowNode(row.x, row.cls, { deg: row.deg != null ? +row.deg : null, key: g.key, pq: g.pq, dir: g.dir }));
     return { rows, total: filtered() || text ? r.total : g.n, sort };
   });
 }
@@ -253,7 +258,7 @@ function nb2(u, limit, ex) {
   const d = V.S.dir;
   return memo(`nb2 ${u} ${limit} ${d} ${off.join(' ')} ${(ex || []).join(' ')}`, async () => {
     const r = await gq('nb', { iri: u, dir: d, size: limit, ex: ex || [], pred_off: off, ...clsQ(), gr_off: offGr() });
-    return (r.rows || []).map((row) => rowNode(row.x, row.cls, { key: row.dir + ' ' + row.p.iri, pq: row.p.qname || qname(row.p.iri), dir: row.dir }));
+    return nbRows(r).map((row) => rowNode(row.x, row.cls, { key: row.dir + ' ' + row.p.iri, pq: row.p.qname || qname(row.p.iri), dir: row.dir }));
   });
 }
 

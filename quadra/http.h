@@ -28,6 +28,7 @@ typedef struct {
   quadra_handler handler;
   void *ctx;
   quadra_app *app;
+  void (*warm)(quadra_ctx *x);
 } quadra_server_opts;
 
 int quadra_serve(const quadra_server_opts *o, quadra_err *e);

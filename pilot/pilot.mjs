@@ -5384,7 +5384,7 @@ async function g_gv_labels(browser, G, theme, w, h) {
   try {
     await gv_open(pg, G.base, "/graph?" + urlencode({ iri: ot, mode: "c" }));
     const e = await pg.evaluate("(q) => fetch('/api/graph/nb?' + q).then((r) => r.json())", urlencode({ iri: ot, p: GV_FW + "observedTicket", dir: "in", size: 10 }));
-    const labs = sorted(e.rows.map((r) => r.x.label));
+    const labs = sorted(e.rows.map((r) => e.terms[r.x].label));
     check(eq(labs, ["Observation · Hang: 3.2 ms", "Observation · Hang: 3.4 ms", "Observation · Timeout: 3.3 ms", "Observation · Timeout: 3.5 ms"]),
       `${tag}: unlabeled nodes get class plus kind and value labels from the server ${pyrepr(labs)}`);
     await gv_do(pg, () => pg.click(`.gv-col.gv-nd .gv-cg[data-key='in ${GV_FW}observedTicket']`));

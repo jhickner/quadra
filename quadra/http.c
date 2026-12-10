@@ -1,4 +1,5 @@
 #include "http.h"
+#include "gz.h"
 #include "tls.h"
 
 #include <errno.h>
@@ -142,7 +143,8 @@ void quadra_resp_start(quadra_req *r, int status, const char *ctype, const char 
   char h[2048];
   int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\n", status, reason(status));
   if (ctype) n += snprintf(h + n, sizeof h - (size_t)n, "Content-Type: %s\r\n", ctype);
-  if (length >= 0) n += snprintf(h + n, sizeof h - (size_t)n, "Content-Length: %lld\r\n", length);
+  if (status == 304 || status == 204) {
+  } else if (length >= 0) n += snprintf(h + n, sizeof h - (size_t)n, "Content-Length: %lld\r\n", length);
   else {
     n += snprintf(h + n, sizeof h - (size_t)n, "Transfer-Encoding: chunked\r\n");
     r->chunked_out = 1;
@@ -180,7 +182,28 @@ void quadra_resp_end(quadra_req *r) {
   r->chunked_out = 0;
 }
 
+static int compressible(const char *ct) {
+  if (!ct) return 0;
+  return quadra_starts(ct, "text/") || quadra_starts(ct, "application/json") || quadra_starts(ct, "application/sparql-results") || quadra_starts(ct, "application/ld+json") ||
+         quadra_starts(ct, "application/n-") || quadra_starts(ct, "application/trig") || quadra_starts(ct, "application/xml") || quadra_starts(ct, "application/yaml") ||
+         quadra_starts(ct, "image/svg");
+}
+
 void quadra_resp_send(quadra_req *r, int status, const char *ctype, const char *headers, const void *d, size_t n) {
+  if (n >= 1400 && !r->capture && !r->head_only && r->io && compressible(ctype) && !(headers && quadra_strcasestr(headers, "content-encoding")) &&
+      quadra_gzip_ok(quadra_req_header(r, "accept-encoding"))) {
+    size_t zn = 0;
+    unsigned char *z = quadra_gzip(d, n, 1, &zn);
+    quadra_buf h = {0};
+    if (headers) quadra_buf_put(&h, headers);
+    quadra_buf_put(&h, "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
+    quadra_buf_putc(&h, 0);
+    quadra_resp_start(r, status, ctype, h.p, (long long)zn);
+    quadra_resp_write(r, z, zn);
+    quadra_buf_free(&h);
+    free(z);
+    return;
+  }
   quadra_resp_start(r, status, ctype, headers, (long long)n);
   quadra_resp_write(r, d, n);
 }
@@ -452,6 +475,7 @@ static void *worker(void *arg) {
   pool *p = arg;
   quadra_ctx x;
   quadra_ctx_init(&x, p->o->app);
+  if (p->o->warm) p->o->warm(&x);
   for (;;) {
     pthread_mutex_lock(&p->mu);
     while (!p->head && !stop_flag) pthread_cond_wait(&p->cv, &p->mu);

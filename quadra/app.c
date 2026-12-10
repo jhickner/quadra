@@ -395,6 +395,26 @@ void quadra_ctx_reset(quadra_ctx *x) {
   x->jb = 0;
 }
 
+void quadra_ctx_warm(quadra_ctx *x) {
+  pthread_mutex_lock(&x->app->mu);
+  int n = x->app->warmed++;
+  pthread_mutex_unlock(&x->app->mu);
+  if (n >= 4) return;
+  jmp_buf jb;
+  x->jb = &jb;
+  if (!setjmp(jb)) {
+    {
+      quadra_conn *c = quadra_ro(x);
+      quadra_err e = {0};
+      quadra_exec(&x->a, c->pg,
+                  "select (select coalesce(max(id), 0) from version) as v, (select id from term where h = sp_hash(1, '', '', '')) as t, "
+                  "(select count(*) from (select 1 from quad_head where s = 0 and p = 0 and o = 0 and g = 0 limit 1) z) as q",
+                  0, 0, &e);
+    }
+  }
+  quadra_ctx_reset(x);
+}
+
 void quadra_ctx_free(quadra_ctx *x) {
   quadra_ctx_reset(x);
   quadra_conn_close(x->wr);
@@ -413,6 +433,7 @@ quadra_app *quadra_app_new(const quadra_app_opts *o, quadra_err *e) {
   app->read_url = quadra_strdup(a, o->read_db && *o->read_db ? o->read_db : o->db);
   app->schema = quadra_strdup(a, o->schema);
   app->root = quadra_strdup(a, o->root ? o->root : ".");
+  app->boot_us = quadra_wall_us();
   app->do_register = o->do_register;
   app->pin_sync = o->pin_sync;
   app->force_pin = o->force_pin;

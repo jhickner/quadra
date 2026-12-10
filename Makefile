@@ -93,9 +93,9 @@ $(B)/lib/libsparql_pg.a: $(SPARQL_SRCS)
 	cp $(SB)/lib/libsparql_pg.a $@
 	@touch $@
 
-$(B)/bin/embed-assets$(EXE): quadra/tools/embed.c
+$(B)/bin/embed-assets$(EXE): quadra/tools/embed.c quadra/gz.c quadra/gz.h
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -o $@ $<
+	$(CC) -O2 -Iquadra -o $@ quadra/tools/embed.c quadra/gz.c
 
 $(B)/gen/assets.c: $(B)/bin/embed-assets$(EXE) $(WEB) quadra/sql/schema.sql quadra/sql/compact.sql
 	@mkdir -p $(dir $@)
