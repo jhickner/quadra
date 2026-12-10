@@ -17,9 +17,7 @@ import time
 import httpx
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-PY = os.path.join(ROOT, ".venv", "bin", "python")
-MODE = {"server": os.environ.get("PILOT_SERVER", "c"), "san": False}
+MODE = {"san": False}
 
 
 def quadra_bin():
@@ -27,15 +25,15 @@ def quadra_bin():
 
 
 def cli_cmd(*args):
-    return [quadra_bin(), *args] if MODE["server"] == "c" else [PY, "-m", "onto.cli", *args]
+    return [quadra_bin(), *args]
 
 
 def mcp_cmd():
-    return (quadra_bin(), ["mcp"]) if MODE["server"] == "c" else (PY, ["-m", "onto.mcp_server"])
+    return (quadra_bin(), ["mcp"])
 
 
 def engine_app(run):
-    return "quadra-run:%" + run if MODE["server"] == "c" else "onto-engine-%" + str(MODE["srv_pid"]) + "-%"
+    return "quadra-run:%" + run
 SHOTS = os.path.join(ROOT, "var", "pilot")
 T0 = "2026-11-11T16:00:00+00:00"
 GROUPS = ["api", "rules", "reindex", "notfound", "ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks", "terms"]
@@ -96,12 +94,9 @@ QPERF_GROUPS = ["qperf"]
 def seed_hash(schema="pilot"):
     cfg, ex = SEEDS[schema]
     h = hashlib.sha256()
-    extra = ["onto/ontology.py", "onto/catalog.py"] if schema != "pilot" else []
-    srcs = ["onto/seed.py", "onto/changes.py", "onto/rules.py", "onto/config.py", "build/bin/onto-engine"] if MODE["server"] != "c" else \
-        ["quadra/" + n for n in ("changes.c", "seed.c", "rules.c", "config.c", "update.c", "load.c", "ix.c", "ontology.c", "catalog.c", "validate.c", "terms.c", "yaml.c")]
-    extra = extra if MODE["server"] != "c" else []
-    h.update(MODE["server"].encode())
-    for rel in [cfg, ex + "/seed.yaml", "onto/schema.sql"] + srcs + extra:
+    srcs = ["quadra/" + n for n in ("changes.c", "seed.c", "rules.c", "config.c", "update.c", "load.c", "ix.c", "ontology.c", "catalog.c", "validate.c", "terms.c", "yaml.c")]
+    h.update(b"c")
+    for rel in [cfg, ex + "/seed.yaml", "quadra/sql/schema.sql"] + srcs:
         with open(os.path.join(ROOT, rel), "rb") as f:
             h.update(f.read())
     for sub in ("data", "files"):
@@ -410,24 +405,34 @@ async def g_api(A, base):
     check(got and got.startswith("event: "), "events: SSE stream")
 
 
+def ix_build_sql():
+    src = open(os.path.join(ROOT, "quadra", "ix.c")).read()
+    body = src[src.index("#define IX_BUILD_SQL"):src.index("\n\n", src.index("#define IX_BUILD_SQL"))]
+    return "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', body))
+
+
+IX_PREDS = {"pilot": (["http://www.w3.org/2000/01/rdf-schema#label", "http://www.w3.org/2004/02/skos/core#prefLabel"],
+                      ["http://www.w3.org/2004/02/skos/core#definition", "https://example.org/lifecycle/description", "http://www.w3.org/2000/01/rdf-schema#comment"])}
+
+
 def ix_drift(db, schema="pilot"):
     import psycopg
-    sys.path.insert(0, ROOT)
-    from onto.store import IX_BUILD_SQL
     with psycopg.connect(db) as c:
         lib = c.execute(f"select val from {schema}.meta where key = 'lib'").fetchone()
         c.execute(f"set search_path = {schema}" + (f", {lib[0]}" if lib else "") + ", public")
         ids = lambda iris: [r[0] for r in c.execute("select id from term where kind = 1 and lex = any(%s) order by array_position(%s, lex)", (iris, iris)).fetchall()]
-        from onto import terms as T
-        from onto import config as cfgmod
-        cf = cfgmod.load(os.path.join(ROOT, SEEDS[schema][0]))
-        args = {"lp": ids(cf.label_preds), "dp": ids(cf.def_preds)}
-        for k, iri in (("ty", T.RDF_TYPE), ("st", T.STATUS), ("de", T.DEPRECATED), ("rb", T.REPLACED_BY)):
-            args[k] = (ids([iri]) or [-1])[0]
+        lp, dp = IX_PREDS[schema]
+        sub = {"{LP}": "'{%s}'::bigint[]" % ",".join(map(str, ids(lp))), "{DP}": "'{%s}'::bigint[]" % ",".join(map(str, ids(dp)))}
+        for k, iri in (("{TY}", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"), ("{ST}", "http://www.w3.org/2003/06/sw-vocab-status/ns#term_status"),
+                       ("{DE}", "http://www.w3.org/2002/07/owl#deprecated"), ("{RB}", "http://purl.org/dc/terms/isReplacedBy")):
+            sub[k] = str((ids([iri]) or [-1])[0])
+        sql = ix_build_sql()
+        for k, v in sub.items():
+            sql = sql.replace(k, v)
         live = c.execute("select count(*) from ix").fetchone()[0]
         c.execute("create temp table ix (like " + schema + ".ix)")
         c.execute("create temp table ix_todo as select distinct s as term from " + schema + ".quad_head")
-        c.execute(IX_BUILD_SQL, args)
+        c.execute(sql)
         n = c.execute(f"""select count(*) from {schema}.ix a full join pg_temp.ix b using (term) where a.term is null or b.term is null
                           or (a.iri, a.qname, a.label, a.definition, a.types, a.prefix, a.graph, a.status, a.owner, a.marking, a.replaced_by, a.since, a.search::text)
                           is distinct from (b.iri, b.qname, b.label, b.definition, b.types, b.prefix, b.graph, b.status, b.owner, b.marking, b.replaced_by, b.since, b.search::text)""").fetchone()[0]
@@ -491,26 +496,6 @@ async def g_reindex(A, db):
     check(s["total_capped"] is False and 1000 < s["total"] <= s["cap"] and all(f["capped"] is False for f in s["facets"]["status"]), "reindex: totals and facets below the cap are exact")
 
 
-SCALE_SQL = """
-insert into term (id, kind, lex, h) select nextval('term_seq'), 1, x, sp_hash(1, x, '', '') from unnest(%(iris)s::text[]) x on conflict (h) do nothing;
-create temp table syn_c as select k, (select id from term where h = sp_hash(1, 'https://example.org/fw/moda/SynClass' || k, '', '')) as id from generate_series(0, 19) k;
-create temp table syn as select i, nextval('term_seq') as s, nextval('term_seq') as l, nextval('term_seq') as d from generate_series(1, %(n)s) i;
-insert into term (id, kind, lex, h) select s, 1, 'https://example.org/fw/moda/syn-' || i, sp_hash(1, 'https://example.org/fw/moda/syn-' || i, '', '') from syn;
-insert into term (id, kind, lex, dt, h) select l, 3, 'Synthetic term ' || i, %(xs)s, sp_hash(3, 'Synthetic term ' || i, 'http://www.w3.org/2001/XMLSchema#string', '') from syn;
-insert into term (id, kind, lex, dt, h) select d, 3, 'Generated definition ' || i || ' for scale', %(xs)s, sp_hash(3, 'Generated definition ' || i || ' for scale', 'http://www.w3.org/2001/XMLSchema#string', '') from syn;
-insert into version (id, changeset, adds) values (1, 1, 0);
-insert into quad_head (id, g, s, p, o, added_in)
-  select nextval('quad_seq'), %(g)s, s, %(ty)s, (select id from syn_c where k = case when i %% 2 = 0 then 0 else i %% 20 end), 1 from syn
-  union all select nextval('quad_seq'), %(g)s, s, %(lb)s, l, 1 from syn
-  union all select nextval('quad_seq'), %(g)s, s, %(df)s, d, 1 from syn
-  union all select nextval('quad_seq'), %(g)s, c.id, %(ty)s, %(cl)s, 1 from syn_c c;
-insert into edit (changeset, version, op, quad, g, s, p, o) select 1, 1, 1, id, g, s, p, o from quad_head;
-update version set adds = (select count(*) from quad_head) where id = 1;
-insert into meta values ('scale_rows', %(n)s::text);
-analyze;
-"""
-
-
 EMBED_DIR = os.path.join(ROOT, "pilot", "fixture", "embed")
 
 
@@ -560,6 +545,27 @@ def tls_server(d, cert, port):
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
+
+
+async def mcp_tool(url, token, name, args, *flags):
+    lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "pilot", "version": "1"}}},
+             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": args}}]
+    exe, a = mcp_cmd()
+    p = await asyncio.create_subprocess_exec(exe, *a, *flags, cwd=ROOT, env=dict(os.environ, ONTO_URL=url, ONTO_TOKEN=token), stdin=asyncio.subprocess.PIPE,
+                                             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await asyncio.wait_for(p.communicate("".join(json.dumps(x) + "\n" for x in lines).encode()), 30)
+    for ln in out.decode().splitlines():
+        try:
+            m = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(m, dict) and m.get("id") == 2:
+            txt = "".join(c.get("text", "") for c in m.get("result", {}).get("content", []))
+            try:
+                return json.loads(txt)
+            except ValueError:
+                return {"text": txt}
+    return {"error": err.decode()[-300:]}
 
 
 async def mcp_over(url, env):
@@ -642,21 +648,12 @@ def fake_embedder(dim):
     return srv
 
 
-TM_WRAP = ("import sys, tracemalloc, runpy\ntracemalloc.start()\nsys.argv = ['onto.cli'] + sys.argv[1:]\ntry:\n    runpy.run_module('onto.cli', run_name='__main__')\n"
-           "except SystemExit:\n    pass\nprint('heap-peak', tracemalloc.get_traced_memory()[1], file=sys.stderr)\n")
-
-
 def run_rss(args, env):
-    if MODE["server"] == "py":
-        args = [PY, "-c", TM_WRAP, *args[3:]]
     p = subprocess.Popen(args, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out = p.stdout.read()
-    err = p.stderr.read().decode()
+    p.stderr.read()
     _, status, ru = os.wait4(p.pid, 0)
     rss = ru.ru_maxrss if sys.platform == "darwin" else ru.ru_maxrss * 1024
-    m = re.search(r"heap-peak (\d+)", err)
-    if m:
-        rss = int(m.group(1))
     p.returncode = os.waitstatus_to_exitcode(status)
     try:
         res = json.loads(out.decode().strip().splitlines()[-1])
@@ -704,8 +701,7 @@ async def g_vecmem(db):
                            ("vec_small", ["vectors", "load", "--model", "ext-768", small_v]), ("vec_big", ["vectors", "load", "--model", "ext-768", big_v])):
             r[name] = await asyncio.to_thread(run_rss, cli_cmd(*base, *args), env)
         es, eb, vs, vb = r["embed_small"], r["embed_big"], r["vec_small"], r["vec_big"]
-        what = "Python heap peak" if MODE["server"] == "py" else "peak RSS"
-        print(f"  vecmem {what}: embed 300 terms {es[2]:.1f} MB, 1800 more {eb[2]:.1f} MB; vectors load 2000 {vs[2]:.1f} MB, 5000 {vb[2]:.1f} MB", flush=True)
+        print(f"  vecmem peak RSS: embed 300 terms {es[2]:.1f} MB, 1800 more {eb[2]:.1f} MB; vectors load 2000 {vs[2]:.1f} MB, 5000 {vb[2]:.1f} MB", flush=True)
         check(es[0] == 0 and eb[0] == 0 and eb[1].get("terms", 0) >= 2100, f"vecmem: embed covers every term in batches {es[:2]} {eb[:2]}")
         check(eb[2] - es[2] < 12, f"vecmem: embedding 6x the terms keeps peak memory flat ({es[2]:.1f} MB vs {eb[2]:.1f} MB)")
         check(vs[0] == 0 and vb[0] == 0 and vb[1].get("inserted") == 5000 and vs[1].get("inserted") == 2000, f"vecmem: vectors load inserts every row {vs[:2]} {str(vb[:2])[:200]}")
@@ -766,154 +762,6 @@ async def g_embed():
     check(b.get("texts") == 200, f"embed: bench {bn}")
     print(f"  embed speed {b.get('texts_per_s')} texts/s on {b.get('backend')}, load {b.get('load_s')}s", flush=True)
 
-
-
-async def g_scale(db, n):
-    import psycopg
-    sdb = db.rsplit("/", 1)[0] + "/onto_scale"
-    if subprocess.run(["psql", sdb, "-c", "select 1"], capture_output=True).returncode != 0:
-        subprocess.run(["createdb", "-h", "127.0.0.1", "-p", sdb.rsplit(":", 1)[1].split("/")[0], "-U", "onto", "onto_scale"], check=True)
-    sys.path.insert(0, ROOT)
-    from onto import config as cfgmod, terms as T
-    from onto.app import App
-    cfg = cfgmod.load(os.path.join(ROOT, FIXTURE_CONFIG))
-    t = time.monotonic()
-    have = None
-    try:
-        with psycopg.connect(sdb) as c:
-            have = c.execute("select val from scale.meta where key = 'scale_rows'").fetchone()
-    except Exception:
-        pass
-    if not have or int(have[0]) != n:
-        subprocess.run([PY, "-m", "onto.cli", "--db", sdb, "--schema", "scale", "--config", os.path.join(ROOT, FIXTURE_CONFIG), "init", "--reset"],
-                       cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
-    app = App(cfg, sdb, "scale", os.path.join(ROOT, "build", "bin", "onto-engine"))
-    await app.start()
-    st = app.store
-    try:
-        if not have or int(have[0]) != n:
-            iris = [T.RDF_TYPE, T.RDFS + "label", T.SKOS + "definition", T.OWL + "Class", T.XSD + "string", cfg.graphs["feature/moda"]["iri"]] + [f"https://example.org/fw/moda/SynClass{k}" for k in range(20)]
-            async with st.pool.connection() as c:
-                async with c.transaction():
-                    await c.execute(SCALE_SQL.split(";")[0], {"iris": iris})
-                    ids = {r["lex"]: r["id"] for r in await (await c.execute("select id, lex from term where lex = any(%s)", (iris,))).fetchall()}
-                    args = {"n": n, "xs": ids[T.XSD + "string"], "g": ids[cfg.graphs["feature/moda"]["iri"]], "ty": ids[T.RDF_TYPE], "lb": ids[T.RDFS + "label"],
-                            "df": ids[T.SKOS + "definition"], "cl": ids[T.OWL + "Class"], "iris": iris}
-                    for stmt in SCALE_SQL.split(";")[1:]:
-                        if stmt.strip() and "analyze" not in stmt:
-                            await c.execute(stmt, args)
-            print(f"  scale: generated {n} subjects in {time.monotonic() - t:.1f}s", flush=True)
-            t = time.monotonic()
-            st._ids.clear()
-            await st.rebuild()
-            await st.x("analyze")
-            print(f"  scale: set-based full index build {time.monotonic() - t:.1f}s", flush=True)
-        nq = (await st.q1("select count(*) as n from quad_head"))["n"]
-        nix = (await st.q1("select count(*) as n from ix"))["n"]
-        print(f"  scale: {nq} quads, {nix} index rows", flush=True)
-        c0 = await st.tid("https://example.org/fw/moda/SynClass0")
-        x = "https://example.org/fw/moda/syn-777"
-        xt = await st.tid(x)
-        ms = list(cfg.readable_markings({"groups": [cfg.board] + list(cfg.groups)}))
-        gids = [0] + [i for i in [await st.tid(g["iri"]) for g in cfg.graphs.values()] if i]
-        ty = await st.tid(T.RDF_TYPE)
-        cap = st.cap
-
-        async def ex(name, sql, args, drop=()):
-            async with st.pool.connection() as c:
-                async with c.transaction():
-                    for d in drop:
-                        await c.execute(f"drop index if exists {d}")
-                    rows = await (await c.execute("explain (analyze, buffers, format json) " + sql, args)).fetchall()
-                    await c.execute("rollback")
-            plan = rows[0]["QUERY PLAN"][0]
-            top = plan["Plan"]
-            node = top
-            while node.get("Plans") and node["Node Type"] in ("Aggregate", "Limit", "Result", "Sort", "Subquery Scan", "Hash Join", "Nested Loop", "Unique", "Append"):
-                node = node["Plans"][0]
-            print(f"  explain {name}: {plan['Execution Time']:.1f} ms, rows read {top.get('Shared Hit Blocks', 0) + top.get('Shared Read Blocks', 0)} blocks, {node['Node Type']}{' ' + node.get('Index Name', '') if node.get('Index Name') else ''}", flush=True)
-            return plan["Execution Time"]
-
-        print("  scale: before", flush=True)
-        await ex("search total (full count)", "select count(*) from ix where marking = any(%s)", (ms,))
-        await ex("type facet (full group-by)", "select k, count(*) as n from ix, unnest(types) k where marking = any(%s) group by k order by n desc, k limit 200", (ms,))
-        await ex("status facet (full group-by)", "select status, count(*) from ix where marking = any(%s) group by status", (ms,))
-        await ex("instance count (ix unnest)", "select k, count(*) from ix, unnest(types) k where types && %s and k = any(%s) and marking = any(%s) group by k",
-                 (["https://example.org/fw/moda/SynClass0"], ["https://example.org/fw/moda/SynClass0"], ms))
-        await ex("term by iri (no ix_iri)", "select * from ix where iri = %s", (x,), drop=["ix_iri"])
-        await ex("incoming count (full)", "select count(*) from quad_head q where q.o = %s and q.g = any(%s)", (c0, gids))
-        await ex("history (no edit_s)", "select e.version, count(*) from edit e where e.s = %s group by e.version order by e.version desc limit 100", (xt,), drop=["edit_s"])
-        await ex("subject facts (no spo)", "select count(*) from quad_head q where q.s = %s and q.g = any(%s)", (xt, gids), drop=["quad_head_spo"])
-        await ex("term load: facts count + 500 by label", f"select count(*) from (select 1 from quad_head q where q.s = %s and q.g = any(%s) limit {cap + 1}) z", (c0, gids))
-        await ex("term load: consumers over all links", """select distinct s.lex from quad_head q join term s on s.id = (case when q.s = %s then q.o else q.s end)
-                 where (q.s = %s or q.o = %s) and q.g = any(%s) and exists (select 1 from quad_head y where y.s = s.id and y.p = %s and y.o = %s) order by s.lex limit 200""",
-                 (c0, c0, c0, gids, ty, c0))
-        await ex("term load: history group-by all edits", "select e.version, count(*) from edit e where e.s = %s group by e.version order by e.version desc limit 100", (c0,))
-        print("  scale: after", flush=True)
-        times = []
-        times.append(await ex("search total (capped)", f"select count(*) from (select 1 from ix where marking = any(%s) limit {cap + 1}) z", (ms,)))
-        times.append(await ex("type facet (capped sample)", f"with s as (select types from ix where marking = any(%s) limit {cap + 1}) select k, count(*) as n from s, unnest(s.types) k group by k order by n desc, k limit 200", (ms,)))
-        times.append(await ex("status facet (capped sample)", f"with s as (select status as k from ix where marking = any(%s) limit {cap + 1}) select k, count(*) from s group by k", (ms,)))
-        times.append(await ex("has instances (exists)", "select t from unnest(%s::bigint[]) t where exists (select 1 from quad_head q where q.p = %s and q.o = t and q.g = any(%s))", ([c0], ty, gids)))
-        times.append(await ex("term by iri", "select * from ix where iri = %s", (x,)))
-        times.append(await ex("incoming count (capped)", f"select count(*) from (select 1 from quad_head q where q.o = %s and q.g = any(%s) limit {cap + 1}) z", (c0, gids)))
-        times.append(await ex("history", "select e.version, count(*) from edit e where e.s = %s group by e.version order by e.version desc limit 100", (xt,)))
-        times.append(await ex("subject facts", "select count(*) from quad_head q where q.s = %s and q.g = any(%s)", (xt, gids)))
-        times.append(await ex("links page (index order)", "select q.s, q.p from quad_head q where q.o = %s and q.g = any(%s) order by q.s, q.p limit 50", (c0, gids)))
-        times.append(await ex("search q=synthetic, label sort", "select * from ix where marking = any(%s) and (search @@ plainto_tsquery('simple', %s)) order by label limit 50",
-                              (ms, "synthetic")))
-        times.append(await ex("facts page (keyset)", "select q.id, q.p, q.o, q.g from quad_head q where q.s = %s and q.g = any(%s) order by q.p, q.o, q.g limit 51", (xt, gids)))
-        times.append(await ex("links page 2 (keyset)", "select q.s, q.p, q.g from quad_head q where q.o = %s and q.g = any(%s) and (q.s, q.p, q.g) > (%s, 0, 0) order by q.s, q.p, q.g limit 51",
-                              (c0, gids, xt)))
-        times.append(await ex("consumers scan (bounded 500)", "select q.s as x from quad_head q where q.o = %s and q.g = any(%s) order by q.s, q.p, q.g limit 501", (c0, gids)))
-        times.append(await ex("history page (skip scan)", """with recursive v(version) as ((select e.version from edit e where e.s = %(t)s order by e.version desc limit 1)
-                 union all select (select e.version from edit e where e.s = %(t)s and e.version < v.version order by e.version desc limit 1) from v where v.version is not null)
-                 select version from v where version is not null limit 51""", {"t": c0}))
-        times.append(await ex("redirects in (limit 21)", "select q.s from quad_head q where q.p = %s and q.o = %s order by q.s limit 21", (ty, c0)))
-        pz = {"groups": [cfg.board] + list(cfg.groups)}
-        for nm, fn in (("term load", lambda: st.term("https://example.org/fw/moda/SynClass0", pz)), ("preview", lambda: st.preview("https://example.org/fw/moda/SynClass0", pz)),
-                       ("links page", lambda: st.facts("https://example.org/fw/moda/SynClass0", pz, None, "in")), ("history page", lambda: st.history("https://example.org/fw/moda/SynClass0")),
-                       ("diff v0->v1 first page", lambda: st.diff(0, 1, pz)), ("diff v0->v1 capped count", lambda: st.diff_count(0, 1, pz))):
-            t0 = time.monotonic()
-            await fn()
-            ms_ = (time.monotonic() - t0) * 1000
-            times.append(ms_)
-            print(f"  scale: {nm} on a class with {nq // 3} instances {ms_:.1f} ms", flush=True)
-        d1 = await st.diff(0, 1, pz)
-        d2 = await st.diff(0, 1, pz, d1["next"])
-        dc = await st.diff_count(0, 1, pz)
-        check(len(d1["items"]) == 200 and d1["next"] and d2["items"] and d1["items"][-1] != d2["items"][0],
-              "scale: diff pages a million-subject import by keyset")
-        check(dc["capped"] and dc["adds"] > dc["cap"] and dc["retires"] == 0, f"scale: diff count stops at the cap ({dc})")
-        r = await st.search({"q": "syn-777"}, {"groups": [cfg.board] + list(cfg.groups)}, 1, 50)
-        check(any(i["iri"] == x for i in r["items"]), "scale: search finds one term among a million")
-        r = await st.search({}, {"groups": [cfg.board] + list(cfg.groups)}, 1, 50)
-        check(r["total_capped"] and r["total"] == cap and all(f["capped"] for f in r["facets"]["status"]), "scale: unfiltered total and facets capped")
-        head = await st.head()
-        async with st.pool.connection() as c:
-            async with c.transaction():
-                await c.execute("insert into version (id, changeset, adds) values (%s, %s, 10)", (head + 1, head + 1))
-                await c.execute("""with q as (insert into quad_head (id, g, s, p, o, added_in) select nextval('quad_seq'), g, s, p, %s, %s from quad_head
-                                   where s in (select id from term where lex like 'https://example.org/fw/moda/syn-1_' and kind = 1) and p = %s returning *)
-                                   insert into edit (changeset, version, op, quad, g, s, p, o) select %s, %s, 1, id, g, s, p, o from q""",
-                                (await st.tid("https://example.org/fw/moda/SynClass1"), head + 1, ty, head + 1, head + 1))
-        t = time.monotonic()
-        await st.index()
-        dt = time.monotonic() - t
-        print(f"  scale: delta index after a 10-subject version {dt * 1000:.0f} ms", flush=True)
-        tc = await st.tid("https://example.org/fw/moda/SynClass1")
-        r = await st.q1("select count(*) as n from ix where %s = any(types) and iri like 'https://example.org/fw/moda/syn-1_'", ("https://example.org/fw/moda/SynClass1",))
-        check(r["n"] == 10 and tc is not None, f"scale: delta index picked up the 10 new types ({r['n']})")
-        check(dt < 1 and max(times) < 200, f"scale: per-request queries under 200 ms ({max(times):.0f}), delta index under 1 s ({dt:.2f})")
-        async with st.pool.connection() as c:
-            async with c.transaction():
-                ra = await st.reset_begin(c, head)
-                await c.execute("delete from quad_head where added_in = %s", (head + 1,))
-                await c.execute("delete from edit where version = %s", (head + 1,))
-                await c.execute("delete from version where id = %s", (head + 1,))
-                await st.reset_end(c, head, ra)
-    finally:
-        await app.stop()
 
 
 async def g_rules(A, base):
@@ -1505,14 +1353,9 @@ select count(*) filter (where l.op = 1) as a, count(*) filter (where l.op <> 1) 
 
 async def g_vdiff(browser, base, A, db):
     import psycopg
-    from psycopg.rows import dict_row
-    from psycopg_pool import AsyncConnectionPool
-    sys.path.insert(0, ROOT)
-    from onto import config as cfgmod, store as storemod
     tb = A.as_("dev-admin")
     with psycopg.connect(db) as c:
         net = {k: c.execute(NET_SQL, {"lo": lo, "hi": hi}).fetchone() for k, (lo, hi) in {"v1": (0, 1), "v3": (0, 3), "v23": (2, 4)}.items()}
-        lib = c.execute("select n.nspname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.proname = 'sp_ntid' limit 1").fetchone()[0]
 
     async def walk(lo, hi, size):
         items, after, pages = [], None, 0
@@ -1543,31 +1386,6 @@ async def g_vdiff(browser, base, A, db):
         ca = sum(x["op"] == "+" for x in items)
         check(pages > 3 and (ca, len(items) - ca) == tuple(net[k]) and runs(items) and len({(x["op"], x["s"], x["p"], x["o"]) for x in items}) == len(items),
               f"vdiff: v{lo}->v{hi} keyset pages ({pages}) add up to the net diff, grouped by subject ({ca}/{len(items) - ca} vs {tuple(net[k])})")
-    cfg = cfgmod.load(os.path.join(ROOT, FIXTURE_CONFIG))
-
-    async def conf(c):
-        await c.execute(f"set search_path = pilot, {lib}, public")
-        await c.commit()
-    pool = AsyncConnectionPool(db, min_size=1, max_size=2, kwargs={"row_factory": dict_row, "autocommit": True}, configure=conf, open=False)
-    await pool.open()
-    try:
-        st = storemod.Store(cfg, pool, "pilot")
-        pz = {"groups": [cfg.board] + list(cfg.groups)}
-        async def sweep():
-            out, after, pages = [], None, 0
-            while True:
-                d = await st.diff(0, 3, pz, after, 100)
-                out += d["items"]
-                pages += 1
-                after = d["next"]
-                if not after:
-                    return out, pages
-        a, pa = await sweep()
-        st.lateral_max = 0
-        b, pb = await sweep()
-        check(a == b and pa > 3 and pb > 3, f"vdiff: ordered-scan path matches the per-version path ({len(a)} vs {len(b)} facts)")
-    finally:
-        await pool.close()
     vs = await j(await tb.get("/api/versions", params={"size": 50}))
     errs = []
     for w, h in ((1440, 900), (390, 844)):
@@ -3180,73 +2998,68 @@ async def g_wb_flow(browser, base, ce):
         await pg.press("#wbtabs .wb-rename", "Enter")
         check((await pg.inner_text("#wbtabs .wb-tab.on .nm")) == "Scratch", "wb: double-click renames a tab")
 
-        started = None if MODE["server"] == "c" else await ensure_ollama()
-        try:
-            await ce.post("/api/admin/embed")
-            emb = await j(await ce.get("/api/embeddings"))
-            check((await pg.inner_text("#wbmodel")) == f"{emb['model']} · {emb['dim']}d", "wb: vector panel names the embedding model")
-            s = await pseq(pg, "vector")
-            await pg.fill("#wbvq", "the power rail does not switch off when the device sleeps")
-            await pg.press("#wbvq", "Enter")
-            await wait_p(pg, "vector", s)
-            ids = await pg.eval_on_selector_all("#wbmatches .wb-match", "els => els.map(e => e.dataset.m)")
-            sc = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
-            vt = int((await pg.inner_text("#wbvcount")).replace(",", ""))
-            check(ids[:2] and {i.rsplit("/", 1)[1] for i in ids[:2]} == {"T-1001", "T-1002"} and sc == sorted(sc, reverse=True) and vt >= len(ids),
-                  f"wb: vector search ranks the rail tickets first by quadra:similar() {ids[:3]} {sc[:3]}")
-            check(await pg.locator("#wbmatches .wb-match.first").count() == 1, "wb: the best match is marked")
-            s = await pseq(pg, "query")
-            await pg.click("#wbmatches .wb-match >> nth=0 >> .sc")
-            await wait_p(pg, "query", s)
-            nm0 = (ids[0].rsplit("/", 1)[1])
-            tab = await pg.inner_text("#wbtabs .wb-tab.on .nm")
-            cells = await wb_cells(pg) + await wb_cells(pg, 2)
-            check(tab.startswith("Node ") and nm0 in tab and len(cells) > 0 and any(nm0 in x for x in cells) and await pg.locator("#wbmatches .wb-match.sel").count() == 1,
-                  f"wb: clicking a match opens its node triples in a query tab and selects the row {tab} {len(cells)}")
-            s = await pseq(pg, "query")
-            await pg.focus("#wbmatches .wb-match >> nth=1")
-            await pg.keyboard.press("Enter")
-            await wait_p(pg, "query", s)
-            nm1 = ids[1].rsplit("/", 1)[1]
-            check(nm1 in await pg.inner_text("#wbtabs .wb-tab.on .nm") and await pg.get_attribute("#wbmatches .wb-match >> nth=1", "aria-selected") == "true", "wb: Enter on a focused match opens its node")
-            await pg.screenshot(path=os.path.join(SHOTS, "wb", "match-select-1440.png"))
-            s = await pseq(pg, "vector")
-            await pg.click("#wbvsort")
-            await wait_p(pg, "vector", s)
-            sc2 = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
-            check(sc2 == sorted(sc2) and (await pg.inner_text("#wbvsort")) == "Score ↑", "wb: Score toggles ascending")
-            s = await pseq(pg, "vector")
-            await pg.click("#wbvsort")
-            await wait_p(pg, "vector", s)
-            await pg.click("#wbvchips [data-addf]")
-            await pg.wait_for_selector(f".wb-menu [data-pick='{CEO}Ticket']")
-            s = await pseq(pg, "vector")
-            await pg.click(f".wb-menu [data-pick='{CEO}Ticket']")
-            await wait_p(pg, "vector", s)
-            ids = await pg.eval_on_selector_all("#wbmatches .wb-match", "els => els.map(e => e.dataset.m)")
-            check(len(ids) == 3 and all(i.startswith(TK) for i in ids) and "Class = ce:Ticket" in await pg.inner_text("#wbvchips"), f"wb: Class filter keeps tickets {ids}")
-            await pg.click("#wbvchips [data-addf]")
-            await pg.click(".wb-menu [data-ft=min]")
-            await pg.fill(".wb-menu [data-min]", "0.6")
-            s = await pseq(pg, "vector")
-            await pg.press(".wb-menu [data-min]", "Enter")
-            await wait_p(pg, "vector", s)
-            sc = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
-            check(sc and all(x >= 0.595 for x in sc) and len(sc) < 3, f"wb: Score filter drops weak matches {sc}")
-            s = await pseq(pg, "query")
-            await pg.click("#wbvpager [data-openq]")
-            await wait_p(pg, "query", s)
-            src = await pg.input_value("#wbsrc")
-            check("quadra:similar(?node" in src and "FILTER(?class = <" in src and len(await wb_cells(pg)) == len(sc), "wb: Open as query opens the vector SPARQL in a tab and runs it")
-            s = await pseq(pg, "vector")
-            await pg.click(".wb-vtabs [data-vt=indexes]")
-            await wait_p(pg, "vector", s)
-            check(emb["model"] in await pg.inner_text("#wbvindexes"), "wb: Indexes lists the embedding models")
-            await pg.click(".wb-vtabs [data-vt=search]")
-            await pg.screenshot(path=os.path.join(SHOTS, "wb", "flow-1440.png"))
-        finally:
-            if started:
-                started.terminate()
+        await ce.post("/api/admin/embed")
+        emb = await j(await ce.get("/api/embeddings"))
+        check((await pg.inner_text("#wbmodel")) == f"{emb['model']} · {emb['dim']}d", "wb: vector panel names the embedding model")
+        s = await pseq(pg, "vector")
+        await pg.fill("#wbvq", "the power rail does not switch off when the device sleeps")
+        await pg.press("#wbvq", "Enter")
+        await wait_p(pg, "vector", s)
+        ids = await pg.eval_on_selector_all("#wbmatches .wb-match", "els => els.map(e => e.dataset.m)")
+        sc = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
+        vt = int((await pg.inner_text("#wbvcount")).replace(",", ""))
+        check(ids[:2] and {i.rsplit("/", 1)[1] for i in ids[:2]} == {"T-1001", "T-1002"} and sc == sorted(sc, reverse=True) and vt >= len(ids),
+              f"wb: vector search ranks the rail tickets first by quadra:similar() {ids[:3]} {sc[:3]}")
+        check(await pg.locator("#wbmatches .wb-match.first").count() == 1, "wb: the best match is marked")
+        s = await pseq(pg, "query")
+        await pg.click("#wbmatches .wb-match >> nth=0 >> .sc")
+        await wait_p(pg, "query", s)
+        nm0 = (ids[0].rsplit("/", 1)[1])
+        tab = await pg.inner_text("#wbtabs .wb-tab.on .nm")
+        cells = await wb_cells(pg) + await wb_cells(pg, 2)
+        check(tab.startswith("Node ") and nm0 in tab and len(cells) > 0 and any(nm0 in x for x in cells) and await pg.locator("#wbmatches .wb-match.sel").count() == 1,
+              f"wb: clicking a match opens its node triples in a query tab and selects the row {tab} {len(cells)}")
+        s = await pseq(pg, "query")
+        await pg.focus("#wbmatches .wb-match >> nth=1")
+        await pg.keyboard.press("Enter")
+        await wait_p(pg, "query", s)
+        nm1 = ids[1].rsplit("/", 1)[1]
+        check(nm1 in await pg.inner_text("#wbtabs .wb-tab.on .nm") and await pg.get_attribute("#wbmatches .wb-match >> nth=1", "aria-selected") == "true", "wb: Enter on a focused match opens its node")
+        await pg.screenshot(path=os.path.join(SHOTS, "wb", "match-select-1440.png"))
+        s = await pseq(pg, "vector")
+        await pg.click("#wbvsort")
+        await wait_p(pg, "vector", s)
+        sc2 = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
+        check(sc2 == sorted(sc2) and (await pg.inner_text("#wbvsort")) == "Score ↑", "wb: Score toggles ascending")
+        s = await pseq(pg, "vector")
+        await pg.click("#wbvsort")
+        await wait_p(pg, "vector", s)
+        await pg.click("#wbvchips [data-addf]")
+        await pg.wait_for_selector(f".wb-menu [data-pick='{CEO}Ticket']")
+        s = await pseq(pg, "vector")
+        await pg.click(f".wb-menu [data-pick='{CEO}Ticket']")
+        await wait_p(pg, "vector", s)
+        ids = await pg.eval_on_selector_all("#wbmatches .wb-match", "els => els.map(e => e.dataset.m)")
+        check(len(ids) == 3 and all(i.startswith(TK) for i in ids) and "Class = ce:Ticket" in await pg.inner_text("#wbvchips"), f"wb: Class filter keeps tickets {ids}")
+        await pg.click("#wbvchips [data-addf]")
+        await pg.click(".wb-menu [data-ft=min]")
+        await pg.fill(".wb-menu [data-min]", "0.6")
+        s = await pseq(pg, "vector")
+        await pg.press(".wb-menu [data-min]", "Enter")
+        await wait_p(pg, "vector", s)
+        sc = [float(x) for x in await pg.eval_on_selector_all("#wbmatches .sc", "els => els.map(e => e.textContent)")]
+        check(sc and all(x >= 0.595 for x in sc) and len(sc) < 3, f"wb: Score filter drops weak matches {sc}")
+        s = await pseq(pg, "query")
+        await pg.click("#wbvpager [data-openq]")
+        await wait_p(pg, "query", s)
+        src = await pg.input_value("#wbsrc")
+        check("quadra:similar(?node" in src and "FILTER(?class = <" in src and len(await wb_cells(pg)) == len(sc), "wb: Open as query opens the vector SPARQL in a tab and runs it")
+        s = await pseq(pg, "vector")
+        await pg.click(".wb-vtabs [data-vt=indexes]")
+        await wait_p(pg, "vector", s)
+        check(emb["model"] in await pg.inner_text("#wbvindexes"), "wb: Indexes lists the embedding models")
+        await pg.click(".wb-vtabs [data-vt=search]")
+        await pg.screenshot(path=os.path.join(SHOTS, "wb", "flow-1440.png"))
 
         await pg.click("#wbds")
         await pg.wait_for_selector(".wb-menu [data-ver='2']")
@@ -3689,92 +3502,60 @@ async def g_deploy(T):
           and sv["catalog"].get("build") and not sv["catalog"]["build"].get("additional_contexts") and all("build" not in sv[k] and sv[k]["image"] == sv["catalog"]["image"] for k in ("firmware", "ce")), f"deploy: compose runs Postgres, the catalog and both team servers {sorted(sv)} {r.stderr[-200:]}")
 
 
-OLLAMA = "http://127.0.0.1:11434"
 SIM_PFX = f"PREFIX quadra: <urn:quadra:> PREFIX ce: <{CEO}> PREFIX t: <{TK}> "
-
-
-async def ensure_ollama():
-    async with httpx.AsyncClient(timeout=2) as c:
-        try:
-            if (await c.get(OLLAMA + "/api/version")).status_code == 200:
-                return None
-        except httpx.HTTPError:
-            pass
-        if not shutil.which("ollama"):
-            return None
-        p = subprocess.Popen(["ollama", "serve"], stdout=open(os.path.join(SHOTS, "ollama.log"), "w"), stderr=subprocess.STDOUT)
-        for _ in range(400):
-            try:
-                if (await c.get(OLLAMA + "/api/version")).status_code == 200:
-                    break
-            except httpx.HTTPError:
-                pass
-            await asyncio.sleep(0.025)
-        return p
 
 
 async def g_vector(T):
     ce = T.B.as_("dev-ce-lead")
-    started = None if MODE["server"] == "c" else await ensure_ollama()
-    try:
-        r = await j(await ce.get("/api/embeddings"))
-        check(r.get("on") is True and r.get("model") == "nomic-embed-text" and r.get("dim") == 768 and r.get("function") == "urn:quadra:similar",
-              f"vector: embeddings on with nomic-embed-text at 768 dimensions {r}")
-        r = await j(await ce.post("/api/admin/embed"))
-        check(not r.get("error") and r.get("terms", 0) >= 3, f"vector: every indexed term gets an embedding {r}")
+    r = await j(await ce.get("/api/embeddings"))
+    check(r.get("on") is True and r.get("model") == "nomic-embed-text" and r.get("dim") == 768 and r.get("function") == "urn:quadra:similar",
+          f"vector: embeddings on with nomic-embed-text at 768 dimensions {r}")
+    r = await j(await ce.post("/api/admin/embed"))
+    check(not r.get("error") and r.get("terms", 0) >= 3, f"vector: every indexed term gets an embedding {r}")
 
-        async def rows(q):
-            r = await j(await ce.post("/api/query", json={"query": SIM_PFX + q}))
-            return [[(c or {}).get("iri", (c or {}).get("value")) for c in x] for x in r.get("rows", [])], r
+    async def rows(q):
+        r = await j(await ce.post("/api/query", json={"query": SIM_PFX + q}))
+        return [[(c or {}).get("iri", (c or {}).get("value")) for c in x] for x in r.get("rows", [])], r
 
-        got, r = await rows('SELECT ?t ?s WHERE { ?t a ce:Ticket . BIND(quadra:similar(?t, "the power rail does not switch off when the device sleeps") AS ?s) } ORDER BY DESC(?s)')
-        ids = [x[0].rsplit("/", 1)[1] for x in got]
-        sc = [float(x[1]) for x in got if x[1] is not None]
-        check(len(ids) == 3 and ids[-1] == "T-1003" and len(sc) == 3 and sc == sorted(sc, reverse=True) and all(0 < x <= 1 for x in sc),
-              f"vector: similar() to a text ranks the rail tickets above the clock ticket {got} {r.get('error')}")
-        got, r = await rows('SELECT ?t WHERE { ?t a ce:Ticket ; ce:status "open" . FILTER(quadra:similar(?t, "clock frequency overshoots when busy") > 0.5) } ORDER BY DESC(quadra:similar(?t, "clock frequency overshoots when busy"))')
-        check([x[0].rsplit("/", 1)[1] for x in got][:1] == ["T-1003"] and all(x[0].rsplit("/", 1)[1] != "T-1002" for x in got),
-              f"vector: triple patterns and similar() filter and order in one query {got} {r.get('error')}")
-        got, r = await rows("SELECT ?t ?s WHERE { ?t a ce:Ticket . FILTER(?t != t:T-1001) BIND(quadra:similar(?t, t:T-1001) AS ?s) } ORDER BY DESC(?s)")
-        check([x[0].rsplit("/", 1)[1] for x in got] == ["T-1002", "T-1003"], f"vector: similar() between two terms ranks the related ticket first {got} {r.get('error')}")
-        got, r = await rows('SELECT ?s WHERE { BIND("x" AS ?q) BIND(quadra:similar(t:T-1001, ?q) AS ?s) }')
-        check(not r.get("error") and got == [[None]], f"vector: a text without an embedding leaves the score unbound {got} {r.get('error')}")
-        q = SIM_PFX + 'SELECT ?t WHERE { ?t a ce:Ticket ; ce:severity ?v . FILTER(quadra:similar(?t, "rail") > 0.1) }'
-        if MODE["server"] == "c":
-            pr = subprocess.run([quadra_bin(), "--db", T.db, "--schema", "dgs_ce", "--config", os.path.join(ROOT, "examples/two-teams/ce.yaml"), "sql", q], capture_output=True, env=T.env)
-            head, sql = (b"0 " if pr.returncode == 0 else b"1 "), pr.stdout.decode()
-        else:
-            line = "\t".join(["query", "schema=dgs_ce", "sql=1", "union_default=1", "fns=urn:quadra:similar=quadra_similar", f"parts={len(q.encode())}"]) + "\n"
-            pr = subprocess.run([os.path.join(ROOT, "build", "bin", "onto-engine"), "--db", T.db], input=line.encode() + q.encode(), capture_output=True)
-            head, _, rest = pr.stdout.partition(b"\n")
-            sql = json.loads(rest or b"{}").get("sql", "")
-        check(head.startswith(b"0 ") and "quadra_similar(" in sql and "quad" in sql and ";" not in sql.strip().rstrip(";"),
-              f"vector: the translation emits one SQL statement joining quads with quadra_similar() {head} {sql[:200]}")
-        before = (await j(await ce.get("/api/embeddings"))).get("terms", 0)
-        ttl = (f"@prefix ce: <{CEO}> . @prefix t: <{TK}> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix up: <https://example.org/onto/upper#> .\n"
-               't:T-2001 a ce:Ticket ; rdfs:label "Fan speed stuck at maximum after resume" ; ce:severity ce:Low ; ce:status "open" ;\n'
-               '  up:observedIn <https://example.org/data/firmware/release/1.2.4> ; ce:hasLog <https://example.org/data/ce/log/L-2001> .\n')
-        r = await ce.post("/api/load?graph=tickets", content=ttl.encode(), headers={"Content-Type": "text/turtle"})
-        ld = await j(r)
-        st = {}
-        for _ in range(200):
-            st = await j(await ce.get("/api/embeddings"))
-            if st.get("terms", 0) > before:
-                break
-            await asyncio.sleep(0.05)
-        got, rq = await rows('SELECT ?t WHERE { ?t a ce:Ticket } ORDER BY DESC(quadra:similar(?t, "cooling fan runs at full speed")) LIMIT 1')
-        check(r.status_code == 201 and ld.get("adds") == 6 and st.get("terms", 0) > before and [x[0].rsplit("/", 1)[1] for x in got] == ["T-2001"],
-              f"vector: terms from a bulk load get embedded by the background queue {r.status_code} {str(ld)[:200]} {before} {st} {got}")
-        await ce.post("/api/admin/reset", json={"mark": "seed"})
-        r = await j(await T.A.as_("dev-fw-lead").post("/api/query", json={"query": "PREFIX quadra: <urn:quadra:> SELECT ?s WHERE { BIND(quadra:similar(<urn:x>, \"rail\") AS ?s) }"}))
-        check(not r.get("error") and r.get("rows") == [[None]], f"vector: a term without an embedding leaves the score unbound {r}")
-        d = json.loads(subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=ROOT, capture_output=True, text=True).stdout or "{}") if shutil.which("docker") else {}
-        sv = d.get("services", {})
-        check(sv.get("postgres", {}).get("image", "").startswith("pgvector/pgvector:") and "QUADRA_EMBED_MODEL" in sv.get("ce", {}).get("environment", {}),
-              f"vector: compose runs Postgres with pgvector and passes the embedding model {sv.get('postgres', {}).get('image')}")
-    finally:
-        if started:
-            started.terminate()
+    got, r = await rows('SELECT ?t ?s WHERE { ?t a ce:Ticket . BIND(quadra:similar(?t, "the power rail does not switch off when the device sleeps") AS ?s) } ORDER BY DESC(?s)')
+    ids = [x[0].rsplit("/", 1)[1] for x in got]
+    sc = [float(x[1]) for x in got if x[1] is not None]
+    check(len(ids) == 3 and ids[-1] == "T-1003" and len(sc) == 3 and sc == sorted(sc, reverse=True) and all(0 < x <= 1 for x in sc),
+          f"vector: similar() to a text ranks the rail tickets above the clock ticket {got} {r.get('error')}")
+    got, r = await rows('SELECT ?t WHERE { ?t a ce:Ticket ; ce:status "open" . FILTER(quadra:similar(?t, "clock frequency overshoots when busy") > 0.5) } ORDER BY DESC(quadra:similar(?t, "clock frequency overshoots when busy"))')
+    check([x[0].rsplit("/", 1)[1] for x in got][:1] == ["T-1003"] and all(x[0].rsplit("/", 1)[1] != "T-1002" for x in got),
+          f"vector: triple patterns and similar() filter and order in one query {got} {r.get('error')}")
+    got, r = await rows("SELECT ?t ?s WHERE { ?t a ce:Ticket . FILTER(?t != t:T-1001) BIND(quadra:similar(?t, t:T-1001) AS ?s) } ORDER BY DESC(?s)")
+    check([x[0].rsplit("/", 1)[1] for x in got] == ["T-1002", "T-1003"], f"vector: similar() between two terms ranks the related ticket first {got} {r.get('error')}")
+    got, r = await rows('SELECT ?s WHERE { BIND("x" AS ?q) BIND(quadra:similar(t:T-1001, ?q) AS ?s) }')
+    check(not r.get("error") and got == [[None]], f"vector: a text without an embedding leaves the score unbound {got} {r.get('error')}")
+    q = SIM_PFX + 'SELECT ?t WHERE { ?t a ce:Ticket ; ce:severity ?v . FILTER(quadra:similar(?t, "rail") > 0.1) }'
+    pr = subprocess.run([quadra_bin(), "--db", T.db, "--schema", "dgs_ce", "--config", os.path.join(ROOT, "examples/two-teams/ce.yaml"), "sql", q], capture_output=True, env=T.env)
+    head, sql = (b"0 " if pr.returncode == 0 else b"1 "), pr.stdout.decode()
+    check(head.startswith(b"0 ") and "quadra_similar(" in sql and "quad" in sql and ";" not in sql.strip().rstrip(";"),
+          f"vector: the translation emits one SQL statement joining quads with quadra_similar() {head} {sql[:200]}")
+    before = (await j(await ce.get("/api/embeddings"))).get("terms", 0)
+    ttl = (f"@prefix ce: <{CEO}> . @prefix t: <{TK}> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix up: <https://example.org/onto/upper#> .\n"
+           't:T-2001 a ce:Ticket ; rdfs:label "Fan speed stuck at maximum after resume" ; ce:severity ce:Low ; ce:status "open" ;\n'
+           '  up:observedIn <https://example.org/data/firmware/release/1.2.4> ; ce:hasLog <https://example.org/data/ce/log/L-2001> .\n')
+    r = await ce.post("/api/load?graph=tickets", content=ttl.encode(), headers={"Content-Type": "text/turtle"})
+    ld = await j(r)
+    st = {}
+    for _ in range(200):
+        st = await j(await ce.get("/api/embeddings"))
+        if st.get("terms", 0) > before:
+            break
+        await asyncio.sleep(0.05)
+    got, rq = await rows('SELECT ?t WHERE { ?t a ce:Ticket } ORDER BY DESC(quadra:similar(?t, "cooling fan runs at full speed")) LIMIT 1')
+    check(r.status_code == 201 and ld.get("adds") == 6 and st.get("terms", 0) > before and [x[0].rsplit("/", 1)[1] for x in got] == ["T-2001"],
+          f"vector: terms from a bulk load get embedded by the background queue {r.status_code} {str(ld)[:200]} {before} {st} {got}")
+    await ce.post("/api/admin/reset", json={"mark": "seed"})
+    r = await j(await T.A.as_("dev-fw-lead").post("/api/query", json={"query": "PREFIX quadra: <urn:quadra:> SELECT ?s WHERE { BIND(quadra:similar(<urn:x>, \"rail\") AS ?s) }"}))
+    check(not r.get("error") and r.get("rows") == [[None]], f"vector: a term without an embedding leaves the score unbound {r}")
+    d = json.loads(subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=ROOT, capture_output=True, text=True).stdout or "{}") if shutil.which("docker") else {}
+    sv = d.get("services", {})
+    check(sv.get("postgres", {}).get("image", "").startswith("pgvector/pgvector:") and "QUADRA_EMBED_MODEL" in sv.get("ce", {}).get("environment", {}),
+          f"vector: compose runs Postgres with pgvector and passes the embedding model {sv.get('postgres', {}).get('image')}")
 
 
 async def run_teams(groups, db, port):
@@ -5912,13 +5693,8 @@ async def g_cuts(V):
     check(any(tail(x["iri"]) == "NEW-1" for x in sm0) and not any(tail(x["iri"]) == "NEW-1" for x in sm1), f"cuts: /api/similar applies the cut {str(sm0)[:150]} {str(sm1)[:150]}")
     bad = [(await C19.get(u, params={"iri": KBT + "OLD-1"})).status_code for u in ("/api/terms/history", "/api/changesets", "/api/diff")]
     check(bad == [400, 400, 400], f"cuts: routes that cannot apply a cut refuse a request carrying one {bad}")
-    from onto.mcp_server import Client
-    mc = Client(V.base, "dev-vec-reader", asof="2019-06-01")
-    try:
-        ms = await asyncio.to_thread(mc.get, "/api/search", q="quokka")
-        mf = await asyncio.to_thread(mc.get, "/api/terms/facts", iri=KBT + "NEW-1")
-    finally:
-        mc.c.close()
+    ms = await mcp_tool(V.base, "dev-vec-reader", "onto_search", {"q": "quokka"}, "--asof", "2019-06-01")
+    mf = await mcp_tool(V.base, "dev-vec-reader", "onto_facts", {"iri": KBT + "NEW-1"}, "--asof", "2019-06-01")
     check(ms.get("total") == 0 and mf.get("items") == [], f"cuts: MCP tools (onto_search, onto_facts) apply the client's as-of {str(ms)[:150]} {str(mf)[:150]}")
     RP = V.A.as_("dev-vec-replay", **{"X-Quadra-Asof": "2019-06-01"})
     RP0 = V.A.as_("dev-vec-replay")
@@ -6316,14 +6092,8 @@ class Query:
         if not await wait_http(self.base + "/api/login/fixtures", self.proc):
             raise RuntimeError(f"{self.name} server did not start " + open(log).read()[-500:])
         self.A = Api(self.base)
-        if MODE["server"] != "c":
-            from onto.engine import Engine, default_path
-            self.E = Engine(default_path(), self.db, size=1)
-            await self.E.start()
 
     async def close(self):
-        if getattr(self, "E", None):
-            await self.E.stop()
         if getattr(self, "A", None):
             await self.A.close()
         if self.proc:
@@ -6350,16 +6120,10 @@ class Query:
         st, rows = await self.sel(f"SELECT ?s WHERE {{ ?s <{QL}> ?l {where} }}", token, params, headers)
         return sorted(r[0].rsplit("/", 1)[-1] for r in rows) if st == 200 else (st, rows)
 
-    async def sql(self, q, markings="restricted spec-docs", asof=None, **kw):
-        if MODE["server"] == "c":
-            r = await asyncio.to_thread(subprocess.run, cli_cmd("--schema", self.schema, "sql", "--person", "admin", *(["--asof", asof] if asof else []), q),
-                                        cwd=ROOT, env=self.env, capture_output=True, text=True)
-            return r.stdout if r.returncode == 0 else f"error {r.stderr[-300:]}"
-        try:
-            r = await self.E.call("query", [q], schema=self.schema, union_default="1", vis="1", markings=markings, sql="1", **({"asof": asof} if asof else {}), **kw)
-            return r.get("sql", "")
-        except Exception as e:
-            return f"error {e}"
+    async def sql(self, q, asof=None):
+        r = await asyncio.to_thread(subprocess.run, cli_cmd("--schema", self.schema, "sql", "--person", "admin", *(["--asof", asof] if asof else []), q),
+                                    cwd=ROOT, env=self.env, capture_output=True, text=True)
+        return r.stdout if r.returncode == 0 else f"error {r.stderr[-300:]}"
 
 
 async def g_qvalid(Q):
@@ -6401,12 +6165,7 @@ async def g_qvalid(Q):
     check(st == 400 and "asof" in str(b), f"qvalid: a bad asof is refused {st} {str(b)[:120]}")
     st, b = await Q.sel(f"SELECT ?s WHERE {{ ?s <{QL}> ?l }}", params={"asof": "2026-07-01"}, stream=False)
     check(st == 200 and not any(r[0].endswith("/Q-1") for r in b) and any(r[0].endswith("/Q-5") for r in b), f"qvalid: the capped answer applies asof too {b}")
-    from onto.mcp_server import Client
-    mc = Client(Q.base, "dev-moda-fw-agent", asof="2026-07-01", hide="CASE-3")
-    try:
-        res = await asyncio.to_thread(mc.post, "/api/query", {"query": f"SELECT ?s WHERE {{ ?s <{QL}> ?l }}", "size": 100})
-    finally:
-        mc.c.close()
+    res = await mcp_tool(Q.base, "dev-moda-fw-agent", "onto_sparql", {"query": f"SELECT ?s WHERE {{ ?s <{QL}> ?l }}", "size": 100}, "--asof", "2026-07-01", "--hide", "CASE-3")
     got = sorted(x[0].get("iri", x[0].get("value", "")).rsplit("/", 1)[-1] for x in res.get("rows", []) if x and isinstance(x[0], dict))
     check(res.get("total") is not None and "Q-5" in got and "Q-7" not in got and "Q-1" not in got,
           f"qvalid: an MCP client started with --asof/--hide applies them to every query {got} {str(res)[:200]}")
@@ -6578,7 +6337,7 @@ async def g_qperf(Q):
     with psycopg.connect(Q.db, autocommit=True) as db:
         db.execute(f"set search_path = {Q.schema}, {Q.lib}")
         for k, q in qs.items():
-            sql = (await Q.sql(q, markings="", asof=QP_CUT, graph_prefixes="urn:x:g/")).strip().splitlines()[-1:] or [""]
+            sql = (await Q.sql(q, asof=QP_CUT)).strip().splitlines()[-1:] or [""]
             sql = sql[0]
             if not sql.startswith(("select", "with")):
                 check(False, f"qperf: {k} translates {sql[:300]}")
@@ -6588,7 +6347,7 @@ async def g_qperf(Q):
             check(not seq, f"qperf: {k} at an asof cut reads graphs, validity rows and quads by index, no full scan {seq}")
             best = min(db.execute("explain (analyze, format json) " + sql).fetchone()[0][0]["Execution Time"] for _ in range(3))
             check(best < 50, f"qperf: {k} runs in {best:.1f} ms against {QP_G:,} graphs (under 50 ms)")
-        bplan = json.dumps(db.execute("explain (format json) " + (await Q.sql(qs["bind"], markings="", graph_prefixes="urn:x:g/")).strip().splitlines()[-1]).fetchone()[0])
+        bplan = json.dumps(db.execute("explain (format json) " + (await Q.sql(qs["bind"])).strip().splitlines()[-1]).fetchone()[0])
         check("sp_intern" not in bplan and re.search(r'"Index Cond": "\(s = \'?\d+', bplan), f"qperf: a BIND constant becomes the subject key of the triple pattern {bplan[:400]}")
     a = {"asof": QP_CUT}
     st, rows = await Q.sel(qs["lookup"], params=a)
@@ -6851,24 +6610,17 @@ async def g_localonto(S):
 
 
 async def g_win(S):
-    pid = S.procs["srv"].pid
     want = max(4, min(32, os.cpu_count() or 4))
-    if MODE["server"] == "c":
-        e = await j(await S.c.get("/api/admin/engines"))
-        check(e.get("workers") == max(16, want) and e.get("reader", {}).get("read_only") is True,
-              f"win: worker threads default to the CPU count, 4 to 32, at least 16, each with a read-only connection {e.get('workers')} want {max(16, want)}")
-    else:
-        ps = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine"], capture_output=True, text=True).stdout.split()
-        ro = subprocess.run(["pgrep", "-P", str(pid), "-f", "onto-engine.*--read-only"], capture_output=True, text=True).stdout.split()
-        n, nw = len(ro), len(ps) - len(ro)
-        check(n == want and nw == max(2, want // 4), f"win: the reader pool defaults to the CPU count, 4 to 32, writers to a quarter of it ({n} readers, want {want}; {nw} writers)")
+    e = await j(await S.c.get("/api/admin/engines"))
+    check(e.get("workers") == max(16, want) and e.get("reader", {}).get("read_only") is True,
+          f"win: worker threads default to the CPU count, 4 to 32, at least 16, each with a read-only connection {e.get('workers')} want {max(16, want)}")
     if not shutil.which("zig"):
         check(False, "win: zig available to cross-compile the Windows engine")
         return
     wb = os.path.join(ROOT, "build", "win")
     os.makedirs(os.path.join(wb, "lib"), exist_ok=True)
     names = set()
-    for d in ("engine", "vendor/sparql-c", "quadra", "vendor/quadra-shacl"):
+    for d in ("vendor/sparql-c", "quadra", "vendor/quadra-shacl"):
         for dp, _, fn in os.walk(os.path.join(ROOT, d)):
             for x in fn:
                 if x.endswith(".c"):
@@ -6879,7 +6631,7 @@ async def g_win(S):
     r = await asyncio.to_thread(subprocess.run, ["zig", "dlltool", "-d", os.path.join(wb, "pq.def"), "-l", os.path.join(wb, "lib", "libpq.a"), "-m", "i386:x86-64"],
                                 capture_output=True, text=True)
     check(r.returncode == 0, f"win: import library for libpq {r.stderr[-300:]}")
-    exes = [os.path.join(wb, "bin", n) for n in ("onto-engine.exe", "quadra.exe")]
+    exes = [os.path.join(wb, "bin", "quadra.exe")]
     for exe in exes:
         if os.path.exists(exe):
             os.remove(exe)
@@ -7728,7 +7480,7 @@ class Empty:
         self.base = f"http://127.0.0.1:{self.port}"
         self.dir = os.path.join(SHOTS, "empty")
         self.env = {k: v for k, v in os.environ.items() if k != "ONTO_CONFIG" and not k.startswith("DGS_")}
-        self.env.update(ONTO_PG_URL=db, ONTO_SCHEMA="pilot_empty", PYTHONPATH=ROOT)
+        self.env.update(ONTO_PG_URL=db, ONTO_SCHEMA="pilot_empty")
         self.env.pop("QUADRA_EMBED_MODEL", None)
         self.env.pop("QUADRA_AUTH", None)
         self.proc = None
@@ -8096,17 +7848,34 @@ async def run_ix(db, port):
         X.close()
 
 
+def hard_stop(secs):
+    import threading
+
+    def fire():
+        print(f"FAIL over budget: hard stop after {secs:.0f}s", flush=True)
+        kids = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
+        for k in kids:
+            try:
+                os.kill(int(k), 9)
+            except OSError:
+                pass
+        os._exit(1)
+    t = threading.Timer(secs, fire)
+    t.daemon = True
+    t.start()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
-    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; scale (opt-in) builds a scratch onto_scale DB and prints EXPLAIN timings; cutscale (opt-in) builds a scratch onto_cutscale DB of AMD-size dated ticket graphs, times Terms, term page, Facts and MCP with and without cuts, then drops it (PILOT_CS_KEEP=1 keeps it)")
+    ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS) + "; cutscale (opt-in) builds a scratch onto_cutscale DB of AMD-size dated ticket graphs, times Terms, term page, Facts and MCP with and without cuts, then drops it (PILOT_CS_KEEP=1 keeps it)")
     ap.add_argument("--budget", type=float, default=60.0, help="fail when the run takes longer than this many seconds")
     ap.add_argument("--port", type=int, default=7381, help="first port to try for the pilot server")
     ap.add_argument("--db", default=os.environ.get("ONTO_PG_URL", "postgresql://onto@127.0.0.1:5498/onto"))
-    ap.add_argument("--scale-rows", type=int, default=1000000, help="subjects in the scratch onto_scale DB for the scale group")
-    ap.add_argument("--server", choices=["c", "py"], default=MODE["server"], help="server under test: the quadra C binary (default) or the Python server")
     ap.add_argument("--san", action="store_true", help="run the ASan+UBSan build of quadra; any sanitizer report fails the run")
     a = ap.parse_args()
-    MODE["server"], MODE["san"] = a.server, a.san
+    MODE["san"] = a.san
+    sys.stdout.reconfigure(line_buffering=True)
+    hard_stop(a.budget + 60 + 240 + (150 if a.san else 0) + 20)
     os.environ["QUADRA_AUTH"] = "users"
     groups = [g for g in a.groups.split(",") if g]
     embed_task = None
@@ -8126,14 +7895,6 @@ async def main():
             print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {a.budget:.0f}s)")
             return 1 if FAILS or dt > a.budget else 0
         embed_task = asyncio.create_task(run_embed())
-    if "scale" in groups:
-        t = time.monotonic()
-        await g_scale(a.db, a.scale_rows)
-        print(f"group scale {time.monotonic() - t:.1f}s", flush=True)
-        groups.remove("scale")
-        if not groups:
-            print(f"{PASSES[0]} passed, {len(FAILS)} failed, {time.monotonic() - t:.1f}s")
-            return 1 if FAILS else 0
     t0 = time.monotonic()
     os.makedirs(SHOTS, exist_ok=True)
     subprocess.run(["make", "-s"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
@@ -8152,8 +7913,7 @@ async def main():
             return 1 if FAILS or dt_ > a.budget else 0
     os.environ.setdefault("PGGSSENCMODE", "disable")
     os.environ.setdefault("ONTO_ENGINES", "2")
-    if MODE["server"] == "c":
-        os.environ.setdefault("QUADRA_EMBED_MODEL", os.path.join(ROOT, "build", "models", "nomic-embed-text.gguf"))
+    os.environ.setdefault("QUADRA_EMBED_MODEL", os.path.join(ROOT, "build", "models", "nomic-embed-text.gguf"))
     if MODE["san"]:
         subprocess.run(["make", "-s", "SAN=1", "quadra"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
         sdir = os.path.join(SHOTS, "san")
@@ -8179,8 +7939,6 @@ async def main():
             return 1 if FAILS or dt > a.budget else 0
         vecmem_task = asyncio.create_task(run_vecmem())
     tls_task = None
-    if "tls" in groups and MODE["server"] != "c":
-        groups.remove("tls")
     if "tls" in groups:
         groups.remove("tls")
 
@@ -8199,7 +7957,7 @@ async def main():
         tls_task = asyncio.create_task(run_tls())
     env = dict(os.environ, ONTO_PG_URL=a.db, ONTO_SCHEMA="pilot", ONTO_CONFIG=os.path.join(ROOT, FIXTURE_CONFIG))
     if subprocess.run(["pg_isready", "-d", a.db], capture_output=True).returncode != 0:
-        subprocess.run(cli_cmd("db", "start"), cwd=ROOT, env=env, check=True)
+        subprocess.run(cli_cmd("db", "start", "--pg-port", str(urlparse(a.db).port or 5498)), cwd=ROOT, env=env, check=True)
     tgroups = [g for g in groups if g in TEAM_GROUPS]
     seeded = await ensure_seed(env, a.db) if any(g not in EMPTY_GROUPS + IX_GROUPS for g in groups) else False
     async def run_main():
@@ -8209,7 +7967,6 @@ async def main():
         base = f"http://127.0.0.1:{port}"
         srv = subprocess.Popen(cli_cmd("--schema", "pilot", "serve", "--port", str(port)), cwd=ROOT, env=env,
                                stdout=open(os.path.join(SHOTS, "server.log"), "w"), stderr=subprocess.STDOUT)
-        MODE["srv_pid"] = srv.pid
         A = Api(base)
         try:
             async with httpx.AsyncClient() as c:
@@ -8353,7 +8110,7 @@ async def main():
         for n in reports[:3]:
             print(open(os.path.join(sdir, n)).read()[-2000:])
     dt = time.monotonic() - t0
-    budget = a.budget + (60 if seeded else 0) + (240 if MODE.get("ts_seeded") else 0) + (150 if MODE["san"] else 0) + (20 if embed_task else 0) + (40 if MODE["server"] == "py" else 0)
+    budget = a.budget + (60 if seeded else 0) + (240 if MODE.get("ts_seeded") else 0) + (150 if MODE["san"] else 0) + (20 if embed_task else 0)
     print(f"{PASSES[0]} passed, {len(FAILS)} failed, {dt:.1f}s (budget {budget:.0f}s)")
     if dt > budget:
         print("FAIL over budget")
