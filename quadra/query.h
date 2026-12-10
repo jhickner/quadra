@@ -15,16 +15,29 @@ typedef struct {
   double max_cost;
   const char *const *settings;
   int nsettings;
-  int no_txn;
+  int no_txn, ids;
 } quadra_query_opts;
 
 typedef struct {
   int form;
   char **vars;
   int nvars;
-  char *sql;
+  char *sql, *ids_sql, *decoded;
+  int ncols;
   double cost;
 } quadra_plan;
+
+#define QUADRA_ID_NULL (-0x7fffffffffffffffLL - 1)
+#define QUADRA_ID_TEXT (-0x7fffffffffffffffLL)
+
+typedef struct {
+  int form, ncols, nvars, truncated;
+  long long n, total;
+  double cost;
+  char **vars;
+  long long *ids;
+  char **txt;
+} quadra_idrows;
 
 typedef int (*quadra_row_fn)(void *ctx, const char *const *vals, int n);
 
@@ -37,5 +50,9 @@ qj *quadra_query_json(quadra_conn *c, const char *text, size_t n, const quadra_q
 qj *quadra_plan_result(quadra_conn *c, const quadra_plan *p, long long limit, quadra_arena *a, quadra_err *e);
 qj *quadra_query_explain(quadra_conn *c, const quadra_plan *p, int analyze, quadra_arena *a, quadra_err *e);
 const char *quadra_form_name(int form);
+int quadra_query_ids(quadra_conn *c, const quadra_plan *p, long long limit, quadra_idrows *out, quadra_err *e);
+void quadra_idrows_free(quadra_idrows *r);
+void quadra_idrows_slice(quadra_arena *a, const quadra_idrows *r, long long from, long long to, quadra_idrows *out);
+qj *quadra_idrows_decode(quadra_conn *c, const quadra_idrows *r, quadra_arena *a, quadra_err *e);
 
 #endif

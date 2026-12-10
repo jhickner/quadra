@@ -4649,6 +4649,23 @@ async function g_wb_graph(browser, base, theme, w, h) {
   }
 }
 
+async function g_wb_pages(ce) {
+  const qp = async (query, page, size) => j(await ce.post("/api/query", { json: { query, page, size } }));
+  const nts = (r) => (r.rows ?? []).map((row) => row.map((c) => c?.nt ?? null));
+  const all = "SELECT ?s ?p ?o WHERE { ?s ?p ?o }";
+  const [a, b, ab, past] = [await qp(all, 1, 7), await qp(all, 2, 7), await qp(all, 1, 14), await qp(all, 100000, 7)];
+  check(a.total > 14 && a.total === ab.total && b.total === ab.total && eq([...nts(a), ...nts(b)], nts(ab)) && (past.rows ?? []).length === 0 && past.total === ab.total,
+    `wb pages: unlimited query pages decode the same rows as one larger page ${a.total} ${ab.total} ${(past.rows ?? []).length}`);
+  const bq = "SELECT ?s ?k ?n WHERE { ?s a ?c . BIND(<urn:pilot:pagedecode> AS ?k) BIND(STRLEN(STR(?s)) AS ?n) } LIMIT 5";
+  const [p1, p2] = [await qp(bq, 1, 3), await qp(bq, 2, 3)];
+  const rows = [...nts(p1), ...nts(p2)];
+  check(rows.length === 5 && p2.total === 5 && rows.every(([s, k, n]) => k === "<urn:pilot:pagedecode>" && n === `"${s.length - 2}"^^<http://www.w3.org/2001/XMLSchema#integer>`),
+    `wb pages: BIND constants and computed columns decode on every page ${pyrepr(rows.slice(0, 2))}`);
+  const cq = "CONSTRUCT { ?s <urn:pilot:pagedecode-p> ?c } WHERE { ?s a ?c } LIMIT 4";
+  const c2 = await qp(cq, 2, 2);
+  check(c2.total === 4 && nts(c2).length === 2 && nts(c2).every((t) => t[1] === "<urn:pilot:pagedecode-p>" && t[0] && t[2]), `wb pages: CONSTRUCT pages decode template terms ${pyrepr(nts(c2))}`);
+}
+
 async function g_wb(T) {
   const d = path.join(SHOTS, "wb");
   rmtree(d);
@@ -4660,6 +4677,7 @@ async function g_wb(T) {
     const rl = await j(await ce.get("/api/rules"));
     check(truthy(cs.items) && truthy(rl.items), `wb forms: CE has an open change set and a rule ${cs.items.length} ${rl.items.length}`);
     const refs = { cs: cs.items[0].ref, rule: rl.items[0].ref };
+    await g_wb_pages(ce);
     const jobs = [() => g_wb_flow(browser, T.ce, ce)];
     for (const th of ["dark", "light"]) for (const [w, h] of WB_SIZES) jobs.push(() => g_wb_sizes(browser, T.ce, th, w, h, refs));
     for (const th of ["dark", "light"]) for (const [w, h] of [...WB_SIZES, [1280, 800], [1366, 768]]) jobs.push(() => g_wb_cols(browser, T.ce, th, w, h));

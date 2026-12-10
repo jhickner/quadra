@@ -204,7 +204,25 @@ static void engine_fail(quadra_ctx *x, quadra_err *e, int cancelled) {
   quadra_raise_extra(x, 400, e->extra, "%s", e->msg);
 }
 
-qj *quadra_app_query(quadra_ctx *x, const char *text0, const qj *person, long long version, long long limit, const char *run) {
+static qj *paged(quadra_ctx *x, quadra_conn *c, const quadra_idrows *pr, double t0, quadra_err *e) {
+  qj *rows = quadra_idrows_decode(c, pr, A_, e);
+  if (!rows) engine_fail(x, e, 0);
+  qj *o = qj_obj(A_);
+  qj_set(o, "form", qj_str(A_, quadra_form_name(pr->form)));
+  if (pr->form == SP_Q_SELECT) {
+    qj *vs = qj_arr(A_);
+    for (int i = 0; i < pr->nvars; i++) qj_push(vs, qj_str(A_, pr->vars[i]));
+    qj_set(o, "vars", vs);
+    qj_set(o, "rows", rows);
+  } else qj_set(o, "triples", rows);
+  qj_set(o, "truncated", qj_bool(A_, pr->truncated));
+  qj_set(o, "cost", qj_num(A_, (double)(long long)(pr->cost * 10 + 0.5) / 10));
+  qj_set(o, "total", qj_int(A_, pr->total));
+  qj_set(o, "ms", qj_int(A_, (long long)(quadra_now_ms() - t0 + 0.5)));
+  return o;
+}
+
+static qj *app_query(quadra_ctx *x, const char *text0, const qj *person, long long version, long long limit, const char *run, long long page, long long size) {
   int cancelled = run && *run ? run_begin(x->app, run, 0) : 0;
   if (cancelled) engine_fail(x, &x->err, 1);
   jmp_buf jb, *old = x->jb;
@@ -232,39 +250,75 @@ qj *quadra_app_query(quadra_ctx *x, const char *text0, const qj *person, long lo
   lim_opts(x, lim, &o, 1);
   acl_for(x, person, &o);
   o.limit = limit > 0 ? limit : qj_gi(lim, "page_rows", 10000);
+  int pg = page > 0 && !fed;
+  long long pc = page > 1000000000 ? 1000000000 : page, from = (pc - 1) * size, to = pc * size;
   const char *key = 0;
-  if (version >= 0 && !fed) {
+  double t0 = quadra_now_ms();
+  if (pg ? !strstr(text, "similar") && !strstr(text, "knn") : version >= 0 && !fed) {
     quadra_buf k = {0};
     quadra_buf_printf(&k, "%s%c%lld%c%s", text, 0, version, 0, o.allow_sql);
     quadra_buf_printf(&k, "%c%lld", 0, limit);
+    if (pg) quadra_buf_printf(&k, "%cids%c%lld%c%lld", 0, 0, quadra_head(x), 0, o.limit);
     char h[65];
     quadra_sha256_hex(k.p, k.n, h);
     quadra_buf_free(&k);
     key = quadra_strdup(A_, h);
-    qj *hit = quadra_qcache_get(x->app, key, A_);
+    quadra_idrows pr;
+    qj *hit = pg ? (quadra_qcache_ids_page(x->app, key, from, to, A_, &pr) ? qj_null(A_) : 0) : quadra_qcache_get(x->app, key, A_);
     if (hit) {
       if (run && *run) {
         x->jb = old;
         PQclear(PQexec(c->pg, "set application_name = 'quadra-ro'"));
         run_end(x->app, run);
       }
-      return hit;
+      if (!pg) return hit;
+      quadra_err e = {0};
+      return paged(x, c, &pr, t0, &e);
     }
   }
   settings(x, text, &o, person);
-  double t0 = quadra_now_ms();
+  t0 = quadra_now_ms();
   quadra_err e = {0};
-  qj *r = quadra_query_json(c, text, strlen(text), &o, A_, &e);
+  qj *r = 0;
+  quadra_idrows ir = {0};
+  int got_ids = 0;
+  if (pg) {
+    o.ids = 1;
+    quadra_plan p;
+    if (!quadra_query_plan(c, text, strlen(text), &o, A_, &p, &e)) {
+      if (p.form == SP_Q_ASK) r = quadra_plan_result(c, &p, o.limit, A_, &e);
+      else got_ids = !quadra_query_ids(c, &p, o.limit, &ir, &e);
+      quadra_query_end(c);
+    }
+  } else r = quadra_query_json(c, text, strlen(text), &o, A_, &e);
   if (run && *run) {
     x->jb = old;
     PQclear(PQexec(c->pg, "set application_name = 'quadra-ro'"));
-    if (run_end(x->app, run)) engine_fail(x, &e, 1);
+    if (run_end(x->app, run)) {
+      if (got_ids) quadra_idrows_free(&ir);
+      engine_fail(x, &e, 1);
+    }
+  }
+  if (got_ids) {
+    quadra_idrows pr;
+    quadra_idrows_slice(A_, &ir, from, to, &pr);
+    if (key) quadra_qcache_ids_put(x->app, key, &ir);
+    else quadra_idrows_free(&ir);
+    return paged(x, c, &pr, t0, &e);
   }
   if (!r) engine_fail(x, &e, 0);
   qj_set(r, "ms", qj_int(A_, (long long)(quadra_now_ms() - t0 + 0.5)));
   if (fed) qj_set(r, "services", fed);
-  if (key) quadra_qcache_put(x->app, key, r);
+  if (key && !pg) quadra_qcache_put(x->app, key, r);
   return r;
+}
+
+qj *quadra_app_query(quadra_ctx *x, const char *text, const qj *person, long long version, long long limit, const char *run) {
+  return app_query(x, text, person, version, limit, run, 0, 0);
+}
+
+qj *quadra_app_query_page(quadra_ctx *x, const char *text, const qj *person, long long version, const char *run, long long page, long long size) {
+  return app_query(x, text, person, version, 0, run, page, size);
 }
 
 qj *quadra_sparql_rows(quadra_ctx *x, const char *text, long long version) {

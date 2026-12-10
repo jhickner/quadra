@@ -888,8 +888,9 @@ static qj *h_ui_query(call *c) {
     qj_set(r, "ms", qj_int(A_, 0));
   } else {
     const char *run = qj_gs(b, "run");
-    r = quadra_app_query(x, text, c->p, v, 0, run && *run ? quadra_printf(A_, "%s:%s", S(c->p, "id"), run) : 0);
+    r = quadra_app_query_page(x, text, c->p, v, run && *run ? quadra_printf(A_, "%s:%s", S(c->p, "id"), run) : 0, page, size);
   }
+  int pre = qj_get(r, "total") != 0;
   qj *o = obj(x);
   qj_set(o, "form", qj_get(r, "form"));
   qj_set(o, "ms", qj_get(r, "ms") ? qj_get(r, "ms") : qj_null(A_));
@@ -901,8 +902,8 @@ static qj *h_ui_query(call *c) {
     int sel = !strcmp(form, "select");
     qj *rows = qj_get(r, sel ? "rows" : "triples");
     qj_set(o, "vars", sel ? qj_get(r, "vars") : qj_get(qj_parse(A_, "{\"v\":[\"subject\",\"predicate\",\"object\"]}", 41, &x->err), "v"));
-    qj_set(o, "total", qj_int(A_, qj_len(rows)));
-    qj *sl = qj_slice(A_, rows, (int)((page - 1) * size), (int)(page * size)), *row, *iris = qj_arr(A_), *cell;
+    qj_set(o, "total", pre ? qj_get(r, "total") : qj_int(A_, qj_len(rows)));
+    qj *sl = pre ? rows : qj_slice(A_, rows, (int)((page - 1) * size), (int)(page * size)), *row, *iris = qj_arr(A_), *cell;
     if (sel) QJ_EACH(i, row, sl) QJ_EACH(k, cell, row) if (qj_s(cell) && qj_s(cell)[0] == '<') qj_push(iris, qj_str(A_, quadra_iri_of(A_, qj_s(cell))));
     qj *lab = sel ? quadra_labels(x, iris) : 0, *out = qj_arr(A_);
     QJ_EACH(i, row, sl) {

@@ -5,6 +5,7 @@
 #include <setjmp.h>
 
 #include "config.h"
+#include "query.h"
 #include "embed.h"
 #include "store.h"
 #include "validate.h"
@@ -133,6 +134,8 @@ quadra_qcache *quadra_qcache_new(void);
 void quadra_qcache_clear(quadra_app *app);
 qj *quadra_qcache_get(quadra_app *app, const char *key, quadra_arena *a);
 void quadra_qcache_put(quadra_app *app, const char *key, const qj *v);
+int quadra_qcache_ids_page(quadra_app *app, const char *key, long long from, long long to, quadra_arena *a, quadra_idrows *out);
+void quadra_qcache_ids_put(quadra_app *app, const char *key, quadra_idrows *r);
 
 #define QN(...) (int)(sizeof((const char *[]){__VA_ARGS__}) / sizeof(const char *))
 #define Q(x, sql, ...) quadra_q((x), (sql), QN(__VA_ARGS__), (const char *[]){__VA_ARGS__})
