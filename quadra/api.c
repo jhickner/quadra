@@ -10,6 +10,7 @@
 #include "auth.h"
 #include "catalog.h"
 #include "changes.h"
+#include "counts.h"
 #include "ix.h"
 #include "links.h"
 #include "mcp.h"
@@ -111,7 +112,7 @@ static const char *const ROUTE_GROUPS[][12] = {
     {0}};
 
 static const char *const CUT_ROUTES[] = {"/api/session", "/api/me", "/api/auth", "/api/index/status", "/sparql", "/api/query", "/api/query/explain",
-                                         "/api/query/cancel", "/api/typed-query", "/api/search", "/api/similar", "/api/terms", "/api/terms/facts",
+                                         "/api/query/cancel", "/api/query/catalog", "/api/typed-query", "/api/search", "/api/similar", "/api/terms", "/api/terms/facts",
                                          "/api/terms/preview", "/api/terms/thread", "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach", "/api/graph/uses", "/api/graph/classes",
                                          "/api/schema", "/api/ontology", "/api/embeddings", "/api/config", 0};
 
@@ -912,6 +913,12 @@ static qj *h_ui_query(call *c) {
   qj_set(o, "page", qj_int(A_, page));
   qj_set(o, "size", qj_int(A_, size));
   return o;
+}
+
+static qj *h_cnt_catalog(call *c) {
+  qj *b = body(c);
+  quadra_cnt_opts o = {.ns = qj_gs(b, "ns"), .q = qj_gs(b, "q"), .section = qj_gs(b, "section"), .unused = qj_gb(b, "unused"), .off = qj_gi(b, "off", 0), .size = qj_gi(b, "size", 5)};
+  return quadra_counts_catalog(c->x, &o, c->p, ver_of(c, qj_get(b, "version")));
 }
 
 static qj *h_ui_query_cancel(call *c) {
@@ -2913,6 +2920,7 @@ static const route ROUTES[] = {
     {"GET", "/api/graph/classes", h_gv_classes, 1, "sparql"},
     {"GET", "/api/graph/uses", h_gv_uses, 1, "sparql"},
     {"POST", "/api/query/cancel", h_ui_query_cancel, 1, "sparql"},
+    {"POST", "/api/query/catalog", h_cnt_catalog, 1, "sparql"},
     {"POST", "/api/query/explain", h_explain, 1, 0},
     {"GET", "/api/vectors", h_vectors, 1, "vectors"},
     {"POST", "/api/vectors", h_vectors, 1, "vectors"},

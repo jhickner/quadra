@@ -1,0 +1,213 @@
+#include "counts.h"
+
+#include <string.h>
+
+#include "endpoint.h"
+#include "ix.h"
+
+#define W3 "'http://www.w3.org/'"
+#define SMALL "'{1,2,3,6,8,9,10}'::smallint[]"
+#define PEEKMAX 500
+
+static void *build_loop(void *arg) {
+  quadra_app *app = arg;
+  quadra_ctx c, *x = &c;
+  quadra_ctx_init(x, app);
+  jmp_buf jb;
+  x->jb = &jb;
+  if (setjmp(jb)) quadra_log(QUADRA_WARN, "count tables build failed: %s", x->err.msg);
+  else if (!qj_gb(Q10(x, "select ready from cnt_state where id = 1"), "ready")) {
+    double t0 = quadra_now_ms();
+    quadra_begin(x);
+    qj *r = Q10(x, "select cnt_build() as n");
+    quadra_commit(x);
+    quadra_log(QUADRA_INFO, "count tables built %lld rows %.0fms", qj_gi(r, "n", 0), quadra_now_ms() - t0);
+    quadra_qcache_clear(app);
+  }
+  quadra_ctx_free(x);
+  return 0;
+}
+
+void quadra_counts_start(quadra_app *app) {
+  if (!app->ix.bg || app->cnt.running) return;
+  app->cnt.running = 1;
+  pthread_create(&app->cnt.th, 0, build_loop, app);
+}
+
+void quadra_counts_stop(quadra_app *app) {
+  if (!app->cnt.running) return;
+  pthread_join(app->cnt.th, 0);
+  app->cnt.running = 0;
+}
+
+int quadra_counts_ready(quadra_ctx *x) { return qj_gb(Q10(x, "select ready from cnt_state where id = 1"), "ready"); }
+
+typedef struct {
+  char s;
+  const char *arr;
+} vis;
+
+static vis pick(quadra_ctx *x, const qj *person) {
+  quadra_sync_graphs(x);
+  quadra_sync_graph_meta(x);
+  qj *r = Q10(x, quadra_printf(A_,
+                               "select coalesce(array_agg(id) filter (where not v), '{}')::text as inv, (array[0::bigint] || coalesce(array_agg(id) filter (where v), '{}'))::text as vis, "
+                               "count(*) filter (where not v) as ni, count(*) as n from (select g.id, g.id in (%s) as v from graph g) z",
+                               quadra_vis_sql(x, person)));
+  long long ni = qj_gi(r, "ni", 0), n = qj_gi(r, "n", 0);
+  if (!ni) return (vis){'A', "{}"};
+  if (ni * 2 <= n) return (vis){'S', quadra_strdup(A_, qj_gs(r, "inv"))};
+  return (vis){'V', quadra_strdup(A_, qj_gs(r, "vis"))};
+}
+
+static const char *raw(quadra_ctx *x, vis v, const char *k) {
+  if (v.s == 'A') return quadra_printf(A_, "select k, x, n from cnt_all where k = any(%s)", k);
+  if (v.s == 'S')
+    return quadra_printf(A_,
+                         "select a.k, a.x, a.n - coalesce(s.n, 0) as n from cnt_all a left join (select k, x, sum(n) as n from cnt_g where g = any($1::bigint[]) and k = any(%s) "
+                         "group by 1, 2) s on s.k = a.k and s.x = a.x where a.k = any(%s)",
+                         k, k);
+  return quadra_printf(A_, "select k, x, sum(n) as n from cnt_g where g = any($1::bigint[]) and k = any(%s) group by 1, 2", k);
+}
+
+static const char *corr(quadra_ctx *x, vis v, const char *k) {
+  const char *vc = v.s == 'A' ? "true" : v.s == 'S' ? "h.g <> all($1::bigint[])" : "h.g = any($1::bigint[])";
+  return quadra_printf(A_,
+                       "select ck.k, ck.x, sum(z.c - 1) as n from (select h.s, h.p, h.o, count(*) as c from cnt_dup d join quad_head h on h.s = d.s and h.p = d.p and h.o = d.o "
+                       "where %s group by 1, 2, 3 having count(*) > 1) z cross join lateral cnt_keys(z.s, z.p, z.o) ck where ck.k = any(%s) group by 1, 2",
+                       vc, k);
+}
+
+static const char *adj(quadra_ctx *x, vis v, const char *k) {
+  return quadra_printf(A_, "select r.k, r.x, r.n - coalesce(c.n, 0) as n from (%s) r left join (%s) c on c.k = r.k and c.x = r.x", raw(x, v, k), corr(x, v, k));
+}
+
+static const char *filt(quadra_ctx *x, const char *lex, const char *kind) {
+  return quadra_printf(A_, "($2 = '' or (%s <> 2 and starts_with(%s, $2))) and ($3 = '' or (%s <> 2 and strpos(lower(%s), $3) > 0))", kind, lex, kind, lex);
+}
+
+static const char *page_sql(quadra_ctx *x, const char *s, const char *ord) {
+  return quadra_printf(A_,
+                       "s as (%s), r as (select sec, x, n, row_number() over (partition by sec order by %s) as rn from s) "
+                       "select sec, count(*) as total, null::text as nt, null::bigint as n, 0::bigint as rn from s group by sec "
+                       "union all select sec, null, sp_ntid(x), n::bigint, rn from r where ($6 = '' and rn <= $4::bigint) or (sec = $6 and rn > $5::bigint and rn <= $5::bigint + $4::bigint) order by 1, 5",
+                       s, ord);
+}
+
+static qj *small(quadra_ctx *x, vis v, const quadra_params *p, int unused) {
+  const char *f = filt(x, "lex", "mk"), *s;
+  if (unused)
+    s = quadra_printf(A_,
+                      "select 'classes' as sec, x, lex, 0::numeric as n from c where n8 > 0 and n1 <= 0 and %s "
+                      "union all select 'properties', x, lex, 0 from c where n9 > 0 and n6 <= 0 and %s "
+                      "union all select 'predicates', x, lex, 0 from c where n10 > 0 and n6 <= 0 and %s",
+                      f, f, f);
+  else
+    s = quadra_printf(A_,
+                      "select 'classes' as sec, x, lex, n1 as n from c where (n8 > 0 or (n1 > 0 and not starts_with(lex, " W3 "))) and %s "
+                      "union all select 'properties', x, lex, n2 from c where n2 > 0 and not starts_with(lex, " W3 ") and %s "
+                      "union all select 'predicates', x, lex, n3 from c where n3 > 0 and not starts_with(lex, " W3 ") and %s",
+                      f, f, f);
+  quadra_buf b = {0};
+  quadra_buf_printf(&b, "with a as (%s), c as materialized (select a.x, m.kind as mk, m.lex", adj(x, v, SMALL));
+  static const int ks[] = {1, 2, 3, 6, 8, 9, 10};
+  for (int i = 0; i < 7; i++) quadra_buf_printf(&b, ", coalesce(sum(a.n) filter (where a.k = %d), 0) as n%d", ks[i], ks[i]);
+  quadra_buf_printf(&b, " from a join term m on m.id = a.x group by a.x, m.kind, m.lex), %s", page_sql(x, s, unused ? "lex collate \"C\"" : "n desc, lex collate \"C\""));
+  return quadra_qp(x, quadra_buf_take(&b, A_), p);
+}
+
+static qj *indiv(quadra_ctx *x, vis v, const quadra_params *p) {
+  if (v.s == 'V') {
+    const char *s = quadra_printf(A_, "select 'individuals' as sec, c.x, m.lex, c.n4 as n from c join term m on m.id = c.x where c.n5 > 0 and %s", filt(x, "m.lex", "m.kind"));
+    return quadra_qp(x,
+                     quadra_printf(A_,
+                                   "with a as (%s), c as materialized (select x, coalesce(sum(n) filter (where k = 4), 0) as n4, coalesce(sum(n) filter (where k = 5), 0) as n5 "
+                                   "from a group by x), %s",
+                                   adj(x, v, "'{4,5}'::smallint[]"), page_sql(x, s, "n desc, lex collate \"C\"")),
+                     p);
+  }
+  const char *i5 = v.s == 'S' ? "select x, -sum(n) as d from cnt_g where g = any($1::bigint[]) and k = 5 group by x" : "select x, 0::numeric as d from cnt_g where false";
+  const char *i4 = v.s == 'S' ? quadra_printf(A_, "select x, -n as d from cnt_g where g = any($1::bigint[]) and k = 4 union all select x, -n from (%s) cc", corr(x, v, "'{4}'::smallint[]"))
+                              : quadra_printf(A_, "select x, -n as d from (%s) cc", corr(x, v, "'{4}'::smallint[]"));
+  const char *pr = "exists (select 1 from cnt_all b left join i5 on i5.x = b.x where b.k = 5 and b.x = %s and b.n + coalesce(i5.d, 0) > 0)";
+  const char *fa = filt(x, "a.lex", "a.kind");
+  return quadra_qp(
+      x,
+      quadra_printf(A_,
+                    "with i5 as materialized (%s), i4 as materialized (select x, sum(d) as d from (%s) z group by x), "
+                    "ex as (select a.x, a.n + i4.d as n, a.lex from i4 join cnt_all a on a.k = 4 and a.x = i4.x where a.n + i4.d > 0 and %s and %s), "
+                    "un as (select a.x, a.n, a.lex from cnt_all a where a.k = 4 and a.n > 0 and not exists (select 1 from i4 where i4.x = a.x) and %s and %s "
+                    "order by a.n desc, a.lex collate \"C\" limit (case when $6 = '' or $6 = 'individuals' then $5::bigint + $4::bigint else 0 end)), "
+                    "pg as (select x, n from (select * from un union all select * from ex) z order by n desc, lex collate \"C\" offset (case when $6 = '' then 0 else $5::bigint end) "
+                    "limit (case when $6 = '' or $6 = 'individuals' then $4::bigint else 0 end)) "
+                    "select 'individuals' as sec, (select count(*) from cnt_all a where a.k = 5 and a.n > 0 and %s) - (select count(*) from i5 join cnt_all a on a.k = 5 and a.x = i5.x "
+                    "where a.n > 0 and a.n + i5.d <= 0 and %s) as total, null::text as nt, null::bigint as n "
+                    "union all select 'individuals', null, sp_ntid(x), n::bigint from pg",
+                    i5, i4, quadra_printf(A_, pr, "a.x"), fa, quadra_printf(A_, pr, "a.x"), fa, fa, fa),
+      p);
+}
+
+static const char *const SECS[] = {"classes", "individuals", "properties", "predicates", 0};
+
+qj *quadra_counts_catalog(quadra_ctx *x, const quadra_cnt_opts *o, const qj *person, long long version) {
+  qj *out = qj_obj(A_);
+  long long head = quadra_head(x);
+  if ((version >= 0 && version != head) || !quadra_counts_ready(x)) {
+    qj_set(out, "ready", qj_bool(A_, 0));
+    return out;
+  }
+  double t0 = quadra_now_ms();
+  vis v = pick(x, person);
+  long long size = o->size < 1 ? 1 : o->size > PEEKMAX ? PEEKMAX : o->size, off = o->off < 0 ? 0 : o->off;
+  const char *sec = o->section ? o->section : "";
+  char *q = quadra_strdup(A_, o->q ? o->q : "");
+  for (char *s = q; *s; s++)
+    if (*s >= 'A' && *s <= 'Z') *s = (char)(*s + 32);
+  quadra_buf k = {0};
+  quadra_buf_printf(&k, "cnt%c%lld%c%c%c%s%c%s%c%s%c%s%c%d%c%lld%c%lld", 0, head, 0, v.s, 0, v.arr, 0, o->ns ? o->ns : "", 0, q, 0, sec, 0, o->unused, 0, off, 0, size);
+  char h[65];
+  quadra_sha256_hex(k.p, k.n, h);
+  quadra_buf_free(&k);
+  const char *key = quadra_printf(A_, "cnt:%s", h);
+  qj *hit = quadra_qcache_get(x->app, key, A_);
+  if (hit) return hit;
+  quadra_params p = {.a = A_};
+  quadra_param(&p, v.arr);
+  quadra_param(&p, o->ns ? o->ns : "");
+  quadra_param(&p, q);
+  quadra_param(&p, quadra_i(x, size));
+  quadra_param(&p, quadra_i(x, off));
+  quadra_param(&p, sec);
+  qj *rows = qj_arr(A_), *r;
+  QJ_EACH(i, r, small(x, v, &p, o->unused)) qj_push(rows, r);
+  if (!o->unused) QJ_EACH(i, r, indiv(x, v, &p)) qj_push(rows, r);
+  qj *iris = qj_arr(A_);
+  QJ_EACH(i, r, rows) if (qj_gs(r, "nt") && qj_gs(r, "nt")[0] == '<') qj_push(iris, qj_str(A_, quadra_iri_of(A_, qj_gs(r, "nt"))));
+  qj *lab = quadra_labels(x, iris), *counts = qj_obj(A_), *lists = qj_obj(A_);
+  for (int i = 0; SECS[i]; i++) {
+    qj_set(counts, SECS[i], qj_int(A_, 0));
+    qj_set(lists, SECS[i], qj_arr(A_));
+  }
+  QJ_EACH(i, r, rows) {
+    const char *s = qj_gs(r, "sec");
+    if (!s || !qj_get(counts, s)) continue;
+    if (!qj_gs(r, "nt")) {
+      qj_set(counts, s, qj_int(A_, qj_gi(r, "total", 0)));
+      continue;
+    }
+    qj *row = qj_arr(A_), *n = qj_obj(A_);
+    qj_push(row, quadra_term_view(x, qj_gs(r, "nt"), lab));
+    qj_set(n, "kind", qj_str(A_, "literal"));
+    qj_set(n, "value", qj_str(A_, quadra_i(x, qj_gi(r, "n", 0))));
+    qj_push(row, n);
+    qj_push(qj_get(lists, s), row);
+  }
+  qj_set(out, "ready", qj_bool(A_, 1));
+  qj_set(out, "version", qj_int(A_, head));
+  qj_set(out, "counts", counts);
+  qj_set(out, "rows", lists);
+  qj_set(out, "via", qj_str(A_, v.s == 'A' ? "all" : v.s == 'S' ? "minus" : "sum"));
+  qj_set(out, "ms", qj_int(A_, (long long)(quadra_now_ms() - t0 + 0.5)));
+  quadra_qcache_put(x->app, key, out);
+  return out;
+}

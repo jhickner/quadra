@@ -976,13 +976,19 @@ async function catalogRefresh() {
   const kinds = SECTIONS.map(([k]) => k);
   try {
     const qs = Object.fromEntries(kinds.map((k) => [k, catQueries(k)]));
-    const counts = await Promise.all(kinds.map((k) => (qs[k] ? count(qs[k].count, sig) : Promise.resolve(0))));
+    const sec = W.cat.section;
+    const body = { ns: (W.cat.prefix && prefixes()[W.cat.prefix]) || '', q: W.cat.q ? expand(W.cat.q) : '', unused: W.cat.unused, section: sec || '', off: sec ? (W.cat.page - 1) * CAT_PAGE : 0, size: sec ? CAT_PAGE : PEEK };
+    if (W.ver) body.version = W.ver;
+    const pre = await C.api('/api/query/catalog', { body, signal: sig }).catch((e) => { if (e.name === 'AbortError' || sig.aborted) throw e; return null; });
+    if (sig.aborted) return;
+    const fast = pre && pre.ready ? pre : null;
+    host.dataset.src = fast ? 'counts' : 'sparql';
+    const counts = fast ? kinds.map((k) => (qs[k] ? fast.counts[k] || 0 : 0)) : await Promise.all(kinds.map((k) => (qs[k] ? count(qs[k].count, sig) : Promise.resolve(0))));
     if (sig.aborted) return;
     const cn = Object.fromEntries(kinds.map((k, i) => [k, counts[i]]));
     $('#wbcattotal').textContent = n(counts.reduce((a, b) => a + b, 0));
-    const sec = W.cat.section;
     if (sec) {
-      const r = qs[sec] ? await q(qs[sec].list, { page: W.cat.page, size: CAT_PAGE, signal: sig }) : { rows: [], total: 0 };
+      const r = fast ? { rows: fast.rows[sec] || [] } : qs[sec] ? await q(qs[sec].list, { page: W.cat.page, size: CAT_PAGE, signal: sig }) : { rows: [], total: 0 };
       if (sig.aborted) return;
       const label = SECTIONS.find(([k]) => k === sec)[1];
       host.innerHTML = `<div class="wb-sech"><button class="wb-back" data-back>‹ ${esc(label)}</button><span class="wb-ms mono">${n(cn[sec])}</span></div>${rowsHtml(sec, r.rows || []) || '<div class="wb-none">0</div>'}`;
@@ -990,7 +996,7 @@ async function catalogRefresh() {
       pg.classList.toggle('hidden', cn[sec] <= CAT_PAGE);
       pg.innerHTML = cn[sec] > CAT_PAGE ? pagerHtml(cn[sec], W.cat.page, CAT_PAGE, 'cat') : '';
     } else {
-      const lists = await Promise.all(kinds.map((k) => (qs[k] && cn[k] ? q(qs[k].list, { size: PEEK, signal: sig }) : Promise.resolve({ rows: [] }))));
+      const lists = fast ? kinds.map((k) => ({ rows: (qs[k] && fast.rows[k]) || [] })) : await Promise.all(kinds.map((k) => (qs[k] && cn[k] ? q(qs[k].list, { size: PEEK, signal: sig }) : Promise.resolve({ rows: [] }))));
       if (sig.aborted) return;
       host.innerHTML = kinds.map((k, i) => {
         const label = SECTIONS[i][1];

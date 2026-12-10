@@ -50,6 +50,10 @@ struct quadra_app {
     long long started_us, finished_us, version, terms;
     char reason[32], error[256];
   } ix;
+  struct {
+    pthread_t th;
+    int running;
+  } cnt;
   quadra_arena perm;
 };
 

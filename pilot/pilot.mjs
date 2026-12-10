@@ -6220,6 +6220,196 @@ async function run_gview(groups, db, port) {
     await G.close();
   }
 }
+const CNT_GROUPS = ["counts"];
+const CNT_W3 = "http://www.w3.org/";
+const CNT_OWL = "http://www.w3.org/2002/07/owl#";
+const CNT_RDFS = "http://www.w3.org/2000/01/rdf-schema#";
+const CNT_KINDS = ["classes", "individuals", "properties", "predicates"];
+
+function cnt_sparql(kind, ns, q, unused) {
+  const f = [ns ? `FILTER(STRSTARTS(STR(?x), ${JSON.stringify(ns)}))` : "", q ? `FILTER(CONTAINS(LCASE(STR(?x)), ${JSON.stringify(q)}))` : ""].join(" ");
+  const notW3 = (v) => `FILTER(!STRSTARTS(STR(${v}), "${CNT_W3}"))`;
+  if (unused) {
+    const decl = { classes: `{ ?x a <${CNT_OWL}Class> } UNION { ?x a <${CNT_RDFS}Class> }`, properties: `{ ?x a <${CNT_OWL}DatatypeProperty> }`, predicates: `{ ?x a <${CNT_OWL}ObjectProperty> }` }[kind];
+    if (!decl) return null;
+    const core = `{ SELECT DISTINCT ?x WHERE { ${decl} ${f} } } ${kind === "classes" ? "FILTER NOT EXISTS { ?s a ?x }" : "FILTER NOT EXISTS { ?s ?x ?o }"}`;
+    return { list: `SELECT ?x (0 AS ?n) WHERE { ${core} } ORDER BY ?x`, count: `SELECT (COUNT(?x) AS ?n) WHERE { ${core} }` };
+  }
+  if (kind === "classes") {
+    const ids = `SELECT DISTINCT ?x WHERE { { ?x a <${CNT_OWL}Class> } UNION { ?x a <${CNT_RDFS}Class> } UNION { ?i a ?x ${notW3("?x")} } ${f} }`;
+    return { list: `SELECT ?x (COUNT(?s) AS ?n) WHERE { { ${ids} } OPTIONAL { ?s a ?x } } GROUP BY ?x ORDER BY DESC(?n) ?x`, count: `SELECT (COUNT(?x) AS ?n) WHERE { ${ids} }` };
+  }
+  if (kind === "individuals") {
+    const ids = `SELECT DISTINCT ?x WHERE { ?x a ?c ${notW3("?c")} FILTER(isIRI(?x)) ${f} }`;
+    return { list: `SELECT ?x (COUNT(?o) AS ?n) WHERE { { ${ids} } ?x ?p ?o } GROUP BY ?x ORDER BY DESC(?n) ?x`, count: `SELECT (COUNT(?x) AS ?n) WHERE { ${ids} }` };
+  }
+  const test = (kind === "properties" ? "isLiteral(?o)" : "isIRI(?o)") + ` && !STRSTARTS(STR(?x), "${CNT_W3}")`;
+  return { list: `SELECT ?x (COUNT(*) AS ?n) WHERE { ?s ?x ?o FILTER(${test}) ${f} } GROUP BY ?x ORDER BY DESC(?n) ?x`, count: `SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ?s ?x ?o FILTER(${test}) ${f} }` };
+}
+
+class Counts {
+  constructor(db, port) {
+    this.db = db;
+    this.port = free_port(port);
+    this.base = `http://127.0.0.1:${this.port}`;
+    this.schema = "pilot_counts";
+    this.log = path.join(SHOTS, "server-counts.log");
+    this.env = { ...process.env, ONTO_PG_URL: db, ONTO_CONFIG: path.join(ROOT, FIXTURE_CONFIG) };
+    this.proc = null;
+  }
+
+  async start() {
+    const r = await run(cli_cmd("--schema", this.schema, "--config", FIXTURE_CONFIG, "init", "--reset", "--example", "pilot/fixture"), { cwd: ROOT, env: this.env });
+    check(r.returncode === 0, `counts: seed ${this.schema} ${r.stderr.slice(-300)}`);
+    await with_db(this.db, {}, async (c) => {
+      await c.execute(`update ${this.schema}.cnt_state set ready = false`);
+      await c.execute(`truncate ${this.schema}.cnt_g, ${this.schema}.cnt_all, ${this.schema}.cnt_dup`);
+    });
+    this.proc = popen(cli_cmd("--schema", this.schema, "serve", "--port", String(this.port)), { cwd: ROOT, env: this.env, log: this.log });
+    if (!(await wait_http(this.base + "/api/login/fixtures", this.proc, undefined, this.log))) throw new Error("counts server did not start " + read(this.log).slice(-500));
+    this.A = new Api(this.base);
+  }
+
+  async close() {
+    if (this.A) await this.A.close();
+    if (this.proc) {
+      this.proc.terminate();
+      try {
+        await this.proc.wait(5);
+      } catch {
+        this.proc.kill();
+      }
+    }
+  }
+
+  async post(c, p, body) {
+    for (let i = 0; ; i++) {
+      const r = await c.post(p, { json: body });
+      if (r.status_code !== 503 || i > 20) return await j(r);
+      await asleep(0.1 * (i + 1));
+    }
+  }
+
+  async compare(tag, tok, hdr, via) {
+    const c = this.A.as_(tok, hdr);
+    const cell = (r) => [r[0].iri ?? r[0].nt ?? r[0].value, r[1] ? parseInt(r[1].value, 10) : 0];
+    let bad = [], seen = null;
+    for (const [ns, q, unused] of [["", "", false], ["https://example.org/lifecycle/", "", false], ["", "reg", false], ["", "", true], ["", "zzzz", false]]) {
+      for (const [sec, page, size] of [["", 1, 5], ["individuals", 1, 50], ["individuals", 3, 50], ["classes", 1, 50], ["predicates", 1, 50], ["properties", 2, 5]]) {
+        const got = await this.post(c, "/api/query/catalog", { ns, q, unused, section: sec, off: (page - 1) * size, size });
+        seen = got.via;
+        for (const k of CNT_KINDS) {
+          const qs = cnt_sparql(k, ns, q, unused);
+          const n = qs ? parseInt((await this.post(c, "/api/query", { query: qs.count, size: 1 })).rows[0][0].value, 10) : 0;
+          if (got.counts?.[k] !== n) bad.push(`count ${k} ${ns}${q}${unused ? " unused" : ""} ${got.counts?.[k]} != ${n}`);
+          if ((sec === "" || sec === k) && qs && n) {
+            const want = ((await this.post(c, "/api/query", { query: qs.list, page: sec ? page : 1, size })).rows ?? []).map(cell);
+            const have = (got.rows?.[k] ?? []).map(cell);
+            if (!eq(want, have)) bad.push(`list ${k} ${ns}${q}${unused ? " unused" : ""} p${page} ${pyrepr(have.slice(0, 3))} != ${pyrepr(want.slice(0, 3))}`);
+          }
+        }
+      }
+    }
+    check(!bad.length && seen === via, `counts ${tag}: catalog counts and pages match SPARQL (via ${seen}) ${pyrepr(bad.slice(0, 4))}`);
+  }
+
+  async rebuilt_same() {
+    return await with_db(this.db, {}, async (c) => {
+      const s = this.schema;
+      await c.execute(`create temp table a1 as select k, x, n from ${s}.cnt_all where n <> 0`);
+      await c.execute(`create temp table g1 as select k, x, g, n from ${s}.cnt_g where n <> 0`);
+      await c.execute(`create temp table d1 as select * from ${s}.cnt_dup`);
+      await c.execute(`set local search_path = ${s}, public`);
+      await c.execute("select cnt_build()");
+      const r = await c.one(`select (select count(*) from (select * from a1 except select k, x, n from cnt_all where n <> 0 union all select k, x, n from cnt_all where n <> 0 except select * from a1) z),
+        (select count(*) from (select * from g1 except select k, x, g, n from cnt_g where n <> 0 union all select k, x, g, n from cnt_g where n <> 0 except select * from g1) z),
+        (select count(*) from (select * from d1 except select * from cnt_dup union all select * from cnt_dup except select * from d1) z), (select count(*) from a1), (select count(*) from d1)`);
+      await c.rollback();
+      return r.map((v) => parseInt(v, 10));
+    });
+  }
+}
+
+async function g_counts(K) {
+  const adm = K.A.as_("dev-admin");
+  let r = null;
+  for (let i = 0; i < 200; i++) {
+    r = await K.post(adm, "/api/query/catalog", {});
+    if (r.ready) break;
+    await asleep(0.05);
+  }
+  check(r?.ready === true && read(K.log).includes("count tables built"), `counts: server builds the count tables at startup ${pyrepr(r).slice(0, 200)}`);
+  await with_db(K.db, {}, async (c) => c.execute(`update ${K.schema}.graph_meta set keys = '{pilotcnt}' where key in ('hw/regdb', 'feature/moda')`));
+  await K.compare("admin", "dev-admin", {}, "all");
+  await K.compare("contributor", "dev-contributor", {}, "sum");
+  await K.compare("hidden graphs", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "minus");
+
+  const core = await with_db(K.db, {}, async (c) => (await c.one(`select iri from ${K.schema}.graph_meta where key = 'core'`))[0]);
+  const tr = await K.post(adm, "/api/query", { query: `SELECT ?s ?p ?o WHERE { GRAPH <${core}> { ?s ?p ?o FILTER(isIRI(?s) && (isIRI(?o) || datatype(?o) = <http://www.w3.org/2001/XMLSchema#string>)) } } ORDER BY ?s ?p ?o LIMIT 80`, size: 80 });
+  const nt = (tr.rows ?? []).map((row) => row.map((x) => x.nt).join(" ") + " .");
+  const load = async (lines) => adm.post("/api/load?graph=interface", { content: Buffer.from(lines.join("\n") + "\n"), headers: { "Content-Type": "application/n-triples" } });
+  let ld = await load(nt);
+  const ndup = await with_db(K.db, {}, async (c) => parseInt((await c.one(`select count(*) from ${K.schema}.cnt_dup`))[0], 10));
+  check(ld.status_code < 300 && nt.length >= 40 && ndup === nt.length, `counts: a graph repeating ${nt.length} core triples records them as shared (${ld.status_code} ${ndup})`);
+  await K.compare("shared triples", "dev-admin", {}, "all");
+  await K.compare("shared triples, contributor", "dev-contributor", {}, "sum");
+  ld = await load(nt.slice(0, 25));
+  let same = await K.rebuilt_same();
+  check(ld.status_code < 300 && same[0] === 0 && same[1] === 0 && same[2] === 0 && same[3] > 0 && same[4] === 25, `counts: kept up at load and retire equals a full rebuild ${pyrepr(same)}`);
+  await K.compare("after retire", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "minus");
+  ld = await load([]);
+  same = await K.rebuilt_same();
+  check(same[0] === 0 && same[1] === 0 && same[2] === 0 && same[4] === 0, `counts: emptying the graph drops the shared triples ${ld.status_code} ${pyrepr(same)}`);
+
+  const browser = await launch();
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    ctx.setDefaultTimeout(8000);
+    await ctx.addCookies([{ name: "onto_token", value: "dev-admin", url: K.base }]);
+    const pg = await ctx.newPage();
+    const errs = [], qs = [];
+    pg.on("pageerror", (e) => errs.push(e.message));
+    pg.on("request", (q) => { const u = new URL(q.url()).pathname; if (u.startsWith("/api/query")) qs.push(u); });
+    await pg.goto(K.base + "/");
+    await wait_ready(pg, "wb", 0);
+    await pg.waitForFunction("() => document.querySelector('#wbcat')?.dataset.src && !document.querySelector('#wbcat.loading')");
+    const api = await K.post(adm, "/api/query/catalog", { size: 5 });
+    const sec = await pg.$$eval("#wbcat .wb-sec", "els => Object.fromEntries(els.map(e => [e.dataset.sec, +e.querySelector('[data-count]').textContent.replace(/,/g, '')]))");
+    const peek = await pg.$$eval("#wbcat [data-sec=classes] .wb-item", "els => els.map(e => e.dataset.item)");
+    check((await pg.getAttribute("#wbcat", "data-src")) === "counts" && eq(sec, api.counts) && eq(peek, api.rows.classes.map((x) => x[0].iri)),
+      `counts: Workbench home reads the count tables ${pyrepr(sec)} ${pyrepr(api.counts)}`);
+    check(eq(qs, ["/api/query/catalog"]) && api.ms < 500, `counts: Workbench home sends one catalog request and no SPARQL (${pyrepr(qs)}, ${api.ms}ms)`);
+    await pg.click("#wbds");
+    await pg.waitForSelector(".wb-menu [data-ver='2']");
+    let s = await pseq(pg, "catalog");
+    await pg.click(".wb-menu [data-ver='2']");
+    await wait_p(pg, "catalog", s);
+    check((await pg.getAttribute("#wbcat", "data-src")) === "sparql" && qs.includes("/api/query"), "counts: an older version reads the catalog through SPARQL");
+    await pg.click("#wbds");
+    s = await pseq(pg, "catalog");
+    await pg.click(".wb-menu [data-ver='']");
+    await wait_p(pg, "catalog", s);
+    check((await pg.getAttribute("#wbcat", "data-src")) === "counts" && !errs.length, `counts: Latest returns to the count tables ${pyrepr(errs.slice(0, 2))}`);
+    await pg.screenshot({ path: path.join(SHOTS, "counts-home.png") });
+    await ctx.close();
+  } finally {
+    await browser.close();
+  }
+}
+
+async function run_counts(db, port) {
+  const K = new Counts(db, port);
+  try {
+    const t = mono();
+    await K.start();
+    console.log(`counts setup ${(mono() - t).toFixed(1)}s, server ${K.base}`);
+    const t2 = mono();
+    await g_counts(K);
+    console.log(`group counts ${(mono() - t2).toFixed(1)}s`);
+  } finally {
+    await K.close();
+  }
+}
 const GS_N = parseInt(process.env.PILOT_GVS_TICKETS || "30000", 10);
 const GS_T = GV_M + "ticket/";
 const GS_HUB = GV_FW + "Ticket";
@@ -9703,7 +9893,7 @@ function finish(code) {
 }
 
 async function main() {
-  const all = ["embed", "tls", "vecmem", ...GROUPS, ...BULK_GROUPS, ...VEC_GROUPS, ...QUERY_GROUPS, ...QPERF_GROUPS, ...SRV_GROUPS, ...AUTH_GROUPS, ...GV_GROUPS, ...GVS_GROUPS, ...TEAM_GROUPS, ...EMPTY_GROUPS, ...IX_GROUPS];
+  const all = ["embed", "tls", "vecmem", ...GROUPS, ...BULK_GROUPS, ...VEC_GROUPS, ...QUERY_GROUPS, ...QPERF_GROUPS, ...SRV_GROUPS, ...AUTH_GROUPS, ...GV_GROUPS, ...CNT_GROUPS, ...GVS_GROUPS, ...TEAM_GROUPS, ...EMPTY_GROUPS, ...IX_GROUPS];
   const help = `usage: pilot [-h] [--groups GROUPS] [--budget BUDGET] [--port PORT] [--db DB] [--san]
 
 End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.
@@ -9893,6 +10083,7 @@ options:
   if (agroups.length) runners.push(guard("auth", run_auth(agroups, a.db, a.port + 700)));
   const ggroups = groups.filter((g) => GV_GROUPS.includes(g));
   if (ggroups.length) runners.push(guard("gview", run_gview(ggroups, a.db, a.port + 800)));
+  if (groups.includes("counts")) runners.push(guard("counts", run_counts(a.db, a.port + 1200)));
   const vsgroups = groups.filter((g) => GVS_GROUPS.includes(g));
   if (vsgroups.length) runners.push(guard("gvscale", run_gvscale(vsgroups, a.db, a.port + 900)));
   const sgroups = groups.filter((g) => SRV_GROUPS.includes(g));

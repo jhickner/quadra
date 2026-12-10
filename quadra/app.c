@@ -9,6 +9,7 @@
 
 #include "assets.h"
 #include "catalog.h"
+#include "counts.h"
 #include "ix.h"
 #include "ontology.h"
 #include "rules.h"
@@ -511,6 +512,7 @@ int quadra_app_start(quadra_app *app, quadra_ctx *x) {
   quadra_catalog_start(x);
   quadra_auth_start(x);
   quadra_ix_start(app);
+  quadra_counts_start(app);
   return 0;
 }
 
@@ -522,6 +524,7 @@ void quadra_app_free(quadra_app *app) {
   pthread_mutex_unlock(&app->mu);
   quadra_catalog_stop(app);
   quadra_ix_stop(app);
+  quadra_counts_stop(app);
   quadra_vectors_stop(app);
   quadra_embedder_free(app->embedder);
   if (app->validator.free) app->validator.free(app->validator.self);

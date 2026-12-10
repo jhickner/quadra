@@ -384,3 +384,65 @@ create table if not exists auth_setting (
 );
 alter table auth_setting add column if not exists updated timestamptz;
 drop table if exists auth_setup;
+
+create table if not exists cnt_g (k smallint not null, x bigint not null, g bigint not null, n bigint not null, primary key (k, x, g));
+create index if not exists cnt_g_gk on cnt_g (g, k);
+create table if not exists cnt_all (k smallint not null, x bigint not null, n bigint not null, kind smallint not null default 1, lex text not null default '', primary key (k, x));
+create index if not exists cnt_all_n on cnt_all (k, n desc, lex collate "C");
+create table if not exists cnt_dup (s bigint not null, p bigint not null, o bigint not null, primary key (s, p, o));
+create table if not exists cnt_state (id integer primary key default 1 check (id = 1), ready boolean not null default false);
+insert into cnt_state (id, ready) select 1, not exists (select 1 from quad_head) on conflict (id) do nothing;
+
+create or replace view cnt_ids as select
+  (select id from term where h = sp_hash(1, 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type', '', '')) as ty,
+  (select id from term where h = sp_hash(1, 'http://www.w3.org/2002/07/owl#Class', '', '')) as oc,
+  (select id from term where h = sp_hash(1, 'http://www.w3.org/2000/01/rdf-schema#Class', '', '')) as rc,
+  (select id from term where h = sp_hash(1, 'http://www.w3.org/2002/07/owl#DatatypeProperty', '', '')) as dp,
+  (select id from term where h = sp_hash(1, 'http://www.w3.org/2002/07/owl#ObjectProperty', '', '')) as op;
+
+create or replace function cnt_keys(qs bigint, qp bigint, qo bigint) returns table (k smallint, x bigint) language sql stable as $$
+  select v.k, v.x from term ks, term ko, cnt_ids t, lateral (values
+    (6::smallint, qp, true), (2::smallint, qp, ko.kind = 3), (3::smallint, qp, ko.kind = 1), (4::smallint, qs, ks.kind = 1), (1::smallint, qo, qp = t.ty),
+    (5::smallint, qs, qp = t.ty and ks.kind = 1 and ko.kind <> 2 and not starts_with(ko.lex, 'http://www.w3.org/')),
+    (8::smallint, qs, qp = t.ty and (qo = t.oc or qo = t.rc)), (9::smallint, qs, qp = t.ty and qo = t.dp), (10::smallint, qs, qp = t.ty and qo = t.op)) v(k, x, ok)
+  where ks.id = qs and ko.id = qo and v.ok
+$$;
+
+create or replace function cnt_trg() returns trigger language plpgsql as $$
+declare sg bigint := case when tg_op = 'DELETE' then -1 else 1 end;
+begin
+  if tg_op = 'TRUNCATE' then
+    truncate cnt_g, cnt_all, cnt_dup;
+    return null;
+  end if;
+  if not coalesce((select ready from cnt_state where id = 1), false) then return null; end if;
+  with z as materialized (select c.k, c.x, q.g, count(*) * sg as n from d q cross join lateral cnt_keys(q.s, q.p, q.o) c group by 1, 2, 3),
+  a as (insert into cnt_g as t (k, x, g, n) select k, x, g, n from z order by 1, 2, 3 on conflict (k, x, g) do update set n = t.n + excluded.n)
+  insert into cnt_all as t (k, x, n, kind, lex) select z.k, z.x, sum(z.n), min(m.kind), min(m.lex) from z join term m on m.id = z.x group by 1, 2 order by 1, 2
+    on conflict (k, x) do update set n = t.n + excluded.n;
+  if sg > 0 then
+    insert into cnt_dup select distinct q.s, q.p, q.o from d q where exists (select 1 from quad_head h where h.s = q.s and h.p = q.p and h.o = q.o and h.g <> q.g) on conflict do nothing;
+  else
+    delete from cnt_dup c using (select distinct s, p, o from d) q where c.s = q.s and c.p = q.p and c.o = q.o
+      and (select count(*) from quad_head h where h.s = q.s and h.p = q.p and h.o = q.o) < 2;
+  end if;
+  return null;
+end $$;
+
+drop trigger if exists cnt_ins on quad_head;
+create trigger cnt_ins after insert on quad_head referencing new table as d for each statement execute function cnt_trg();
+drop trigger if exists cnt_del on quad_head;
+create trigger cnt_del after delete on quad_head referencing old table as d for each statement execute function cnt_trg();
+drop trigger if exists cnt_trunc on quad_head;
+create trigger cnt_trunc after truncate on quad_head for each statement execute function cnt_trg();
+
+create or replace function cnt_build() returns bigint language plpgsql as $$
+begin
+  lock table quad_head in share mode;
+  truncate cnt_g, cnt_all, cnt_dup;
+  insert into cnt_g (k, x, g, n) select c.k, c.x, q.g, count(*) from quad_head q cross join lateral cnt_keys(q.s, q.p, q.o) c group by 1, 2, 3;
+  insert into cnt_all (k, x, n, kind, lex) select z.k, z.x, z.n, m.kind, m.lex from (select k, x, sum(n) as n from cnt_g group by 1, 2) z join term m on m.id = z.x;
+  insert into cnt_dup select s, p, o from quad_head group by 1, 2, 3 having count(*) > 1;
+  update cnt_state set ready = true where id = 1;
+  return (select count(*) from cnt_all);
+end $$;
