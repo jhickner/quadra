@@ -5597,6 +5597,18 @@ async def g_readonly(V):
 
 
 async def g_extvec(V):
+    import psycopg
+    hold = psycopg.connect(V.db)
+    hold.execute("set transaction isolation level repeatable read")
+    hold.execute("select txid_current()")
+    try:
+        await g_extvec1(V)
+    finally:
+        hold.rollback()
+        hold.close()
+
+
+async def g_extvec1(V):
     L = V.A.as_("dev-vec-loader")
     with open(os.path.join(V.dir, "circle.jsonl"), "rb") as f:
         body = f.read()
