@@ -4734,10 +4734,15 @@ async def g_gvnav(G):
             moved = [u for u in kept if abs(w0[0][u][0] - w1[0][u][0]) > 0.5 or abs(w0[0][u][1] - w1[0][u][1]) > 0.5]
             check(R in kept and GV_STEP in kept and not moved, f"gvnav: double-click keeps placed nodes in place {len(kept)} kept, moved {moved[:3]}")
             check(w1[1] <= w0[1] + 1e-6 and not w1[2], f"gvnav: the new neighbourhood joins without zooming in {w0[1]}->{w1[1]}")
+            tg = await pg.evaluate("() => { const q = QuadraGraphView.state.qg; return [q.trail(), q.ghosts()]; }")
+            check(all(u in w1[0] for u in w0[0]) and tg[1] and all(u in w0[0] for u in tg[1]), f"gvnav: the earlier neighbourhood stays in place faded {len(tg[1])} ghosts")
+            check(GV_STEP in tg[0]["nodes"] and [GV_STEP, R] in tg[0]["edges"] and R not in tg[1], f"gvnav: the path to the focus is marked {tg[0]}")
             await to(lambda: pg.click("#gvrail [data-hop='2']"), "hops", focus=R, hops=2)
             await to(lambda: pg.click(".gv-modes [data-mode=b]"), "mode", focus=R, mode="b", hops=2)
             x = await pg.evaluate("(skip) => [...document.querySelectorAll('.gv-ring [data-id]')].map((e) => e.dataset.id).find((u) => !skip.includes(u) && !u.startsWith('chip:'))", [GV_F, GV_STEP, R])
             check(bool(x), "gvnav: rings draw a fresh neighbour")
+            tr = await pg.evaluate("() => [[...document.querySelectorAll('.gv-ring .gv-n.tr')].map((e) => e.dataset.id), [...document.querySelectorAll('.gv-ring .gv-sp.tr')].map((e) => e.dataset.e)]")
+            check(GV_STEP in tr[0] and R not in tr[0] and tr[1] == [GV_STEP], f"gvnav: rings mark the path {tr}")
             await to(lambda: pg.dblclick(f".gv-ring [data-id='{x}']"), "rings double-click focuses", focus=x, mode="b", hops=2)
             await to(back, "Back 1 returns to the previous focus", focus=R, mode="b", hops=2)
             await to(back, "Back 2 restores the mode", focus=R, mode="a", hops=2)
@@ -4813,6 +4818,15 @@ async def g_gvnav(G):
             for m in ("b", "a"):
                 await to(lambda: pg.click(f".gv-modes [data-mode={m}]"), f"mode {m} at 1440px", mode=m)
                 check(await pg.is_visible(".gv-vis"), f"gvnav: history controls in mode {m} at 1440px")
+            await to(lambda: dbl(GV_STEP), "canvas double-click before columns", focus=GV_STEP, mode="a")
+            await to(lambda: pg.click(".gv-modes [data-mode=c]"), "columns", focus=GV_STEP, mode="c")
+            hit = []
+            for i in range(await pg.locator(".gv-col[data-ci='0'] .gv-cg").count()):
+                await gv_do(pg, lambda: pg.click(f".gv-col[data-ci='0'] .gv-cg >> nth={i}"))
+                hit = await pg.evaluate("(u) => [...document.querySelectorAll('.gv-ci[data-pick]')].filter((e) => e.dataset.pick === u).map((e) => e.classList.contains('tr'))", GV_F)
+                if hit:
+                    break
+            check(hit == [True], f"gvnav: columns mark the earlier focus {hit}")
             check(not errs, f"gvnav: no page errors {errs[:3]}")
         finally:
             await ctx.close()

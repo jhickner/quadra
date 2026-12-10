@@ -403,3 +403,9 @@ button.gv-us:hover .nm { color: var(--accent); }
 .gv-vft { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; flex-shrink: 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .gv-vft button { color: var(--text); font-size: 12px; }
 .gv-vft button[hidden] { display: none; }
+
+.gv-ring .gv-n.tr .fill { fill: var(--raised); stroke: var(--accent); stroke-width: 2; }
+.gv-ring .gv-n.tr .nl { fill: var(--text); }
+.gv-ring .gv-sp.tr { stroke: var(--accent); stroke-width: 2.4; }
+.gv-ci.tr { box-shadow: inset 2px 0 0 var(--accent); }
+.gv-ci.tr .nm { color: var(--text); font-weight: 600; }
