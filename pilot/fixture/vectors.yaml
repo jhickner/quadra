@@ -63,3 +63,7 @@ embeddings:
 limits:
   human: {timeout_ms: 10000, max_patterns: 30, page_rows: 10000, max_cost: 0}
   service: {timeout_ms: 60000, max_patterns: 30, page_rows: 100000, max_cost: 0}
+
+mcp:
+  contributor:
+    tools: [onto_search, onto_facts]
