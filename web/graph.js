@@ -10,7 +10,7 @@
       const s = byId.get(e.s), t = byId.get(e.t);
       if (!s || !t) continue;
       s.deg++; t.deg++;
-      edges.push({ s, t, label: e.label || '', dash: !!e.dash });
+      edges.push({ s, t, label: e.label || '', dash: !!e.dash, die: !!e.die });
     }
     let nodes = [...byId.values()];
     const total = nodes.length;
@@ -133,6 +133,7 @@
     function hit(px, py) {
       let best = null, bd = Infinity;
       for (const p of G.nodes) {
+        if (p.die) continue;
         if (p.chip) { const w = p.cw || 60; if (Math.abs(sx(p) - px) <= w / 2 + 2 && Math.abs(sy(p) - py) <= 13) return p; continue; }
         const dx = sx(p) - px, dy = sy(p) - py, d = dx * dx + dy * dy, r = p.r + 6;
         if (d <= r * r && d < bd) { best = p; bd = d; }
@@ -192,23 +193,37 @@
       if (cur.trim()) out.push(cur.trimEnd());
       return out;
     }
+    const al = (p) => (p.a == null ? 1 : p.a);
     function animate(an) {
       const v0 = { k: S.k, tx: S.tx, ty: S.ty };
-      const lw = G.nodes.length <= 300 ? Math.min(120, S.W * 0.15) : 0;
-      fit();
-      const cxw = ((S.W - lw) / 2 - S.tx) / S.k, cyw = ((S.H - 24) / 2 + 4 - S.ty) / S.k;
-      const k1 = Math.min(v0.k, S.k);
-      const v1 = { k: k1, tx: (S.W - lw) / 2 - cxw * k1, ty: (S.H - 24) / 2 + 4 - cyw * k1 };
-      const ps = G.nodes.map((p) => { const f = an.from[p.id] || [p.x, p.y]; return [p, f[0], f[1], p.x, p.y]; });
+      let v1 = v0;
+      if (!an.hold) {
+        const lw = G.nodes.length <= 300 ? Math.min(120, S.W * 0.15) : 0;
+        fit();
+        const cxw = ((S.W - lw) / 2 - S.tx) / S.k, cyw = ((S.H - 24) / 2 + 4 - S.ty) / S.k;
+        const k1 = Math.min(v0.k, S.k);
+        v1 = { k: k1, tx: (S.W - lw) / 2 - cxw * k1, ty: (S.H - 24) / 2 + 4 - cyw * k1 };
+      }
+      const ps = G.nodes.map((p) => { const f = an.from[p.id] || [p.x, p.y]; return [p, f[0], f[1], p.x, p.y, !!(an.born && an.born[p.id])]; });
+      const gone = () => {
+        if (!G.nodes.some((p) => p.die) && !G.edges.some((e) => e.die)) return;
+        G.nodes = G.nodes.filter((p) => !p.die);
+        G.edges = G.edges.filter((e) => !e.die && !e.s.die && !e.t.die);
+        adj.clear();
+        G.nodes.forEach((p) => adj.set(p, new Set()));
+        G.edges.forEach((e) => { adj.get(e.s).add(e.t); adj.get(e.t).add(e.s); });
+        if (S.sel && S.sel.die) S.sel = null;
+      };
       const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
       const t0 = performance.now();
       S.cut = false;
       return new Promise((ok) => {
         const step = () => {
           const t = an.dur > 0 && !S.cut && host.contains(root) ? Math.min(1, (performance.now() - t0) / an.dur) : 1, e = ease(t);
-          for (const [p, x0, y0, x1, y1] of ps) { p.x = x0 + (x1 - x0) * e; p.y = y0 + (y1 - y0) * e; }
+          for (const [p, x0, y0, x1, y1, b] of ps) { p.x = x0 + (x1 - x0) * e; p.y = y0 + (y1 - y0) * e; p.a = p.die ? 1 - e : b && t < 1 ? e : null; }
+          S.dieA = 1 - e;
           if (!S.cut) { S.k = v0.k + (v1.k - v0.k) * e; S.tx = v0.tx + (v1.tx - v0.tx) * e; S.ty = v0.ty + (v1.ty - v0.ty) * e; }
-          if (t >= 1) { S.moved = !!S.cut; draw(); ok(); return; }
+          if (t >= 1) { gone(); S.moved = an.hold ? true : !!S.cut; draw(); ok(); return; }
           draw();
           requestAnimationFrame(step);
         };
@@ -252,7 +267,7 @@
           if ((pass === 1) !== !!hot) continue;
           const x1 = sx(e.s), y1 = sy(e.s), x2 = sx(e.t), y2 = sy(e.t);
           if (Math.max(x1, x2) < 0 || Math.min(x1, x2) > W || Math.max(y1, y2) < 0 || Math.min(y1, y2) > H) continue;
-          cx.globalAlpha = focus && !hot && !opts.flat ? 0.22 : 1;
+          cx.globalAlpha = (focus && !hot && !opts.flat ? 0.22 : 1) * Math.min(al(e.s), al(e.t)) * (e.die ? (S.dieA == null ? 0 : S.dieA) : 1);
           cx.strokeStyle = hot ? c.accent : c.line;
           cx.fillStyle = cx.strokeStyle;
           cx.lineWidth = hot ? 1.8 : 1.2;
@@ -272,7 +287,7 @@
       for (const p of G.nodes) {
         const x = sx(p), y = sy(p);
         if (!vis(x, y, 20)) continue;
-        cx.globalAlpha = on(p) ? 1 : 0.3;
+        cx.globalAlpha = (on(p) ? 1 : 0.3) * al(p);
         const col = p.color ? c.vars[p.color] : p.lit ? c.lit : c.pal[p.g % c.pal.length];
         if (p.chip) { drawChip(p, x, y, c, col, cbox, nbox); continue; }
         cx.fillStyle = col;
@@ -320,7 +335,7 @@
         if (p.chip) continue;
         if (crowd && !(p === focus || (near && near.has(p)))) continue;
         if (!on(p) && !opts.keepLabels) continue;
-        cx.globalAlpha = on(p) ? 1 : 0.45;
+        cx.globalAlpha = (on(p) ? 1 : 0.45) * al(p);
         if (p.big) {
           cx.font = font(600, 14);
           let y = sy(p) + p.r + 20;
@@ -443,7 +458,10 @@
       fit, draw,
       select(id) { S.sel = G.nodes.find((p) => p.id === id) || null; showSel(); draw(); },
       view() { return { k: S.k, tx: S.tx, ty: S.ty, w: S.W, h: S.H }; },
-      world() { return Object.fromEntries(G.nodes.filter((p) => !p.chip).map((p) => [p.id, [p.x, p.y]])); },
+      world(all) { return Object.fromEntries(G.nodes.filter((p) => (all || !p.chip) && !p.die).map((p) => [p.id, [p.x, p.y]])); },
+      snap() { const drop = new Set(['i', 'deg', 'a', 'ox', 'oy']); return { nodes: G.nodes.filter((p) => !p.die).map((p) => Object.fromEntries(Object.entries(p).filter(([k]) => !drop.has(k)))), edges: G.edges.filter((e) => !e.die && !e.s.die && !e.t.die).map((e) => Object.assign({}, e, { s: e.s.id, t: e.t.id })) }; },
+      nodes() { return G.nodes.filter((p) => !p.chip && !p.die).map((p) => ({ id: p.id, label: p.label, tag: p.tag, cls: p.cls, color: p.color, shape: p.shape, lit: p.lit, r: p.big ? 9 : p.r, x: p.x, y: p.y, gen: p.gen })); },
+      edges() { return G.edges.filter((e) => !e.s.chip && !e.t.chip && !e.die && !e.s.die && !e.t.die).map((e) => ({ s: e.s.id, t: e.t.id })); },
       anim: null,
       screen(id) { const p = G.nodes.find((q) => q.id === id); return p ? [sx(p), sy(p)] : null; },
       zoomBy(f) { zoomAt(S.W / 2, S.H / 2, S.k * f); },

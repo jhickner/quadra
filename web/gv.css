@@ -486,3 +486,4 @@ button.gv-us:hover .nm { color: var(--accent); }
   .gv-tpft { height: 44px; }
 }
 
+.gv-ring .gv-die { pointer-events: none; }
