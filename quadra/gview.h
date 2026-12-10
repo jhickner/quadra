@@ -16,4 +16,8 @@ qj *quadra_gv_uses(quadra_ctx *x, const char *iri, const char *text, long long o
 qj *quadra_gv_classes(quadra_ctx *x, const char *text, const char *sort, long long off, long long size, const qj *person, long long version);
 qj *quadra_gv_reach(quadra_ctx *x, const char *iri, int hops, const qj *person, long long version);
 
+qj *quadra_gv_schema(quadra_ctx *x, const char *iri, const qj *person, long long version);
+qj *quadra_gv_insts(quadra_ctx *x, const char *iri, const char *text, const char *sort, const qj *f, long long off, long long size, const qj *person, long long version);
+qj *quadra_gv_facet(quadra_ctx *x, const char *iri, const char *pred, const char *text, long long off, long long size, const qj *person, long long version);
+
 #endif

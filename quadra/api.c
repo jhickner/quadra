@@ -115,6 +115,7 @@ static const char *const ROUTE_GROUPS[][12] = {
 static const char *const CUT_ROUTES[] = {"/api/session", "/api/me", "/api/auth", "/api/index/status", "/sparql", "/api/query", "/api/query/explain",
                                          "/api/query/cancel", "/api/query/catalog", "/api/typed-query", "/api/search", "/api/similar", "/api/terms", "/api/terms/facts",
                                          "/api/terms/preview", "/api/terms/thread", "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach", "/api/graph/uses", "/api/graph/classes",
+                                         "/api/graph/schema", "/api/graph/insts", "/api/graph/facet",
                                          "/api/schema", "/api/ontology", "/api/embeddings", "/api/config", 0};
 
 static const char *route_group(const char *path) {
@@ -2903,6 +2904,21 @@ static qj *h_gv_reach(call *c) {
   return quadra_gv_reach(c->x, qp(c, "iri"), (int)clamp(qint(c, "hops", 2), 1, 3), c->p, ver(c));
 }
 
+static qj *h_gv_schema(call *c) {
+  if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
+  return quadra_gv_schema(c->x, qp(c, "iri"), c->p, ver(c));
+}
+
+static qj *h_gv_insts(call *c) {
+  if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
+  return quadra_gv_insts(c->x, qp(c, "iri"), qp(c, "text"), qp(c, "sort"), lst(c, "f"), qint(c, "off", 0), qint(c, "size", 50), c->p, ver(c));
+}
+
+static qj *h_gv_facet(call *c) {
+  if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
+  return quadra_gv_facet(c->x, qp(c, "iri"), qp(c, "p"), qp(c, "text"), qint(c, "off", 0), qint(c, "size", 20), c->p, ver(c));
+}
+
 static const route ROUTES[] = {
     {"GET", "/api/session", h_session, 1, 0},
     {"GET", "/api/login/fixtures", h_fixtures, 0, 0},
@@ -2948,6 +2964,9 @@ static const route ROUTES[] = {
     {"GET", "/api/graph/reach", h_gv_reach, 1, 0},
     {"GET", "/api/graph/classes", h_gv_classes, 1, 0},
     {"GET", "/api/graph/uses", h_gv_uses, 1, 0},
+    {"GET", "/api/graph/schema", h_gv_schema, 1, 0},
+    {"GET", "/api/graph/insts", h_gv_insts, 1, 0},
+    {"GET", "/api/graph/facet", h_gv_facet, 1, 0},
     {"POST", "/api/query/cancel", h_ui_query_cancel, 1, 0},
     {"POST", "/api/query/catalog", h_cnt_catalog, 1, 0},
     {"POST", "/api/query/explain", h_explain, 1, 0},
@@ -3153,7 +3172,7 @@ static void serve_static(call *c, const char *name, int index) {
 
 static const char *const ETAG_ROUTES[] = {"/api/search",     "/api/terms",       "/api/terms/facts", "/api/terms/history", "/api/terms/preview", "/api/terms/count",
                                           "/api/resolve",    "/api/impact",      "/api/schema",      "/api/diff",          "/api/diff/count",    "/api/versions",
-                                          "/api/graph/node", "/api/graph/nb",    "/api/graph/reach", "/api/graph/classes", "/api/graph/uses",    0};
+                                          "/api/graph/node", "/api/graph/nb",    "/api/graph/reach", "/api/graph/classes", "/api/graph/uses",    "/api/graph/schema", "/api/graph/insts", "/api/graph/facet", 0};
 
 static const char *const READ_POSTS[] = {"/api/query", "/api/query/cancel", "/api/query/catalog", "/api/query/explain", "/api/typed-query", "/api/login", 0};
 

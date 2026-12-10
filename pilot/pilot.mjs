@@ -5421,13 +5421,13 @@ function gv_data(d) {
   return files;
 }
 
-const GV_GROUPS = ["gview", "gvnav", "gvtype"];
+const GV_GROUPS = ["gview", "gvnav", "gvtype", "gvsi"];
 const GV_SIZES = [[1440, 900], [1024, 768], [390, 844]];
 const GV_F = GV_M + "feature-a";
 const GV_STEP = GV_C + "clk_ramp_step";
 const GV_HOOD = { "in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
   "out https://example.org/fw/implementedBy": GV_FNS.length, "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1 };
-const GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvstage[data-anim], #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend], #gvleg[data-pend], #gvtp[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))";
+const GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvstage[data-anim], #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend], #gvleg[data-pend], #gvtp[data-pend], [data-gvp]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))";
 
 function GV_K(d, p) {
   return `${d} ${p}`;
@@ -5780,7 +5780,7 @@ async function g_gv_flow(browser, G) {
   try {
     await gv_open(pg, G.base, "/graph");
     let st = await gv_st(pg);
-    check(truthy(st.focus) && st.mode === "a", `gview flow: with no focus the view opens on a node in Canvas ${st.focus} ${st.mode}`);
+    check(st.focus === GV_FW + "Ticket" && st.mode === "s", `gview flow: with no focus the view opens Schema on the largest class ${st.focus} ${st.mode}`);
     const gr = await j(await G.c.get("/api/graphs"));
     const gn = sum((gr.items ?? []).map((x) => x.graphs ?? 1));
     const stats = await pg.innerText("#gvstats");
@@ -6472,6 +6472,217 @@ async function g_gvtype(G) {
   }
 }
 
+const GSI_T = GV_FW + "Ticket";
+const GSI_A = GV_FW + "affects";
+
+async function gsi_api(G) {
+  const c = G.c;
+  const nt = await G.count(`SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s a <${GSI_T}> }`);
+  let r = await j(await c.get("/api/graph/schema", { params: { iri: GSI_T } }));
+  check(r.n === nt && r.cls?.iri === GSI_T, `gvsi: schema counts the class's instances ${r.n} want ${nt}`);
+  const q = `SELECT DISTINCT ?p ?c WHERE { ?s a <${GSI_T}> ; ?p ?o . ?o a ?c FILTER(?p != ${RDF_T}) }`;
+  const want = new Set(((await j(await c.post("/api/query", { json: { query: q, size: 2000 } }))).rows ?? []).map((x) => x[0].iri + " " + x[1].iri));
+  const got = new Set((r.out ?? []).map((x) => x.p.iri + " " + x.c.iri));
+  check(eq(got, want), `gvsi: schema lists every out link by predicate and target class ${got.size} want ${want.size} ${pyrepr([...want].filter((x) => !got.has(x)).slice(0, 3))}`);
+  check((r.in ?? []).every((x) => x.c && x.p) && (r.out ?? []).every((x) => x.cn > 0), "gvsi: schema relation rows carry the class instance counts");
+  const cl = await j(await c.get("/api/graph/classes", { params: { size: 1 } }));
+  check(r.classes === cl.all, `gvsi: schema counts all classes ${r.classes} ${cl.all}`);
+  r = await j(await c.get("/api/graph/insts", { params: { iri: GSI_T, size: 50 } }));
+  const deg = r.rows.map((x) => x.out + x.in);
+  check(r.total === nt && r.all === nt && r.rows.length === 50 && eq(deg, sorted(deg, undefined, true)), `gvsi: insts pages 50 of ${nt} sorted by links ${r.total} ${r.rows.length}`);
+  const x0 = r.rows[0].x.iri;
+  const io = await G.count(`SELECT (COUNT(*) AS ?n) WHERE { <${x0}> ?p ?o FILTER(isIRI(?o) && ?p != ${RDF_T}) }`);
+  const ii = await G.count(`SELECT (COUNT(*) AS ?n) WHERE { ?s ?p <${x0}> }`);
+  check(r.rows[0].out === io && r.rows[0].in === ii, `gvsi: insts out and in match SPARQL ${r.rows[0].out}/${r.rows[0].in} want ${io}/${ii}`);
+  const r2 = await j(await c.get("/api/graph/insts", { params: { iri: GSI_T, size: 50, off: 50 } }));
+  check(r2.rows.length === 50 && !r2.rows.some((x) => r.rows.some((y) => y.x.iri === x.x.iri)), "gvsi: the second page holds the next 50 instances");
+  const ti = await G.count(`SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s a <${GSI_T}> OPTIONAL { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } FILTER(CONTAINS(LCASE(STR(?s)), "t-11") || CONTAINS(LCASE(COALESCE(?l, "")), "t-11")) }`);
+  r = await j(await c.get("/api/graph/insts", { params: { iri: GSI_T, size: 50, text: "T-11" } }));
+  check(r.total === ti && ti > 0 && r.total < nt, `gvsi: insts filters by ID or title on the server ${r.total} want ${ti}`);
+  r = await j(await c.get("/api/graph/insts", { params: { iri: GSI_T, size: 5, sort: "id" } }));
+  const ids = r.rows.map((x) => x.x.iri);
+  check(eq(ids, sorted(ids)), `gvsi: insts sorts by ID ${pyrepr(ids)}`);
+  const fs_ = await j(await c.get("/api/graph/facet", { params: { iri: GSI_T } }));
+  check((fs_.rows ?? []).some((x) => x.p.iri === GSI_A) && fs_.rows.every((x) => x.nv >= 2 && x.n > 1), `gvsi: facets list low-cardinality predicates ${pyrepr((fs_.rows ?? []).map((x) => [x.p.qname, x.nv]))}`);
+  const fv = await j(await c.get("/api/graph/facet", { params: { iri: GSI_T, p: GSI_A, size: 5 } }));
+  const v0 = fv.rows[0];
+  const vn = await G.count(`SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s a <${GSI_T}> ; <${GSI_A}> <${v0.o.iri}> }`);
+  check(fv.total >= 2 && v0.n === vn, `gvsi: facet values count instances per value ${v0.n} want ${vn}`);
+  r = await j(await c.get("/api/graph/insts", { params: { iri: GSI_T, size: 50, f: [GSI_A + " " + v0.k] } }));
+  check(r.total === vn, `gvsi: a facet filter narrows the instances ${r.total} want ${vn}`);
+  const ft = await j(await c.get("/api/graph/facet", { params: { iri: GSI_T, p: GSI_A, text: "feature 0", size: 50 } }));
+  check(ft.total > 0 && ft.total < fv.total && ft.rows.every((x) => termNameP(x.o).toLowerCase().includes("feature 0")), `gvsi: facet values filter by text ${ft.total} of ${fv.total}`);
+  return { nt, vn };
+}
+
+function termNameP(t) { return t.kind === "iri" ? t.label || t.iri : String(t.value); }
+
+async function gsi_schema(browser, G, theme, w, h, want) {
+  const [ctx, pg, errs] = await gv_ctx(browser, G.base, w, h, theme);
+  const tag = `gvsi schema ${theme} ${w}`;
+  const nw = w < 820;
+  const si = async () => (await gv_st(pg)).si || {};
+  try {
+    await gv_open(pg, G.base, "/graph");
+    let st = await gv_st(pg);
+    check(st.mode === "s" && st.focus === GSI_T && (await pg.locator(".gv-modes [data-mode=s].on").count()) === 1, `${tag}: Graph opens in Schema on the largest class ${st.mode} ${st.focus}`);
+    const nodes = await pg.$$eval(".gv-sx .gv-sn", "els => els.map((e) => e.dataset.cls)");
+    check(nodes.includes(GSI_T) && nodes.includes(GV_FW + "Feature") && nodes.length >= 5, `${tag}: the class graph draws the class and its linked classes ${nodes.length}`);
+    if (!nw) {
+      const cnt = await pg.innerText("#gvcnt");
+      check(/^\d+ of \d+ classes$/.test(cnt), `${tag}: the header counts drawn classes ${pyrepr(cnt)}`);
+    }
+    const tabs = await pg.$$eval(".gv-stabs [data-stab]", "els => els.map((e) => [e.dataset.stab, e.classList.contains('on'), e.textContent])");
+    check(eq(tabs.map((t) => t[0]), ["details", "inst"]) && tabs[1][1] && tabs[1][2].includes(want.nt.toLocaleString("en-US")), `${tag}: Details and Instances tabs, Instances open with the count ${pyrepr(tabs)}`);
+    let s = await si();
+    check(s.rows?.length === 50 && s.total === want.nt, `${tag}: the Instances tab shows 50 of ${want.nt} ${s.rows?.length} ${s.total}`);
+    const ft = await pg.innerText("#gvift");
+    check(ft.includes(`1–50 of ${want.nt.toLocaleString("en-US")}`), `${tag}: the footer pages the instances ${pyrepr(ft)}`);
+    await gv_do(pg, () => pg.click("#gvift [data-ipg='1']"));
+    s = await si();
+    check(s.page === 1 && (await pg.innerText("#gvift")).includes("51–100"), `${tag}: Next pages on the server ${s.page}`);
+    await gv_do(pg, () => pg.fill("[data-ifilter]", "T-11"));
+    s = await si();
+    check(s.total > 0 && s.total < want.nt && s.page === 0, `${tag}: the filter narrows the instance list ${s.total}`);
+    await gv_do(pg, () => pg.fill("[data-ifilter]", ""));
+    if (nw) {
+      await pg.click("#gvichips [data-fp='']");
+      await gv_do(pg, () => pg.click(`.gv-fm [data-fpp='${GSI_A}']`));
+    } else {
+      await gv_do(pg, () => pg.click(`#gvichips [data-fp='${GSI_A}']`));
+    }
+    const vals = await pg.$$eval(".gv-fm [data-fv]", "els => els.length");
+    check(vals > 0, `${tag}: a facet chip lists values ${vals}`);
+    await gv_do(pg, () => pg.click(".gv-fm [data-fv='0']"));
+    s = await si();
+    const chip = await pg.$$eval("#gvichips .gv-fch.on", "els => els.map((e) => e.textContent)");
+    check(s.total === want.vn && s.f.length === 1 && chip.length === 1, `${tag}: picking a value filters and shows an active chip ${s.total} want ${want.vn} ${pyrepr(chip)}`);
+    await gv_do(pg, () => pg.click("#gvichips [data-fx='0']"));
+    s = await si();
+    check(s.total === want.nt && !s.f.length, `${tag}: removing the chip clears the filter ${s.total}`);
+    const row = s.rows[1];
+    await gv_do(pg, () => pg.click(`[data-irow='${row}']`));
+    const acts = await pg.$$eval(`[data-irow='${row}'] button`, "els => els.map((e) => e.textContent)");
+    check(eq(acts, ["Focus"]), `${tag}: a selected row offers only Focus ${pyrepr(acts)}`);
+    const fit = await pg.evaluate(GV_FIT_JS);
+    check(fit.sw <= fit.w && !truthy(fit.over), `${tag}: nothing overflows ${pyrepr(fit)}`);
+    await pg.screenshot({ path: path.join(SHOTS, "gvsi", `schema-${w}-${theme}.png`) });
+    if (w === 1440) {
+      const res = await pg.evaluate(WB_CONTRAST_JS);
+      check(res.n > 0 && !truthy(res.fails), `${tag}: text meets WCAG AA ${pyrepr(res.fails.slice(0, 4))}`);
+    }
+    await gv_do(pg, () => pg.click(`[data-irow='${row}'] [data-ifocus]`));
+    st = await gv_st(pg);
+    check(st.mode === "i" && st.focus === row && pg.url().includes("mode=i"), `${tag}: Focus opens Instance mode on the row ${st.mode} ${st.focus}`);
+    await pg.goBack();
+    await gv_wait(pg, -1);
+    st = await gv_st(pg);
+    check(st.mode === "s" && st.focus === GSI_T, `${tag}: Back returns to the schema ${st.mode} ${st.focus}`);
+    check((await pg.locator(".gv-search input").count()) === 1 && (await pg.getAttribute(".gv-search input", "placeholder")) === "Find class or instance", `${tag}: one search box finds classes or instances`);
+    await gv_do(pg, () => pg.fill(".gv-search input", "clk_ramp_st"));
+    await gv_do(pg, () => pg.click(`.gv-res [data-pick='${GV_STEP}']`));
+    st = await gv_st(pg);
+    check(st.mode === "i" && st.focus === GV_STEP, `${tag}: picking an instance from search opens Instance mode ${st.mode} ${st.focus}`);
+    const fc = GV_FW + "Feature";
+    await pg.route("**/api/search?*", (route) => route.fulfill({ json: { total: 1, page: 1, size: 5, items: [{ iri: fc, qname: "fw:Feature", label: "Feature", types: [], has_instances: true }] } }));
+    await gv_do(pg, () => pg.fill(".gv-search input", "Feature"));
+    await pg.unroute("**/api/search?*");
+    await gv_do(pg, () => pg.click(`.gv-res [data-pick='${fc}']`));
+    st = await gv_st(pg);
+    check(st.mode === "s" && st.focus === fc, `${tag}: picking a class from search opens Schema mode ${st.mode} ${st.focus}`);
+    await pg.goBack();
+    await gv_wait(pg, -1);
+    await pg.goBack();
+    await gv_wait(pg, -1);
+    await gv_do(pg, () => pg.click("[data-stab='details']"));
+    const det = await pg.$$eval("#gvsbody .gv-rr[data-cls]", "els => els.map((e) => e.dataset.cls)");
+    check(det.includes(GV_FW + "Feature"), `${tag}: Details lists linked classes ${det.length}`);
+    await gv_do(pg, () => pg.click(`.gv-sx .gv-sn[data-cls='${GV_FW}Feature']`));
+    st = await gv_st(pg);
+    check(st.mode === "s" && st.focus === GV_FW + "Feature", `${tag}: one click on a class node focuses it ${st.focus}`);
+    check(!truthy(errs), `${tag}: no page errors ${pyrepr(errs.slice(0, 3))}`);
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function gsi_inst(browser, G, theme, w, h) {
+  const [ctx, pg, errs] = await gv_ctx(browser, G.base, w, h, theme);
+  const tag = `gvsi instance ${theme} ${w}`;
+  const nw = w < 820, per = nw ? 3 : 4;
+  const SA = "out http://www.w3.org/2000/01/rdf-schema#seeAlso";
+  const box = (k) => `[data-gk='${k}']`;
+  const ig = async () => ((await gv_st(pg)).si || {}).groups || [];
+  try {
+    await gv_open(pg, G.base, "/graph?" + urlencode({ iri: GV_F }));
+    let st = await gv_st(pg);
+    check(st.mode === "i" && st.focus === GV_F, `${tag}: an instance link opens Instance mode ${st.mode}`);
+    let gs = await ig();
+    const byk = Object.fromEntries(gs.map((g) => [g.key, g]));
+    check(eq(Object.fromEntries(gs.map((g) => [g.key, g.n])), GV_HOOD), `${tag}: link groups follow the predicates with counts ${pyrepr(gs.map((g) => [g.key, g.n]))}`);
+    check(byk[SA]?.st === "open" && byk[SA].rows.length === per && byk["in https://example.org/fw/affects"]?.st === "closed" && byk["out https://example.org/fw/partOf"]?.st === "flat", `${tag}: the first big out group opens with ${per} rows, in groups stay collapsed, single links draw as nodes ${pyrepr(gs.map((g) => [g.key, g.st, g.rows.length]))}`);
+    const rows = await pg.$$eval(`${box(SA)} [data-go2]`, "els => els.length");
+    check(rows === per, `${tag}: the open box draws ${per} rows ${rows}`);
+    await gv_do(pg, () => pg.click(`${box(SA)} [data-gpg='1']`));
+    gs = await ig();
+    const sa = gs.find((g) => g.key === SA);
+    check(sa.page === 1 && sa.rows.length === per && sa.rows[0] !== byk[SA].rows[0], `${tag}: the box pager loads the next rows ${pyrepr(sa)}`);
+    await pg.fill(`${box(SA)} [data-gtx]`, "doc 4");
+    await pg.waitForFunction(`() => (window.__gv.si.groups.find((g) => g.key === '${SA}') || {}).rows.length === 1`);
+    await gv_wait(pg, -1);
+    gs = await ig();
+    check(eq(gs.find((g) => g.key === SA).rows, [GV_M + "source/doc-40"]), `${tag}: the box filter searches on the server ${pyrepr(gs.find((g) => g.key === SA).rows)}`);
+    await gv_do(pg, () => pg.fill(`${box(SA)} [data-gtx]`, ""));
+    if (!nw) {
+      await gv_do(pg, () => pg.click(`${box(SA)} [data-gtog]`));
+      gs = await ig();
+      check(gs.find((g) => g.key === SA).st === "closed", `${tag}: ^ collapses the box`);
+      await gv_do(pg, () => pg.click(`.gv-sx [data-gtog='${SA}']`));
+      const pnl = await pg.$$eval("#gvpanel .gv-rr[data-gk]", "els => els.map((e) => e.dataset.gk)");
+      check(pnl.length === Object.keys(GV_HOOD).length, `${tag}: the panel lists every group ${pnl.length}`);
+    }
+    const fit = await pg.evaluate(GV_FIT_JS);
+    check(fit.sw <= fit.w && !truthy(fit.over), `${tag}: nothing overflows ${pyrepr(fit)}`);
+    await pg.screenshot({ path: path.join(SHOTS, "gvsi", `instance-${w}-${theme}.png`) });
+    if (w === 1440) {
+      const res = await pg.evaluate(WB_CONTRAST_JS);
+      check(res.n > 0 && !truthy(res.fails), `${tag}: text meets WCAG AA ${pyrepr(res.fails.slice(0, 4))}`);
+    }
+    const first = (await ig()).find((g) => g.key === SA).rows[0];
+    await gv_do(pg, () => pg.click(`${box(SA)} [data-go2='${first}']`));
+    st = await gv_st(pg);
+    check(st.mode === "i" && st.focus === first, `${tag}: clicking a row takes the next hop ${st.focus}`);
+    await pg.goBack();
+    await gv_wait(pg, -1);
+    check((await gv_st(pg)).focus === GV_F, `${tag}: Back returns to the previous instance`);
+    await gv_do(pg, () => pg.click(nw ? ".gv-ifk[data-scls]" : ".gv-sx .gv-sn[data-scls]"));
+    st = await gv_st(pg);
+    check(st.mode === "s" && st.focus === GV_FW + "Feature", `${tag}: the type node jumps to the class in Schema ${st.mode} ${st.focus}`);
+    await pg.click(".gv-vis");
+    const vis = await pg.$$eval(".wb-menu.vis .wb-ms", "els => els.map((e) => e.textContent)");
+    check(vis.includes("Schema") && vis.includes("Instance"), `${tag}: Visited lists Schema and Instance stops ${pyrepr(vis.slice(0, 4))}`);
+    check(!truthy(errs), `${tag}: no page errors ${pyrepr(errs.slice(0, 3))}`);
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function g_gvsi(G) {
+  const d = path.join(SHOTS, "gvsi");
+  rmtree(d);
+  makedirs(d);
+  const want = await gsi_api(G);
+  const browser = await launch();
+  try {
+    const jobs = [];
+    for (const [th, [w, h]] of [["dark", [1440, 900]], ["light", [1440, 900]], ["dark", [1024, 768]], ["dark", [390, 844]], ["light", [390, 844]]]) jobs.push(gsi_schema(browser, G, th, w, h, want), gsi_inst(browser, G, th, w, h));
+    const res = await Promise.allSettled(jobs);
+    for (const r of res) if (r.status === "rejected") check(false, `gvsi raised ${errmsg(r.reason)}`);
+  } finally {
+    await browser.close();
+  }
+}
+
 async function run_gview(groups, db, port) {
   const G = new GView(db, port);
   try {
@@ -6480,7 +6691,7 @@ async function run_gview(groups, db, port) {
     console.log(`gview setup ${(mono() - t).toFixed(1)}s, server ${G.base}, empty ${G.ebase}`);
     for (const g of groups) {
       t = mono();
-      await { gview: g_gview, gvnav: g_gvnav, gvtype: g_gvtype }[g](G);
+      await { gview: g_gview, gvnav: g_gvnav, gvtype: g_gvtype, gvsi: g_gvsi }[g](G);
       console.log(`group ${g} ${(mono() - t).toFixed(1)}s`);
     }
   } finally {
@@ -6873,9 +7084,9 @@ async function g_gvscale(G) {
     try {
       times["first load, no focus"] = await gvs_go(pg, G, "/graph");
       let st = await gv_st(pg);
-      check(truthy(st.focus) && truthy(st.groups), `gvscale: first load picks a focus and draws its groups ${pyrepr(st.focus)}`);
+      check(st.mode === "s" && truthy(st.focus) && truthy(st.si?.rows), `gvscale: first load opens Schema on a class with its instances ${pyrepr(st.focus)}`);
       for (const [name, u] of [["open class hub", hub], ["open status hub", st1], ["open person", person], ["open ticket", tk]]) {
-        times[name] = await gvs_go(pg, G, "/graph?iri=" + quote(u, ""));
+        times[name] = await gvs_go(pg, G, "/graph?" + urlencode({ iri: u, mode: "a" }));
         st = await gv_st(pg);
         if (u === hub) {
           const g = {};

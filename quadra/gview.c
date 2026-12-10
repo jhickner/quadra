@@ -619,3 +619,299 @@ qj *quadra_gv_uses(quadra_ctx *x, const char *iri, const char *text, long long o
   quadra_qcache_put(x->app, pk, out);
   return out;
 }
+
+#define GV_SUB "http://www.w3.org/2000/01/rdf-schema#subClassOf"
+#define GV_SAMPLE 5000
+#define GV_ICAP 100000
+#define GV_FMAX 60
+
+static long long cls_n(quadra_ctx *x, const char *g, long long v, const char *iri) {
+  qj *e;
+  QJ_EACH(i, e, all_classes(x, g, v)) if (!strcmp(S_(qj_gs(qj_get(e, "c"), "iri")), iri)) return qj_gi(e, "n", 0);
+  return 0;
+}
+
+static qj *cls_list(quadra_ctx *x, const qj *rows, const char *g, long long v, const qj *lab) {
+  qj *out = qj_arr(A_), *r;
+  QJ_EACH(i, r, rows) {
+    const char *c = qj_gs(r, "c");
+    if (!c || c[0] != '<') continue;
+    qj *e = qj_obj(A_);
+    qj_set(e, "c", quadra_term_view(x, c, lab));
+    qj_set(e, "n", qj_int(A_, cls_n(x, g, v, quadra_iri_of(A_, c))));
+    qj_push(out, e);
+  }
+  return out;
+}
+
+static qj *rel_list(quadra_ctx *x, const qj *rows, const char *g, long long v, const qj *lab) {
+  qj *out = qj_arr(A_), *r;
+  QJ_EACH(i, r, rows) {
+    qj *e = qj_obj(A_);
+    qj_set(e, "p", quadra_term_view(x, qj_gs(r, "p"), lab));
+    qj_set(e, "c", qj_gs(r, "c") ? quadra_term_view(x, qj_gs(r, "c"), lab) : qj_null(A_));
+    qj_set(e, "n", qj_int(A_, qj_gi(r, "n", 0)));
+    qj_set(e, "cn", qj_gs(r, "c") ? qj_int(A_, cls_n(x, g, v, quadra_iri_of(A_, qj_gs(r, "c")))) : qj_null(A_));
+    qj_push(out, e);
+  }
+  return out;
+}
+
+static const char *inst_set(quadra_ctx *x, quadra_params *p, const char *src, const char *g, long long t, long long ty, long long cap) {
+  return quadra_printf(A_, "select distinct q.s from %s q where q.p = %s and q.o = %s and q.g in %s limit %lld", src, quadra_param(p, quadra_i(x, ty)), quadra_param(p, quadra_i(x, t)), g,
+                       cap);
+}
+
+qj *quadra_gv_schema(quadra_ctx *x, const char *iri, const qj *person, long long v) {
+  const char *g = vis_gids(x, person);
+  const char *key = ckey(x, "schema", g, v, iri ? iri : "");
+  qj *hit = quadra_qcache_get(x->app, key, A_);
+  if (hit) return hit;
+  qj *o = qj_obj(A_);
+  long long t = quadra_tid(x, iri ? iri : ""), ty = quadra_tid(x, GV_TYPE), sb = quadra_tid(x, GV_SUB);
+  qj_set(o, "iri", iri ? qj_str(A_, iri) : qj_null(A_));
+  qj_set(o, "classes", qj_int(A_, qj_len(all_classes(x, g, v))));
+  qj_set(o, "n", qj_int(A_, iri ? cls_n(x, g, v, iri) : 0));
+  qj *E = qj_arr(A_);
+  qj_set(o, "sup", E);
+  qj_set(o, "sub", qj_arr(A_));
+  qj_set(o, "out", qj_arr(A_));
+  qj_set(o, "in", qj_arr(A_));
+  qj_set(o, "props", qj_arr(A_));
+  qj_set(o, "sampled", qj_bool(A_, 0));
+  if (t < 0 || ty < 0) {
+    qj *lab = quadra_labels(x, qj_arr(A_));
+    qj_set(o, "cls", iri ? quadra_term_view(x, quadra_printf(A_, "<%s>", iri), lab) : qj_null(A_));
+    return o;
+  }
+  const char *src = quadra_qsrc(x, v);
+  quadra_params p = {.a = A_};
+  const char *is = inst_set(x, &p, src, g, t, ty, GV_SAMPLE);
+  const char *pty = quadra_param(&p, quadra_i(x, ty));
+  qj *outr = quadra_qp(x,
+                       quadra_printf(A_,
+                                     "with i as materialized (%s) select sp_ntid(z.p) as p, sp_ntid(z.c) as c, z.n from (select q.p, c.o as c, count(distinct q.s) as n from i join %s q on q.s = i.s "
+                                     "and q.g in %s and q.p <> %s join %s c on c.s = q.o and c.p = %s and c.g in %s join term k on k.id = c.o where k.kind = 1 group by q.p, c.o) z "
+                                     "order by z.n desc limit 200",
+                                     is, src, g, pty, src, pty, g),
+                       &p);
+  quadra_params p2 = {.a = A_};
+  is = inst_set(x, &p2, src, g, t, ty, GV_SAMPLE);
+  pty = quadra_param(&p2, quadra_i(x, ty));
+  qj *inr = quadra_qp(x,
+                      quadra_printf(A_,
+                                    "with i as materialized (%s) select sp_ntid(z.p) as p, sp_ntid(z.c) as c, z.n from (select q.p, c.o as c, count(distinct q.o) as n from i join %s q on q.o = i.s "
+                                    "and q.g in %s and q.p <> %s join %s c on c.s = q.s and c.p = %s and c.g in %s join term k on k.id = c.o where k.kind = 1 group by q.p, c.o) z "
+                                    "order by z.n desc limit 200",
+                                    is, src, g, pty, src, pty, g),
+                      &p2);
+  quadra_params p3 = {.a = A_};
+  is = inst_set(x, &p3, src, g, t, ty, GV_SAMPLE);
+  qj *pr = quadra_qp(x,
+                     quadra_printf(A_,
+                                   "with i as materialized (%s) select sp_ntid(z.p) as p, z.n, (select count(*) from i) as ni from (select q.p, count(distinct q.s) as n from i join %s q on q.s = i.s "
+                                   "and q.g in %s join term k on k.id = q.o where k.kind = 3 group by q.p) z order by z.n desc limit 200",
+                                   is, src, g),
+                     &p3);
+  qj *sup = qj_arr(A_), *sub = qj_arr(A_);
+  if (sb >= 0) {
+    quadra_params p4 = {.a = A_};
+    const char *ps = quadra_param(&p4, quadra_i(x, sb)), *pt = quadra_param(&p4, quadra_i(x, t));
+    sup = quadra_qp(x, quadra_printf(A_, "select distinct sp_ntid(q.o) as c from %s q where q.s = %s and q.p = %s and q.g in %s and q.o <> q.s limit 50", src, pt, ps, g), &p4);
+    quadra_params p5 = {.a = A_};
+    ps = quadra_param(&p5, quadra_i(x, sb));
+    pt = quadra_param(&p5, quadra_i(x, t));
+    sub = quadra_qp(x, quadra_printf(A_, "select distinct sp_ntid(q.s) as c from %s q where q.o = %s and q.p = %s and q.g in %s and q.o <> q.s limit 50", src, pt, ps, g), &p5);
+  }
+  qj *iris = qj_arr(A_), *r;
+  qj_push(iris, qj_str(A_, iri));
+  QJ_EACH(i, r, outr) {
+    push_iri(x, iris, qj_gs(r, "p"));
+    push_iri(x, iris, qj_gs(r, "c"));
+  }
+  QJ_EACH(i, r, inr) {
+    push_iri(x, iris, qj_gs(r, "p"));
+    push_iri(x, iris, qj_gs(r, "c"));
+  }
+  QJ_EACH(i, r, pr) push_iri(x, iris, qj_gs(r, "p"));
+  QJ_EACH(i, r, sup) push_iri(x, iris, qj_gs(r, "c"));
+  QJ_EACH(i, r, sub) push_iri(x, iris, qj_gs(r, "c"));
+  qj *lab = quadra_labels(x, iris);
+  qj_set(o, "cls", quadra_term_view(x, quadra_printf(A_, "<%s>", iri), lab));
+  qj_set(o, "sup", cls_list(x, sup, g, v, lab));
+  qj_set(o, "sub", cls_list(x, sub, g, v, lab));
+  qj_set(o, "out", rel_list(x, outr, g, v, lab));
+  qj_set(o, "in", rel_list(x, inr, g, v, lab));
+  qj *pa = qj_get(o, "props");
+  long long ni = 0;
+  QJ_EACH(i, r, pr) {
+    ni = qj_gi(r, "ni", 0);
+    qj *e = qj_obj(A_);
+    qj_set(e, "p", quadra_term_view(x, qj_gs(r, "p"), lab));
+    qj_set(e, "n", qj_int(A_, qj_gi(r, "n", 0)));
+    qj_push(pa, e);
+  }
+  qj_set(o, "sampled", qj_bool(A_, ni >= GV_SAMPLE || qj_gi(o, "n", 0) > GV_SAMPLE));
+  quadra_qcache_put(x->app, key, o);
+  return o;
+}
+
+static const char *facet_where(quadra_ctx *x, quadra_params *p, const char *src, const char *g, const qj *f) {
+  quadra_buf b = {0};
+  qj *i;
+  QJ_EACH(k, i, f) {
+    const char *s = qj_s(i), *sp = s ? strchr(s, ' ') : 0;
+    if (!sp) continue;
+    long long pid = quadra_tid(x, quadra_strndup(A_, s, (size_t)(sp - s)));
+    char *e;
+    long long oid = strtoll(sp + 1, &e, 10);
+    if (pid < 0 || *e) {
+      quadra_buf_put(&b, " and false");
+      continue;
+    }
+    quadra_buf_printf(&b, " and exists (select 1 from %s f where f.s = q.s and f.p = %s and f.o = %s and f.g in %s)", src, quadra_param(p, quadra_i(x, pid)), quadra_param(p, quadra_i(x, oid)), g);
+  }
+  return b.n ? quadra_buf_take(&b, A_) : "";
+}
+
+static const char *text_where(quadra_ctx *x, quadra_params *p, const char *src, const char *g, const char *text) {
+  if (!text || !*text) return "";
+  const char *ptx = quadra_param(p, lower(x, text)), *plb = quadra_param(p, quadra_i(x, quadra_tid(x, GV_LABEL)));
+  return quadra_printf(A_,
+                       " and (strpos(lower((select lex from term where id = q.s)), %s) > 0 or exists (select 1 from %s l join term lt on lt.id = l.o where l.s = q.s and l.p = %s "
+                       "and l.g in %s and strpos(lower(lt.lex), %s) > 0))",
+                       ptx, src, plb, g, ptx);
+}
+
+qj *quadra_gv_insts(quadra_ctx *x, const char *iri, const char *text, const char *sort, const qj *f, long long off, long long size, const qj *person, long long v) {
+  const char *g = vis_gids(x, person);
+  if (size < 1) size = 1;
+  if (size > 200) size = 200;
+  if (off < 0) off = 0;
+  int deg = !sort || strcmp(sort, "id");
+  const char *key = ckey(x, "insts", g, v, quadra_printf(A_, "%s\x1e%s\x1e%d\x1e%s\x1e%lld\x1e%lld", iri ? iri : "", text ? text : "", deg, join_list(x, f), off, size));
+  qj *hit = quadra_qcache_get(x->app, key, A_);
+  if (hit) return hit;
+  qj *out = qj_obj(A_), *rows = qj_arr(A_);
+  qj_set(out, "rows", rows);
+  qj_set(out, "total", qj_int(A_, 0));
+  qj_set(out, "capped", qj_bool(A_, 0));
+  qj_set(out, "off", qj_int(A_, off));
+  qj_set(out, "size", qj_int(A_, size));
+  qj_set(out, "all", qj_int(A_, iri ? cls_n(x, g, v, iri) : 0));
+  long long t = quadra_tid(x, iri ? iri : ""), ty = quadra_tid(x, GV_TYPE);
+  if (t < 0 || ty < 0) return out;
+  const char *src = quadra_qsrc(x, v);
+  quadra_params p = {.a = A_};
+  const char *pty = quadra_param(&p, quadra_i(x, ty)), *pt = quadra_param(&p, quadra_i(x, t));
+  const char *w = quadra_printf(A_, "%s%s", text_where(x, &p, src, g, text), facet_where(x, &p, src, g, f));
+  const char *dg = quadra_printf(A_,
+                                 "(select count(*) from %s e join term k on k.id = e.o where e.s = r.s and e.g in %s and e.p <> %s and k.kind = 1) as o, "
+                                 "(select count(*) from %s e where e.o = r.s and e.g in %s) as n",
+                                 src, g, pty, src, g);
+  const char *list = deg ? quadra_printf(A_, "select d.s, d.o, d.n from (select r.s, %s from i r) d join term xt on xt.id = d.s "
+                                             "order by d.o + d.n desc, xt.lex collate \"C\" limit %lld offset %lld",
+                                         dg, size, off)
+                         : quadra_printf(A_, "select r.s, %s from (select i.s from i join term xt on xt.id = i.s order by xt.lex collate \"C\" limit %lld offset %lld) r", dg, size, off);
+  qj *res = quadra_qp(x,
+                      quadra_printf(A_,
+                                    "with i as materialized (select distinct q.s from %s q where q.p = %s and q.o = %s and q.g in %s%s limit %d) "
+                                    "select sp_ntid(z.s) as s, z.o, z.n, tt.total, (select lt.lex from %s l join term lp on lp.id = l.p join term lt on lt.id = l.o where l.s = z.s "
+                                    "and l.g in %s and lt.kind = 3 and lp.lex ~* '[/#:](title|summary|subject|headline|name)$' order by lp.lex limit 1) as title "
+                                    "from (select count(*) as total from i) tt left join (%s) z on true",
+                                    src, pty, pt, g, w, GV_ICAP + 1, src, g, list),
+                      &p);
+  qj *r, *iris = qj_arr(A_);
+  QJ_EACH(i, r, res) push_iri(x, iris, qj_gs(r, "s"));
+  qj *lab = quadra_labels(x, iris);
+  long long total = 0;
+  QJ_EACH(i, r, res) {
+    total = qj_gi(r, "total", 0);
+    if (!qj_gs(r, "s")) continue;
+    qj *e = qj_obj(A_);
+    qj_set(e, "x", quadra_term_view(x, qj_gs(r, "s"), lab));
+    qj_set(e, "out", qj_int(A_, qj_gi(r, "o", 0)));
+    qj_set(e, "in", qj_int(A_, qj_gi(r, "n", 0)));
+    qj_set(e, "title", qj_gs(r, "title") ? qj_str(A_, qj_gs(r, "title")) : qj_null(A_));
+    qj_push(rows, e);
+  }
+  qj_set(out, "total", qj_int(A_, total > GV_ICAP ? GV_ICAP : total));
+  qj_set(out, "capped", qj_bool(A_, total > GV_ICAP));
+  quadra_qcache_put(x->app, key, out);
+  return out;
+}
+
+qj *quadra_gv_facet(quadra_ctx *x, const char *iri, const char *pred, const char *text, long long off, long long size, const qj *person, long long v) {
+  const char *g = vis_gids(x, person);
+  if (size < 1) size = 1;
+  if (size > 200) size = 200;
+  if (off < 0) off = 0;
+  const char *key = ckey(x, "facet", g, v, quadra_printf(A_, "%s\x1e%s\x1e%s\x1e%lld\x1e%lld", iri ? iri : "", pred ? pred : "", text ? text : "", off, size));
+  qj *hit = quadra_qcache_get(x->app, key, A_);
+  if (hit) return hit;
+  qj *out = qj_obj(A_), *rows = qj_arr(A_);
+  qj_set(out, "rows", rows);
+  qj_set(out, "total", qj_int(A_, 0));
+  long long t = quadra_tid(x, iri ? iri : ""), ty = quadra_tid(x, GV_TYPE);
+  if (t < 0 || ty < 0) return out;
+  const char *src = quadra_qsrc(x, v);
+  quadra_params p = {.a = A_};
+  const char *is = inst_set(x, &p, src, g, t, ty, pred && *pred ? GV_ICAP : GV_SAMPLE);
+  qj *res;
+  if (!pred || !*pred) {
+    const char *pty = quadra_param(&p, quadra_i(x, ty));
+    res = quadra_qp(x,
+                    quadra_printf(A_,
+                                  "with i as materialized (%s) select sp_ntid(z.p) as p, z.nv, z.n from (select q.p, count(distinct q.o) as nv, count(distinct q.s) as n from i join %s q on q.s = i.s "
+                                  "and q.g in %s and q.p <> %s join term k on k.id = q.o where k.kind in (1, 3) group by q.p) z where z.nv between 2 and %d and z.n > 1 order by z.n desc, z.nv limit 12",
+                                  is, src, g, pty, GV_FMAX),
+                    &p);
+  } else {
+    long long pid = quadra_tid(x, pred);
+    if (pid < 0) return out;
+    const char *pp = quadra_param(&p, quadra_i(x, pid));
+    const char *tw = "";
+    if (text && *text) {
+      const char *ptx = quadra_param(&p, lower(x, text)), *plb = quadra_param(&p, quadra_i(x, quadra_tid(x, GV_LABEL)));
+      tw = quadra_printf(A_,
+                         " where strpos(lower(ot.lex), %s) > 0 or exists (select 1 from %s l join term lt on lt.id = l.o where l.s = z.o and l.p = %s and l.g in %s and strpos(lower(lt.lex), %s) > 0)",
+                         ptx, src, plb, g, ptx);
+    }
+    res = quadra_qp(x,
+                    quadra_printf(A_,
+                                  "with i as materialized (%s), v as materialized (select z.o, z.n from (select q.o, count(distinct q.s) as n from i join %s q on q.s = i.s and q.p = %s and q.g in %s "
+                                  "group by q.o) z join term ot on ot.id = z.o%s) "
+                                  "select sp_ntid(r.o) as o, r.o::text as k, r.n, tt.total from (select count(*) as total from v) tt left join "
+                                  "(select v.o, v.n from v join term ot on ot.id = v.o order by v.n desc, ot.lex collate \"C\" limit %lld offset %lld) r on true",
+                                  is, src, pp, g, tw, size, off),
+                    &p);
+  }
+  qj *r, *iris = qj_arr(A_);
+  QJ_EACH(i, r, res) {
+    push_iri(x, iris, qj_gs(r, "p"));
+    push_iri(x, iris, qj_gs(r, "o"));
+  }
+  qj *lab = quadra_labels(x, iris);
+  long long total = 0;
+  QJ_EACH(i, r, res) {
+    if (pred && *pred) {
+      total = qj_gi(r, "total", 0);
+      if (!qj_gs(r, "o")) continue;
+      qj *e = qj_obj(A_);
+      qj_set(e, "o", quadra_term_view(x, qj_gs(r, "o"), lab));
+      qj_set(e, "k", qj_str(A_, qj_gs(r, "k")));
+      qj_set(e, "n", qj_int(A_, qj_gi(r, "n", 0)));
+      qj_push(rows, e);
+    } else {
+      qj *e = qj_obj(A_);
+      qj_set(e, "p", quadra_term_view(x, qj_gs(r, "p"), lab));
+      qj_set(e, "nv", qj_int(A_, qj_gi(r, "nv", 0)));
+      qj_set(e, "n", qj_int(A_, qj_gi(r, "n", 0)));
+      qj_push(rows, e);
+      total++;
+    }
+  }
+  qj_set(out, "total", qj_int(A_, total));
+  quadra_qcache_put(x->app, key, out);
+  return out;
+}
