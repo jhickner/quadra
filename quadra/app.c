@@ -75,6 +75,13 @@ void quadra_qcache_clear(quadra_app *app) {
   q->nids = 0;
   q->ibytes = 0;
   pthread_mutex_unlock(&q->mu);
+  pthread_mutex_lock(&app->mu);
+  app->vis.gen++;
+  for (int i = 0; i < 8; i++) {
+    free(app->vis.e[i].arr);
+    memset(&app->vis.e[i], 0, sizeof app->vis.e[i]);
+  }
+  pthread_mutex_unlock(&app->mu);
 }
 
 int quadra_qcache_ids_page(quadra_app *app, const char *key, long long from, long long to, quadra_arena *a, quadra_idrows *out) {
@@ -131,13 +138,6 @@ void quadra_qcache_ids_put(quadra_app *app, const char *key, quadra_idrows *r) {
     *pp = 0;
   }
   pthread_mutex_unlock(&q->mu);
-  pthread_mutex_lock(&app->mu);
-  app->vis.gen++;
-  for (int i = 0; i < 8; i++) {
-    free(app->vis.e[i].arr);
-    memset(&app->vis.e[i], 0, sizeof app->vis.e[i]);
-  }
-  pthread_mutex_unlock(&app->mu);
 }
 
 qj *quadra_qcache_get(quadra_app *app, const char *key, quadra_arena *a) {

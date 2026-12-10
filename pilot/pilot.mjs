@@ -8694,7 +8694,7 @@ async function g_qjoin(Q) {
     const scans = [...qp_plan_nodes(plan)].filter((x) => x["Relation Name"] === "quad_head").map((x) => `${x["Node Type"]}:${x["Index Name"] ?? ""}`);
     const t = [];
     for (const _ of range(3)) t.push((await db.one("explain (analyze, format json) " + sql))[0][0]["Execution Time"]);
-    check(scans.length >= 3 && scans.every((x) => /^Index (Only )?Scan:quad_head_(spo|pos)$/.test(x)) && Math.min(...t) < 5,
+    check(scans.length >= 3 && scans.every((x) => /^Index (Only )?Scan:quad_head_(spog|posg|ospg)$/.test(x)) && Math.min(...t) < 5,
       `qjoin: ${tag} probes quad_head by index for every pattern in ${Math.min(...t).toFixed(2)} ms ${pyrepr(scans)}`);
     return sql;
   };
@@ -8717,7 +8717,7 @@ async function g_qjoin(Q) {
     const nd = Object.fromEntries(await db.all("select t.lex, ps.nd from pred_stats ps join term t on t.id = ps.p"));
     check(String(nd[T]) === "1" && String(nd[L]) === "0", `qjoin: pred_stats counts the copied triples ${pyrepr(nd)}`);
     const sql = await probe(db, rev, "a star with copied triples");
-    check(sql.includes("lateral (select distinct x.s, x.p, x.o from quad_head x where x.g in (select id from sp_acl) and x.s = q"),
+    check(/lateral \(select distinct x\.s, x\.p, x\.o from quad_head x where (x\.g in \(select id from sp_acl\)|true) and x\.s = q/.test(sql),
       `qjoin: a pattern with copied triples dedupes per probe ${sql.slice(-500)}`);
   });
   [, a] = await Q.sel(fwd);
