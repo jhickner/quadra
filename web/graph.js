@@ -122,7 +122,7 @@
       S.moved = false;
       draw();
     }
-    const sx = (p) => p.x * S.k + S.tx, sy = (p) => p.y * S.k + S.ty;
+    const sx = (p) => p.x * S.k + S.tx + (p.ox || 0), sy = (p) => p.y * S.k + S.ty + (p.oy || 0);
     function zoomAt(px, py, k) {
       k = Math.max(KMIN, Math.min(KMAX, k));
       S.tx = px - ((px - S.tx) / S.k) * k;
@@ -139,14 +139,22 @@
       }
       return best;
     }
-    function drawChip(p, x, y, c, col) {
-      cx.font = `600 12px "JetBrains Mono", ui-monospace, monospace`;
-      const a = p.chip, b = p.chip2 || '';
+    function drawChip(p, x, y, c, col, cbox, nbox) {
+      cx.font = `600 12px ${SANS}`;
+      const a = p.chip;
       const wa = cx.measureText(a).width;
-      cx.font = `400 12px Inter, system-ui, sans-serif`;
-      const wb = b ? cx.measureText(b).width + 6 : 0;
-      const w = wa + wb + 34, h = 24;
+      cx.font = `400 12px ${SANS}`;
+      const h = 24;
+      let b = '', w = wa + 34;
+      for (const t of [p.chip2, p.chip3]) {
+        const bt = t ? fitw(t, 220) : '';
+        if (!bt) continue;
+        const wt = wa + cx.measureText(bt).width + 40;
+        const r = [x - wt / 2 - 4, y - h / 2 - 4, x + wt / 2 + 4, y + h / 2 + 4];
+        if (![...[...cbox].filter(([q]) => q !== p).map(([, bq]) => bq), ...nbox].some((bq) => r[0] < bq[2] && r[2] > bq[0] && r[1] < bq[3] && r[3] > bq[1])) { b = bt; w = wt; break; }
+      }
       p.cw = w;
+      cbox.set(p, [x - w / 2, y - h / 2, x + w / 2, y + h / 2]);
       const x0 = x - w / 2, y0 = y - h / 2;
       cx.beginPath();
       cx.roundRect ? cx.roundRect(x0, y0, w, h, 12) : cx.rect(x0, y0, w, h);
@@ -157,11 +165,33 @@
       cx.fillStyle = col;
       cx.beginPath(); cx.roundRect ? cx.roundRect(x0 + 10, y - 4, 8, 8, 2) : cx.rect(x0 + 10, y - 4, 8, 8); cx.fill();
       cx.textBaseline = 'middle'; cx.textAlign = 'left';
-      cx.font = `600 12px "JetBrains Mono", ui-monospace, monospace`;
+      cx.font = `600 12px ${SANS}`;
       cx.fillStyle = c.text; cx.fillText(a, x0 + 24, y);
-      if (b) { cx.font = `400 12px Inter, system-ui, sans-serif`; cx.fillStyle = c.sub; cx.fillText(b, x0 + 30 + wa, y); }
+      if (b) { cx.font = `400 12px ${SANS}`; cx.fillStyle = c.sub; cx.fillText(b, x0 + 30 + wa, y); }
     }
-    function trunc(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+    const SANS = getComputedStyle(document.documentElement).getPropertyValue('--sans').trim() || 'system-ui, sans-serif';
+    const SEPS = /[\s\-_/:.#·,;]/;
+    function toks(s) { return String(s).match(/[^\s\-_/:.#·,;]+[\s\-_/:.#·,;]*|[\s\-_/:.#·,;]+/g) || []; }
+    function fitw(s, w) {
+      s = String(s || '');
+      if (cx.measureText(s).width <= w) return s;
+      let acc = '';
+      for (const t of toks(s)) { const nx = (acc + t).replace(/[\s\-_/:.#·,;]+$/, ''); if (cx.measureText(nx + '…').width > w) break; acc += t; }
+      acc = acc.replace(/[\s\-_/:.#·,;]+$/, '');
+      return acc ? acc + '…' : '';
+    }
+    function wrapw(s, w, max) {
+      const out = [];
+      let cur = '';
+      const ts = toks(s);
+      for (let i = 0; i < ts.length; i++) {
+        if (out.length === max - 1) { const rest = (cur + ts.slice(i).join('')).trim(); out.push(fitw(rest, w) || rest.slice(0, 12) + '…'); return out; }
+        if (cx.measureText((cur + ts[i]).trimEnd()).width <= w || !cur.trim()) { cur += ts[i]; continue; }
+        out.push(cur.trimEnd()); cur = ''; i--;
+      }
+      if (cur.trim()) out.push(cur.trimEnd());
+      return out;
+    }
     function draw() {
       const c = colors();
       const W = S.W, H = S.H;
@@ -170,6 +200,26 @@
       const near = focus ? adj.get(focus) : null;
       const on = (p) => !focus || p === focus || near.has(p);
       const vis = (x, y, m) => x > -m && y > -m && x < W + m && y < H + m;
+      const cbox = new Map();
+      cx.font = `600 12px ${SANS}`;
+      const hub = G.nodes.find((p) => p.big);
+      const nbox = G.nodes.filter((p) => !p.chip && vis(sx(p), sy(p), 40)).map((p) => { const rr = p.r + (p.big ? 6 : 2); return [sx(p) - rr, sy(p) - rr, sx(p) + rr, sy(p) + rr]; });
+      for (const p of G.nodes) {
+        if (!p.chip) continue;
+        p.ox = 0; p.oy = 0;
+        const w = cx.measureText(p.chip).width + 34;
+        const x = sx(p), y = sy(p);
+        if (!vis(x, y, 40)) continue;
+        let dx = x - (hub ? sx(hub) : W / 2), dy = y - (hub ? sy(hub) : H / 2);
+        const dl = Math.hypot(dx, dy) || 1;
+        dx /= dl; dy /= dl;
+        let r = null;
+        for (let i = 0; i < 8; i++) {
+          const q = [x + dx * i * 26 - w / 2 - 3, y + dy * i * 26 - 15, x + dx * i * 26 + w / 2 + 3, y + dy * i * 26 + 15];
+          if (![...cbox.values(), ...nbox].some((o) => q[0] < o[2] && q[2] > o[0] && q[1] < o[3] && q[3] > o[1])) { r = q; p.ox = dx * i * 26; p.oy = dy * i * 26; break; }
+        }
+        cbox.set(p, r || [x - w / 2 - 3, y - 15, x + w / 2 + 3, y + 15]);
+      }
       const shown = G.nodes.filter((p) => vis(sx(p), sy(p), 40));
       cx.lineCap = 'round';
       for (const pass of [0, 1]) {
@@ -200,7 +250,7 @@
         if (!vis(x, y, 20)) continue;
         cx.globalAlpha = on(p) ? 1 : 0.3;
         const col = p.color ? c.vars[p.color] : p.lit ? c.lit : c.pal[p.g % c.pal.length];
-        if (p.chip) { drawChip(p, x, y, c, col); continue; }
+        if (p.chip) { drawChip(p, x, y, c, col, cbox, nbox); continue; }
         cx.fillStyle = col;
         cx.strokeStyle = c.halo;
         cx.lineWidth = 2;
@@ -218,14 +268,22 @@
       const free = (r) => !placed.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]);
       cx.textBaseline = 'middle';
       cx.lineJoin = 'round';
-      const font = (w) => `${w} 12px "JetBrains Mono", ui-monospace, monospace`;
+      const font = (w, px = 12) => `${w} ${px}px ${SANS}`;
+      const boxes = [...cbox.values(), ...nbox].map((r) => r.map((v) => Math.round(v)));
+      for (const p of shown) {
+        if (p.chip) { const w = p.cw || 60; placed.push([sx(p) - w / 2, sy(p) - 12, sx(p) + w / 2, sy(p) + 12]); continue; }
+        const rr = p.r + (p.big ? 9 : 2);
+        placed.push([sx(p) - rr, sy(p) - rr, sx(p) + rr, sy(p) + rr]);
+      }
       const label = (txt, x, y, color, align, force) => {
+        if (!txt) return false;
         cx.textAlign = align;
         const w = cx.measureText(txt).width;
         const x0 = align === 'center' ? x - w / 2 : x;
-        const r = [x0 - 3, y - 9, x0 + w + 3, y + 9];
+        const r = [x0 - 3, y - 8, x0 + w + 3, y + 8];
         if (!force && !free(r)) return false;
         placed.push(r);
+        boxes.push(r.map((v) => Math.round(v)));
         cx.strokeStyle = c.halo; cx.lineWidth = 4; cx.strokeText(txt, x, y);
         cx.fillStyle = color; cx.fillText(txt, x, y);
         return true;
@@ -240,37 +298,44 @@
         if (!on(p) && !opts.keepLabels) continue;
         cx.globalAlpha = on(p) ? 1 : 0.45;
         if (p.big) {
-          cx.font = `600 14px Inter, system-ui, sans-serif`;
-          if (label(trunc(p.label, 40), sx(p), sy(p) + p.r + 18, c.text, 'center', true)) S.nodeLabels++;
-          if (p.sub) { cx.font = `400 12px Inter, system-ui, sans-serif`; label(trunc(p.sub, 40), sx(p), sy(p) + p.r + 36, c.muted, 'center', true); }
-          if (p.tag) { cx.font = `400 11px Inter, system-ui, sans-serif`; label(trunc(p.tag, 30), sx(p), sy(p) + p.r + (p.sub ? 54 : 36), c.muted, 'center', true); }
+          cx.font = font(600, 14);
+          let y = sy(p) + p.r + 20;
+          const tw0 = Math.min(260, W * 0.6);
+          const fits = (ls) => { let yy = y; return ls.every((ln) => { const w = cx.measureText(ln).width, r = [sx(p) - w / 2 - 3, yy - 8, sx(p) + w / 2 + 3, yy + 8]; yy += 18; return free(r); }); };
+          let ls = wrapw(p.label || '', tw0, 3);
+          if (!fits(ls)) ls = [fitw(p.label || '', Math.min(tw0, 180))];
+          if (!ls[0] || !fits(ls)) ls = [];
+          ls.forEach((ln, i) => { if (label(ln, sx(p), y, c.text, 'center', true) && i === 0) S.nodeLabels++; y += 18; });
+          if (ls.length && p.sub) { cx.font = font(400, 12); if (label(fitw(p.sub, tw0), sx(p), y, c.muted, 'center')) y += 17; }
+          if (ls.length && p.tag) { cx.font = font(500, 11); label(fitw(p.tag, 200), sx(p), y, c.muted, 'center'); }
           cx.font = font(500);
           continue;
         }
-        const lt = trunc(p.label, 40);
+        const lt = p === focus ? p.label : fitw(p.label, 240);
         if (label(lt, sx(p) + p.r + 6, sy(p), p === S.sel ? c.text : opts.labelColor ? c.sub : c.text, 'left', p === focus)) {
           S.nodeLabels++;
-          if (p.tag) { const w = cx.measureText(lt).width; cx.font = `400 10px Inter, system-ui, sans-serif`; label(trunc(p.tag, 24), sx(p) + p.r + 12 + w, sy(p), c.muted, 'left'); cx.font = font(500); }
+          if (p.tag) { const w = cx.measureText(lt).width; cx.font = font(400, 10.5); label(fitw(p.tag, 140), sx(p) + p.r + 12 + w, sy(p), c.muted, 'left'); cx.font = font(500); }
         }
       }
       cx.globalAlpha = 1;
       const elab = G.edges.filter((e) => e.label && (opts.allEdgeLabels || (focus ? e.s === focus || e.t === focus : true)));
       if (S.k >= 0.55 && (focus || elab.length <= 160)) {
-        cx.font = font(400);
+        cx.font = font(400, 11);
         for (const e of elab) {
           const mx = (sx(e.s) + sx(e.t)) / 2, my = (sy(e.s) + sy(e.t)) / 2;
           if (!vis(mx, my, 0)) continue;
           if (Math.hypot(sx(e.s) - sx(e.t), sy(e.s) - sy(e.t)) < 36) continue;
-          if (label(trunc(e.label, 32), mx, my, focus ? c.accent : c.muted, 'center')) S.edgeLabels++;
+          if (label(fitw(e.label, 200), mx, my, focus ? c.accent : c.muted, 'center')) S.edgeLabels++;
         }
       }
+      S.boxes = boxes;
     }
     function showSel() {
       const p = S.sel;
       if (opts.onSelect) { selEl.hidden = true; return; }
       selEl.hidden = !p;
       if (!p) { selEl.innerHTML = ''; return; }
-      selEl.innerHTML = `<span class="mono">${esc(trunc(p.label, 60))}</span><span class="n mono">${fmt(adj.get(p).size)}</span>${p.href ? `<a href="${esc(p.href)}" data-nav>Open</a>` : ''}${p.ghref ? `<a href="${esc(p.ghref)}" data-nav>Graph</a>` : ''}`;
+      selEl.innerHTML = `<span class="mono" title="${esc(p.label)}">${esc(p.label)}</span><span class="n mono">${fmt(adj.get(p).size)}</span>${p.href ? `<a href="${esc(p.href)}" data-nav>Open</a>` : ''}${p.ghref ? `<a href="${esc(p.ghref)}" data-nav>Graph</a>` : ''}`;
     }
 
     const ptrs = new Map();
@@ -360,7 +425,7 @@
         G.nodes.forEach((p) => { nodes[p.id] = [Math.round(sx(p) * 10) / 10, Math.round(sy(p) * 10) / 10]; });
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         Object.values(nodes).forEach(([x, y]) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); });
-        return { k: S.k, tx: S.tx, ty: S.ty, w: S.W, h: S.H, moved: S.moved, shown: G.nodes.length, total: G.total, edges: G.edges.length, labels: [...new Set(G.edges.map((e) => e.label))], nodeLabels: S.nodeLabels, edgeLabels: S.edgeLabels, sel: S.sel ? S.sel.id : null, nodes, text: Object.fromEntries(G.nodes.filter((p) => !p.chip).map((p) => [p.id, [p.label || '', p.tag || '']])), box: [x0, y0, x1, y1] };
+        return { k: S.k, tx: S.tx, ty: S.ty, w: S.W, h: S.H, moved: S.moved, shown: G.nodes.length, total: G.total, edges: G.edges.length, labels: [...new Set(G.edges.map((e) => e.label))], nodeLabels: S.nodeLabels, edgeLabels: S.edgeLabels, boxes: S.boxes || [], sel: S.sel ? S.sel.id : null, nodes, text: Object.fromEntries(G.nodes.filter((p) => !p.chip).map((p) => [p.id, [p.label || '', p.tag || '']])), box: [x0, y0, x1, y1] };
       },
       destroy() { ro.disconnect(); mo.disconnect(); if (host.__qg === api) host.__qg = null; },
     };

@@ -52,8 +52,44 @@ function qname(u) {
 }
 function nameOf(c) { return c ? (c.label || local(c.qname || qname(c.iri || ''))) : ''; }
 function disp(x) { const nm = x.name || '', c = x.clsName || '', d = !!c && nm.startsWith(c + ' · '); return { t: d ? nm.slice(c.length + 3) : nm, ty: c, ln: d ? local(x.qname || qname(x.iri || '')) : '' }; }
-function nmHtml(x, cl) { const d = disp(x); return `<span class="${cl}">${esc(d.t)}</span>${d.ln ? `<span class="gv-ln mono">${esc(d.ln)}</span>` : ''}${d.ty ? `<span class="gv-ty">${esc(d.ty)}</span>` : ''}`; }
-function ringText(x, right) { const d = disp(x), t = d.t.length > 22 ? d.t.slice(0, 21) + '…' : d.t, ty = d.ty ? `<tspan class="ty">${esc(d.ty.length > 16 ? d.ty.slice(0, 15) + '…' : d.ty)}</tspan>` : ''; return right ? `${esc(t)}${ty ? ' ' + ty : ''}` : `${ty ? ty + ' ' : ''}${esc(t)}`; }
+function nmHtml(x, cl, fitPx) { const d = disp(x); if (d.ln) cl = cl.replace(/\s*\bmono\b/, ''); const t = fitPx ? fitW(d.t, fitPx, fnt(/mono/.test(cl) ? 500 : 400, 13)) || d.t : d.t; return `<span class="${cl}"${t !== d.t ? ` title="${esc(d.t)}"` : ''}>${fitPx ? esc(t) : brk(t)}</span>${d.ln ? `<span class="gv-ln mono">${esc(d.ln)}</span>` : ''}${d.ty ? `<span class="gv-ty">${esc(d.ty)}</span>` : ''}`; }
+let MC = null, MF = '';
+const BRK = '\\s\\-_/:.#·,;';
+const BRE = new RegExp(`[^${BRK}]+[${BRK}]*|[${BRK}]+`, 'g');
+const TRAIL = new RegExp(`[${BRK}]+$`);
+function sans() { return V.sans || (V.sans = getComputedStyle(document.documentElement).getPropertyValue('--sans').trim() || 'system-ui, sans-serif'); }
+function fnt(w, px) { return `${w} ${px}px ${sans()}`; }
+function tw(s, font) { if (!MC) MC = document.createElement('canvas').getContext('2d'); if (MF !== font) { MC.font = font; MF = font; } return MC.measureText(s).width * 1.04; }
+function toks(s) { return String(s).match(BRE) || []; }
+const FC = new Map();
+function fitW(s, w, font) {
+  s = String(s || '');
+  const k = font + '|' + Math.round(w) + '|' + s;
+  if (FC.has(k)) return FC.get(k);
+  let out = '';
+  if (tw(s, font) <= w) out = s;
+  else { let acc = ''; for (const t of toks(s)) { if (tw((acc + t).replace(TRAIL, '') + '…', font) > w) break; acc += t; } const a = acc.replace(TRAIL, ''); out = a ? a + '…' : ''; }
+  if (FC.size > 20000) FC.clear();
+  FC.set(k, out);
+  return out;
+}
+function hardW(s, w, font) { let a = ''; for (const ch of s) { if (a && tw(a + ch, font) > w) break; a += ch; } return a; }
+function wrapW(s, wf, max, font) {
+  const out = [];
+  const ts = toks(s);
+  let cur = '';
+  for (let i = 0; i < ts.length; i++) {
+    const t = ts[i];
+    if (out.length === max - 1) { const rest = (cur + ts.slice(i).join('')).trim(); const w = wf(out.length); out.push(tw(rest, font) <= w ? rest : fitW(rest, w, font) || hardW(rest, w - tw('…', font), font) + '…'); return out; }
+    if (tw((cur + t).trimEnd(), font) <= wf(out.length)) { cur += t; continue; }
+    if (cur.trim()) { out.push(cur.trimEnd()); cur = ''; i--; continue; }
+    const h = hardW(t, wf(out.length), font);
+    out.push(h); ts[i] = t.slice(h.length); i--;
+  }
+  if (cur.trim()) out.push(cur.trimEnd());
+  return out;
+}
+function brk(s) { return String(s ?? '').split(/(?<=[/#:_.\-])(?=\S)/).map(esc).join('<wbr>'); }
 
 function clsMap() { return V.cmap || (V.cmap = readJ(CKEY) || {}); }
 function clsIdx(u) {
@@ -514,7 +550,7 @@ function select(u) {
   V.S.sel = u;
   save();
   if (V.qg && V.S.mode === 'a') V.qg.select(u);
-  if (V.S.mode === 'b') $$('.gv-ring [data-id]').forEach((g) => g.classList.toggle('sel', g.dataset.id === u));
+  if (V.S.mode === 'b') { $$('.gv-ring [data-id]').forEach((g) => g.classList.toggle('sel', g.dataset.id === u)); if (V.ring && V.ring.refix) V.ring.refix(); }
   drawPanel().then(done, done);
 }
 function expand(u, key) {
@@ -658,9 +694,12 @@ function crumbs() {
   const S = V.S;
   if (!S.focus) return '<div class="gv-crumbs"></div>';
   const t = S.trail.slice(-2);
-  const parts = t.map((u) => `<button class="gv-cr" data-go="${esc(u)}">${esc(V.names[u] || local(qname(u)))}</button>`);
-  parts.push(`<span class="gv-cr on">${esc(V.names[S.focus] || local(qname(S.focus)))}</span>`);
-  if (S.mode === 'b' && S.sel && S.sel !== S.focus) parts.push(`<span class="gv-cr sel mono">${esc(V.names[S.sel] || local(qname(S.sel)))}</span>`);
+  const nm = (u) => V.names[u] || local(qname(u));
+  const cr = (u, w, f) => { const x = nm(u), y = fitW(x, w, f) || fitW(local(qname(u)), w, f) || '…'; return { t: esc(y), ti: y !== x ? ` title="${esc(x)}"` : '' }; };
+  const parts = t.map((u) => { const c = cr(u, 96, fnt(400, 13)); return `<button class="gv-cr" data-go="${esc(u)}"${c.ti}>${c.t}</button>`; });
+  const cf = cr(S.focus, S.mode === 'b' && S.sel && S.sel !== S.focus ? 150 : 220, fnt(600, 13));
+  parts.push(`<span class="gv-cr on"${cf.ti}>${cf.t}</span>`);
+  if (S.mode === 'b' && S.sel && S.sel !== S.focus) { const c = cr(S.sel, 110, fnt(400, 12)); parts.push(`<span class="gv-cr sel"${c.ti}>${c.t}</span>`); }
   return `<div class="gv-crumbs">${parts.join('<span class="gv-csep">›</span>')}</div>`;
 }
 
@@ -774,7 +813,7 @@ function railSections(m) {
   const g = m.groups;
   const vis = g.filter((x) => x.state !== 'off').length;
   const hopsHtml = `<div class="gv-hrow"><span class="gv-lab">Hops</span><div class="gv-seg mono" data-seg="hops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on acc' : ''}">${h}</button>`).join('')}</div><div class="gv-seg" data-seg="dir">${[['out', 'Out'], ['in', 'In'], ['both', 'Both']].map(([k, l]) => `<button data-dir="${k}" class="${S.dir === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
-  const predHtml = `<div class="gv-sec"><div class="gv-sh"><span>Predicates</span><span class="mono">${n(g.length)}</span></div>${g.map((x) => `<button class="gv-row ${x.state}" data-pred="${esc(x.key)}" aria-pressed="${x.state === 'show'}" title="${esc(x.dir + ' ' + x.pq)}"><i class="gv-box${x.state === 'show' ? ' on' : ''}"></i><span class="nm mono">${x.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(x.pq)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
+  const predHtml = `<div class="gv-sec"><div class="gv-sh"><span>Predicates</span><span class="mono">${n(g.length)}</span></div>${g.map((x) => `<button class="gv-row ${x.state}" data-pred="${esc(x.key)}" aria-pressed="${x.state === 'show'}" title="${esc(x.dir + ' ' + x.pq)}"><i class="gv-box${x.state === 'show' ? ' on' : ''}"></i><span class="nm mono">${x.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${brk(x.pq)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
   const clsHtml = `<div class="gv-sec"><div class="gv-sh"><span>Classes</span><span class="mono">${n(f.classes.length)}</span></div>${f.classes.map((c) => `<button class="gv-row${S.cls[c.iri] === false ? ' off' : ''}" data-cls="${esc(c.iri)}" aria-pressed="${S.cls[c.iri] !== false}">${swatch(c.iri)}<span class="nm">${esc(c.name)}</span><span class="n mono">${n(c.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
   const on = f.graphs.filter((x) => S.gr[x.iri] !== false).length;
   const grHtml = `<div class="gv-sec"><div class="gv-sh"><span>Named graphs</span><span class="mono">${n(f.graphs.length)} of <span data-gtot>${n(V.graphs.length)}</span></span></div>${f.graphs.map((x) => `<button class="gv-row${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}"><i class="gv-box${S.gr[x.iri] !== false ? ' on' : ''}"></i><span class="nm mono">${esc(x.key)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
@@ -830,13 +869,14 @@ function drawRail(m) {
   host.innerHTML = `<div class="gv-sech"><span class="gv-lab">Sectors</span><span class="gv-by">Group by <b>predicate</b></span>${narrow() ? '<button class="gv-handle" data-handle aria-label="Sectors"></button>' : ''}</div><div class="gv-secl">${m.groups.map((g) => {
     const l = look(g.cls);
     const lab = { show: 'Shown', count: 'Count', off: 'Off' }[g.state];
-    return `<div class="gv-srow ${g.state}"><i class="gv-bar" style="--c:var(${l.color})"></i><button class="nm mono" data-sec="${esc(g.key)}" title="${esc(g.dir + ' ' + g.pq)}">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${esc(g.pq)}</button><span class="n mono">${n(g.n)}</span><button class="gv-st ${g.state}" data-state="${esc(g.key)}">${lab}</button></div>`;
-  }).join('')}</div>${grs.length ? `<div class="gv-gchips">${grs.slice(0, 3).map((x) => `<button class="gv-gc${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}">${esc(x.key)}</button>`).join('')}${grs.length > 3 ? `<button class="gv-gmore mono" data-gmore>+${grs.length - 3}</button>` : ''}</div>` : ''}`;
+    return `<div class="gv-srow ${g.state}"><i class="gv-bar" style="--c:var(${l.color})"></i><button class="nm" data-sec="${esc(g.key)}" title="${esc(g.dir + ' ' + g.pq)}">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${brk(g.pq)}</button><span class="n mono">${n(g.n)}</span><button class="gv-st ${g.state}" data-state="${esc(g.key)}">${lab}</button></div>`;
+  }).join('')}</div>${grs.length ? `<div class="gv-gchips">${grs.slice(0, 3).map((x) => `<button class="gv-gc${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}" title="${esc(x.iri)}">${brk(x.key)}</button>`).join('')}${grs.length > 3 ? `<button class="gv-gmore mono" data-gmore>+${grs.length - 3}</button>` : ''}</div>` : ''}`;
   bindFilters(host);
   const gm = host.querySelector('[data-gmore]');
   if (gm) gm.addEventListener('click', (e) => { e.stopPropagation(); gmenu(gm, grs); });
   const hd = host.querySelector('[data-handle]');
-  if (hd) hd.addEventListener('click', () => host.classList.toggle('min'));
+  host.classList.toggle('min', narrow() && V.secMin !== false);
+  if (hd) hd.addEventListener('click', () => { V.secMin = !host.classList.contains('min'); host.classList.toggle('min', V.secMin); sheetPad(); });
 }
 
 function gmenu(anchor, grs) {
@@ -898,7 +938,7 @@ function layoutA(m) {
         const g = s.chip;
         const id = 'chip:' + g.key;
         const l = look(g.cls);
-        nodes.push({ id, chip: s.kind === 'rest' ? '+' + n(g.rest) : n(g.total), chip2: s.kind === 'rest' ? g.clsName : `${g.clsName ? g.clsName + ' ' : ''}${g.pq}`, dash: s.kind === 'count', x, y, r: 10, color: l.color, key: g.key });
+        nodes.push({ id, chip: s.kind === 'rest' ? '+' + n(g.rest) : n(g.total), chip2: s.kind === 'rest' ? g.clsName : `${local(g.pq)}${g.clsName ? ' · ' + g.clsName : ''}`, chip3: s.kind === 'rest' ? '' : local(g.pq), dash: s.kind === 'count', x, y, r: 10, color: l.color, key: g.key });
         edges.push({ s: S.focus, t: id, dash: s.kind === 'count' });
       }
     });
@@ -993,53 +1033,71 @@ function arc(r, a0, a1) {
   return `M${f1(x0)} ${f1(y0)}A${r} ${r} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${f1(x1)} ${f1(y1)}`;
 }
 
+function ringAvail(svg) {
+  const W = svg.clientWidth, H = svg.clientHeight;
+  if (narrow()) return { av: Math.max(120, Math.min(W, H)), cx: W / 2, cy: H / 2 };
+  const sb = svg.getBoundingClientRect();
+  let l = 0, r = W;
+  const side = (sel) => { const e = document.querySelector(sel); if (!e || e.hidden || e.classList.contains('hidden') || !e.offsetParent) return null; const b = e.getBoundingClientRect(); return b.width ? [b.left - sb.left, b.right - sb.left] : null; };
+  for (const sel of ['.gv-bs', '#gvrail']) { const x = side(sel); if (x && x[0] < W / 2) l = Math.max(l, x[1] + 8); }
+  const p = side('#gvpanel');
+  if (p && p[0] > W / 2 && p[0] - 8 - l >= W * 0.45) r = p[0] - 8;
+  if (r - l < W * 0.4) { l = 0; r = W; }
+  return { av: Math.max(120, Math.min(r - l, H - 40)), cx: (l + r) / 2, cy: H / 2 + 10 };
+}
+
 function drawB(m) {
   const S = V.S;
-  const nw = narrow();
-  const R1 = 190, R2 = 310;
-  const items = m.vis.map((g) => ({ g, k: g.state === 'show' ? g.nodes.length + (g.rest > 0 ? 1 : 0) : 3 })).filter((it) => it.k > 0 && (it.g.state === 'show' ? it.g.nodes.length || it.g.rest : it.g.total));
+  const items = m.vis.map((g) => ({ g, k: g.state === 'show' ? g.nodes.length + (g.rest > 0 ? 1 : 0) : 2 })).filter((it) => it.k > 0 && (it.g.state === 'show' ? it.g.nodes.length || it.g.rest : it.g.total));
   const T = items.reduce((a, it) => a + it.k, 0) || 1;
-  const gap = items.length > 1 ? 0.06 : 0;
-  const parts = [];
-  const nodesSvg = [];
+  const r1 = T > 60 ? 6 : 8;
+  const gap = items.length > 1 ? Math.min(0.06, 1.2 / items.length) : 0;
+  const A = Math.PI * 2 - gap * items.length;
+  const R1 = Math.max(190, Math.ceil((T * (r1 * 2.4 + 6)) / A));
+  const RG = 170;
+  const maxHop = m.extra.reduce((a, e) => (e.nodes.length ? Math.max(a, e.hop) : a), 1);
+  const ringR = (h) => R1 + (h - 1) * RG;
+  const spokes = [], arcs = [], nodesSvg = [], chips = [];
+  const L = { nodes: [], arcs: [], chips: [], R1, r1, RG, maxHop, Rh: 118, lpx: 210 };
   const pos = new Map();
   pos.set(S.focus, [0, 0, 0]);
-  let a = -Math.PI / 2 - (items[0] ? (items[0].k / T) * Math.PI : 0);
-  parts.push(`<circle class="gv-r2" r="${R2}"/><circle class="gv-r1" r="${R1}"/>`);
+  let a = -Math.PI / 2 - (items[0] ? ((items[0].k / T) * A) / 2 : 0);
+  const rings = [`<circle class="gv-r1" r="${R1}"/>`];
+  for (let h = 2; h <= maxHop; h++) rings.push(`<circle class="gv-r2" r="${ringR(h)}"/>`);
   let drawn = 0;
   for (const it of items) {
     const g = it.g;
-    const span = (it.k / T) * Math.PI * 2 - gap;
+    const span = Math.min(Math.PI * 2 - 0.04, (it.k / T) * A);
     const a0 = a + gap / 2, a1 = a0 + span;
     const l = look(g.cls);
     const mid = (a0 + a1) / 2;
-    const [lx, ly] = pt(R1 - 22, mid);
-    const anchor = Math.cos(mid) > 0.3 ? 'end' : Math.cos(mid) < -0.3 ? 'start' : 'middle';
     if (g.state === 'show') {
-      parts.push(`<path class="gv-arc" style="--c:var(${l.color})" d="${arc(R1, a0, a1)}"/>`);
+      arcs.push(`<path class="gv-arc" style="--c:var(${l.color})" d="${arc(R1, a0, a1)}"/>`);
       const slots = g.nodes.length + (g.rest > 0 ? 1 : 0);
       g.nodes.forEach((x, i) => {
         const th = a0 + span * ((i + 0.5) / slots);
         const [px, py] = pt(R1, th);
         pos.set(x.iri, [px, py, th]);
-        const lk = look(x.cls);
-        parts.push(`<line class="gv-sp" data-e="${esc(x.iri)}" x1="0" y1="0" x2="${f1(px)}" y2="${f1(py)}"/>`);
-        nodesSvg.push(nodeSvg(x, px, py, th, lk, 8));
+        spokes.push(`<line class="gv-sp" data-e="${esc(x.iri)}" x1="0" y1="0" x2="${f1(px)}" y2="${f1(py)}"/>`);
+        nodesSvg.push(nodeSvg(x, px, py, th, look(x.cls), r1, g.pq));
+        L.nodes.push({ id: x.iri, th, R: R1, r: r1, hop: 1, full: disp(x).t, deg: x.deg || 0, i: L.nodes.length });
         drawn++;
       });
       if (g.rest > 0) {
-        const [px, py] = pt(R1 + 22, a0 + span * ((slots - 0.5) / slots));
-        nodesSvg.push(`<g class="gv-chip" data-chip="${esc(g.key)}" transform="translate(${f1(px)} ${f1(py)})"><rect x="-17" y="-10" width="34" height="20" rx="10"/><text class="mono" text-anchor="middle" dy="4">+${esc(compact(g.rest))}</text></g>`);
+        const th = a0 + span * ((slots - 0.5) / slots);
+        const t = '+' + compact(g.rest);
+        chips.push(`<g class="gv-chip" data-chip="${esc(g.key)}"><rect y="-10" height="20" rx="10"/><text class="b" text-anchor="middle" dy="4"></text></g>`);
+        L.chips.push({ rest: true, th, hh: 10, v: { h: esc(t), w: Math.max(34, tw(t, fnt(600, 12)) + 18) } });
       }
+      L.arcs.push({ a0, a1, R: R1, r: r1, pq: g.pq, cnt: n(g.total), color: l.color, dir: g.dir });
     } else {
-      const ticks = Math.min(60, Math.max(8, Math.round(span * 40)));
+      const ticks = Math.min(60, Math.max(4, Math.round(span * 40)));
       let d = '';
       for (let i = 0; i < ticks; i++) { const th = a0 + span * ((i + 0.5) / ticks); const [x0, y0] = pt(R1 - 8, th), [x1, y1] = pt(R1 + 10, th); d += `M${f1(x0)} ${f1(y0)}L${f1(x1)} ${f1(y1)}`; }
-      parts.push(`<path class="gv-band" style="--c:var(${l.color})" d="${d}"/>`);
-      const [cx, cy] = pt(R1 + 62, mid);
-      nodesSvg.push(`<g class="gv-chip wide" data-chip="${esc(g.key)}" transform="translate(${f1(cx)} ${f1(cy)})"><rect x="-80" y="-12" width="160" height="24" rx="12"/><text text-anchor="middle" dy="4"><tspan class="mono b">${esc(compact(g.total))}</tspan> ${esc(g.clsName)} <tspan class="mono f">${esc(nw ? '' : g.pq)}</tspan></text></g>`);
+      arcs.push(`<path class="gv-band" data-chip="${esc(g.key)}" style="--c:var(${l.color})" d="${d}"/>`);
+      chips.push(`<g class="gv-chip wide" data-chip="${esc(g.key)}"><rect y="-12" height="24" rx="12"/><text text-anchor="middle" dy="4"></text></g>`);
+      L.chips.push({ rest: false, th: mid, hh: 12, lim: span / 2 + gap / 2, cnt: compact(g.total), name: g.clsName ? `${local(g.pq)} · ${g.clsName}` : local(g.pq), alt: local(g.pq) });
     }
-    if (g.state === 'show') parts.push(`<text class="gv-slab mono" x="${f1(lx)}" y="${f1(ly)}" text-anchor="${anchor}">${esc(g.pq)} <tspan class="c" style="--c:var(${l.color})">${n(g.total)}</tspan></text>`);
     a += span + gap;
   }
   const byParent = new Map();
@@ -1050,34 +1108,45 @@ function drawB(m) {
     const kids = exs.flatMap((e) => e.nodes);
     if (!kids.length) continue;
     const th = pp[2];
-    const ring = R2 + (exs[0].hop - 2) * 70;
+    const hop = exs[0].hop;
+    const ring = ringR(hop);
     const step = Math.min(0.12, 1.4 / kids.length);
     const k0 = th - step * (kids.length - 1) / 2;
     const l = look(kids[0].cls);
-    parts.push(`<path class="gv-arc o" style="--c:var(${l.color})" d="${arc(ring, k0 - step / 2, k0 + step * (kids.length - 0.5))}"/>`);
+    arcs.push(`<path class="gv-arc o" style="--c:var(${l.color})" d="${arc(ring, k0 - step / 2, k0 + step * (kids.length - 0.5))}"/>`);
     kids.forEach((x, i) => {
       const t2 = k0 + step * i;
       const [px, py] = pt(ring, t2);
       pos.set(x.iri, [px, py, t2]);
-      parts.push(`<line class="gv-sp o" data-e="${esc(parent)} ${esc(x.iri)}" x1="${f1(pp[0])}" y1="${f1(pp[1])}" x2="${f1(px)}" y2="${f1(py)}"/>`);
-      nodesSvg.push(nodeSvg(x, px, py, t2, look(x.cls), 7));
+      spokes.push(`<line class="gv-sp o" data-e="${esc(parent)} ${esc(x.iri)}" x1="${f1(pp[0])}" y1="${f1(pp[1])}" x2="${f1(px)}" y2="${f1(py)}"/>`);
+      nodesSvg.push(nodeSvg(x, px, py, t2, look(x.cls), 7, x.pq));
+      L.nodes.push({ id: x.iri, th: t2, R: ring, r: 7, hop, full: disp(x).t, deg: x.deg || 0, i: L.nodes.length });
       drawn++;
     });
-    const [tx, ty] = pt(ring + 30, k0 + step * (kids.length - 1) + 0.08);
-    const e0 = exs[0];
-    const lab = e0.key ? (kids[0].pq || '') : kids.map((k) => local(k.pq)).filter((v, i, s) => s.indexOf(v) === i).slice(0, 2).join(', ');
-    parts.push(`<text class="gv-slab mono" x="${f1(tx)}" y="${f1(ty)}" text-anchor="${Math.cos(th) >= 0 ? 'start' : 'end'}">${esc(lab)} <tspan class="c" style="--c:var(${l.color})">${n(kids.length)}</tspan></text>`);
+    const lab = exs[0].key ? (kids[0].pq || '') : kids.map((k) => local(k.pq)).filter((v, i, s) => s.indexOf(v) === i).slice(0, 2).join(', ');
+    L.arcs.push({ a0: k0 - step / 2, a1: k0 + step * (kids.length - 0.5), R: ring, r: 7, pq: lab, cnt: n(kids.length), color: l.color });
   }
   const f = m.nodes.get(S.focus);
   const fl = look(f.cls);
-  nodesSvg.push(`<g class="gv-n focus${S.sel === S.focus ? ' sel' : ''}" data-id="${esc(S.focus)}" style="--c:var(${fl.color})"><circle class="halo" r="40"/><circle class="fill" r="32"/><text class="fl" text-anchor="middle" y="58">${esc(disp(f).t)}</text>${m.f.sub ? `<text class="fs" text-anchor="middle" y="76">${esc(m.f.sub)}</text>` : ''}${f.clsName ? `<text class="fty" text-anchor="middle" y="${m.f.sub ? 93 : 76}">${esc(f.clsName)}</text>` : ''}</g>`);
+  L.hub = hubLayout(disp(f).t, f.clsName, m.f.sub, L.Rh);
+  const hub = `<g class="gv-n focus gv-hub${S.sel === S.focus ? ' sel' : ''}" data-id="${esc(S.focus)}" data-full="${esc(disp(f).t)}" data-ty="${esc(f.clsName || '')}" style="--c:var(${fl.color})"><circle class="plate" r="${L.Rh}"/><circle class="halo" cy="${f1(L.hub.cy)}" r="24"/><circle class="fill" cy="${f1(L.hub.cy)}" r="18"/>${L.hub.ty ? `<text class="fty" text-anchor="middle" y="${f1(L.hub.tyY)}">${esc(L.hub.ty)}</text>` : ''}<text class="fl" text-anchor="middle">${L.hub.lines.map((s, i) => `<tspan x="0" y="${f1(L.hub.y0 + i * 19)}">${esc(s)}</tspan>`).join('')}</text>${L.hub.sub ? `<text class="fs" text-anchor="middle" y="${f1(L.hub.subY)}">${esc(L.hub.sub)}</text>` : ''}</g>`;
+  const defs = L.arcs.map((_, i) => `<path id="gvsa${i}"/>`).join('');
+  const slabs = L.arcs.map((s, i) => `<text class="gv-slab" data-arc="${i}"><textPath href="#gvsa${i}" startOffset="50%" text-anchor="middle"></textPath></text>`).join('');
   const host = $('#gvstage');
-  host.querySelectorAll('svg').forEach((x) => x.remove());
-  host.insertAdjacentHTML('afterbegin', `<svg class="gv-ring" role="img" aria-label="${esc(f.name)}"><g class="vp">${parts.join('')}${nodesSvg.join('')}</g></svg>`);
+  host.querySelectorAll('svg, .gv-tip').forEach((x) => x.remove());
+  host.insertAdjacentHTML('afterbegin', `<svg class="gv-ring" role="img" aria-label="${esc(f.name)}"><defs>${defs}</defs><g class="vp">${rings.join('')}${spokes.join('')}${arcs.join('')}${hub}${slabs}${nodesSvg.join('')}${chips.join('')}</g></svg><div class="gv-tip" hidden></div>`);
   V.drawn = drawn;
   countText();
   const svg = host.querySelector('svg');
-  V.ring = ringPan(svg, R2 + 90);
+  L.svg = svg;
+  L.els = new Map([...svg.querySelectorAll('.gv-n:not(.focus)')].map((g) => [g.dataset.id, g.querySelector('.nl')]));
+  L.slabs = [...svg.querySelectorAll('.gv-slab textPath')];
+  L.paths = [...svg.querySelectorAll('defs path')];
+  L.chipEls = [...svg.querySelectorAll('.gv-chip')];
+  L.hubEl = svg.querySelector('.gv-hub');
+  V.rl = L;
+  const outer = ringR(maxHop) + (maxHop > 1 ? 7 : r1) * 1.25 + 8;
+  V.ring = ringPan(svg, (av) => { L.lpx = av >= 600 ? 210 : Math.max(76, Math.round(av * 0.24)); return (av / 2 - 0.85 * (L.lpx + 12) - 8) / outer; }, (u) => ringFix(L, u));
   svg.addEventListener('click', (e) => {
     if (V.ring.dragged()) return;
     const c = e.target.closest('[data-chip]');
@@ -1086,32 +1155,164 @@ function drawB(m) {
     if (nd) select(nd.dataset.id);
   });
   svg.addEventListener('dblclick', (e) => { const nd = e.target.closest('[data-id]'); if (nd && nd.dataset.id !== S.focus) setFocus(nd.dataset.id); });
+  const tip = host.querySelector('.gv-tip');
+  svg.addEventListener('pointerover', (e) => {
+    const nd = e.target.closest('.gv-n');
+    if (!nd || e.pointerType === 'touch') return;
+    const sh = nd.querySelector('.fill');
+    const b = sh.getBoundingClientRect(), hb = host.getBoundingClientRect();
+    tip.innerHTML = `<div class="t">${esc(nd.dataset.full || '')}</div>${nd.dataset.ty || nd.dataset.pq ? `<div class="m">${nd.dataset.ty ? `<span>${esc(nd.dataset.ty)}</span>` : ''}${nd.dataset.pq ? `<span class="mono">${esc(nd.dataset.pq)}</span>` : ''}</div>` : ''}`;
+    tip.hidden = false;
+    const tw0 = tip.offsetWidth, th0 = tip.offsetHeight;
+    let x = b.right - hb.left + 10, y = b.top - hb.top - th0 - 6;
+    if (x + tw0 > hb.width - 8) x = b.left - hb.left - tw0 - 10;
+    if (y < 8) y = b.bottom - hb.top + 6;
+    tip.style.left = f1(Math.max(8, x)) + 'px';
+    tip.style.top = f1(Math.max(8, Math.min(hb.height - th0 - 8, y))) + 'px';
+  });
+  svg.addEventListener('pointerout', (e) => { const nd = e.target.closest('.gv-n'); if (nd && !nd.contains(e.relatedTarget)) tip.hidden = true; });
+  svg.addEventListener('pointerdown', () => { tip.hidden = true; });
   if (S.sel) $$('.gv-ring [data-id]').forEach((g) => g.classList.toggle('sel', g.dataset.id === S.sel));
 }
 
-function nodeSvg(x, px, py, th, lk, r) {
-  const right = Math.cos(th) >= 0;
-  const deg = (th * 180 / Math.PI) + (right ? 0 : 180);
-  return `<g class="gv-n" data-id="${esc(x.iri)}" transform="translate(${f1(px)} ${f1(py)})" style="--c:var(${lk.color})"><rect class="selbox" x="${-r - 5}" y="${-r - 5}" width="${2 * r + 10}" height="${2 * r + 10}" rx="5"/>${svgShape(lk.shape, r, 'fill')}<text class="nl mono" transform="rotate(${f1(deg)})" x="${right ? r + 8 : -r - 8}" dy="4" text-anchor="${right ? 'start' : 'end'}">${ringText(x, right)}</text></g>`;
+function hubLayout(title, ty, sub, Rh) {
+  const fT = fnt(600, 15), lh = 19;
+  const chord = (y) => Math.max(40, 2 * Math.sqrt(Math.max(0, Rh * Rh - (Math.abs(y) + 10) ** 2)) - 28);
+  let best = null;
+  for (let nL = 1; nL <= 3; nL++) {
+    const tyH = ty ? 18 : 0, subH = sub ? 20 : 0;
+    const H = 48 + 10 + tyH + nL * lh + subH;
+    const top = -H / 2;
+    const y0 = top + 48 + 10 + tyH + 14;
+    const lines = wrapW(title, (i) => chord(y0 + i * lh - 5), nL, fT);
+    best = { cy: top + 24, tyY: top + 48 + 10 + 11, y0, lines, subY: y0 + (lines.length - 1) * lh + 20, H };
+    if (lines.join(' ').replace(/\s+/g, '') === String(title).replace(/\s+/g, '')) break;
+  }
+  best.ty = ty ? fitW(ty.toUpperCase(), chord(best.tyY), fnt(600, 10.5)) : '';
+  best.sub = sub ? fitW(sub, chord(best.subY), fnt(400, 12)) : '';
+  return best;
 }
 
-function ringPan(svg, extent) {
+function ringFix(L, u) {
+  if (!L.svg.isConnected) return;
+  const sel = V.S.sel;
+  const lh = 12 * u * 1.2;
+  const fl = fnt(400, 12);
+  const dist = (x, y) => { const d = Math.abs(x - y) % (Math.PI * 2); return d > Math.PI ? Math.PI * 2 - d : d; };
+  const fs = 11 * u;
+  const edge1 = L.R1 - L.r1 * 1.25 - 4 * u;
+  const s = Math.max(0.6, Math.min(u, (edge1 - fs - 4 * u) / L.Rh));
+  const slabOk = L.Rh * s <= edge1 - fs - 2 * u;
+  L.hubEl.setAttribute('transform', s !== 1 ? `scale(${f1(s * 100) / 100})` : '');
+  const placedC = [];
+  const fc = fnt(600, 12), fr = fnt(400, 12);
+  L.chipEls.forEach((el, i) => {
+    const c = L.chips[i];
+    const cs = Math.abs(Math.cos(c.th)), sn = Math.abs(Math.sin(c.th));
+    const ri = L.R1 + (c.rest ? L.r1 * 1.25 : 10) + 4 * u;
+    let v = c.v || null;
+    if (!c.rest) {
+      const tmax = (ri * Math.sin(Math.min(c.lim, 1.45))) / u - 3;
+      const wmax = Math.min(240, L.lpx + 20, sn > 0.05 ? ((tmax - c.hh * cs) / sn) * 2 : 240);
+      const cw = tw(c.cnt, fc);
+      const room = wmax - 26 - cw - tw(' ', fr);
+      const rest = room < 40 ? '' : tw(c.name, fr) <= room ? c.name : tw(c.alt, fr) <= room ? c.alt : fitW(c.alt, room, fr);
+      const w = Math.max(34, cw + 26 + (rest ? tw(' ' + rest, fr) : 0));
+      v = w <= wmax ? { h: `<tspan class="b">${esc(c.cnt)}</tspan>${rest ? ' ' + esc(rest) : ''}`, w } : null;
+    }
+    let ah = 0, hr = 0;
+    if (v) {
+      hr = (v.w / 2) * cs + c.hh * sn;
+      const ht = (v.w / 2) * sn + c.hh * cs + 3;
+      ah = Math.asin(Math.min(1, (ht * u) / ri));
+      if (placedC.some((p) => dist(p.th, c.th) < p.ah + ah)) v = null;
+    }
+    el.style.display = v ? '' : 'none';
+    if (!v) return;
+    placedC.push({ th: c.th, ah });
+    const [x, y] = pt(ri + hr * u, c.th);
+    el.setAttribute('transform', `translate(${f1(x)} ${f1(y)}) scale(${f1(u * 100) / 100})`);
+    const r = el.querySelector('rect');
+    r.setAttribute('x', f1(-v.w / 2));
+    r.setAttribute('width', f1(v.w));
+    const t = el.querySelector('text');
+    if (t.dataset.h !== v.h) { t.innerHTML = v.h; t.dataset.h = v.h; }
+  });
+  const placed = new Map();
+  const order = L.nodes.slice().sort((x, y) => (y.id === sel) - (x.id === sel) || y.deg - x.deg || x.i - y.i);
+  let shown = 0, hidden = 0;
+  for (const it of order) {
+    const el = L.els.get(it.id);
+    if (!el) continue;
+    const Rl = it.R + it.r + 8;
+    const half = lh / 2 / Rl;
+    const wpx = it.hop < L.maxHop ? Math.min(L.lpx, (L.RG - (8.75 + 19 * u) - (it.r + 8)) / u) : L.lpx;
+    const txt = wpx > 24 ? fitW(it.full, wpx, fl) : '';
+    const ring = placed.get(it.R) || [];
+    let ok = !!txt;
+    if (ok) ok = !ring.some((p) => dist(p, it.th) < half * 2) && (it.R !== L.R1 || !placedC.some((c) => dist(c.th, it.th) < c.ah + half));
+    if (ok) { ring.push(it.th); placed.set(it.R, ring); shown++; } else hidden++;
+    if (el.textContent !== (ok ? txt : '')) el.textContent = ok ? txt : '';
+    el.style.display = ok ? '' : 'none';
+  }
+  const fa = fnt(500, 11), fcn = fnt(600, 11);
+  L.arcs.forEach((s0, i) => {
+    const tp = L.slabs[i], path = L.paths[i];
+    const mid = (s0.a0 + s0.a1) / 2;
+    const half = Math.min((s0.a1 - s0.a0) / 2, 1.2);
+    const top = Math.sin(mid) < 0;
+    const edge = s0.R - s0.r * 1.25 - 4 * u;
+    const Rp = top ? edge - 0.78 * fs : edge - 0.22 * fs;
+    path.setAttribute('d', top ? arc(Rp, mid - half, mid + half) : arcRev(Rp, mid + half, mid - half));
+    const avail = (half * 2 * (Rp - fs) - 10 * u) / u;
+    const cw = tw(' ' + s0.cnt, fcn);
+    let p = '';
+    if (cw < avail) {
+      const room = avail - cw;
+      p = tw(s0.pq, fa) <= room ? s0.pq : fitW(local(s0.pq), room, fa);
+      if (p.replace('…', '').length < 3) p = '';
+    }
+    const html = p && (slabOk || s0.R !== L.R1) ? `<tspan>${esc(p)}</tspan> <tspan class="c" style="--c:var(${s0.color})">${esc(s0.cnt)}</tspan>` : '';
+    if (tp.dataset.h !== html) { tp.innerHTML = html; tp.dataset.h = html; }
+    tp.parentNode.style.display = html ? '' : 'none';
+  });
+  V.ringLab = { shown, hidden, u: f1(u * 100) / 100, hub: f1(s * 100) / 100 };
+}
+
+function nodeSvg(x, px, py, th, lk, r, pq) {
+  const right = Math.cos(th) >= 0;
+  const deg = (th * 180 / Math.PI) + (right ? 0 : 180);
+  return `<g class="gv-n" data-id="${esc(x.iri)}" data-full="${esc(disp(x).t)}" data-ty="${esc(x.clsName || '')}" data-pq="${esc(pq || '')}" transform="translate(${f1(px)} ${f1(py)})" style="--c:var(${lk.color})"><rect class="selbox" x="${-r - 5}" y="${-r - 5}" width="${2 * r + 10}" height="${2 * r + 10}" rx="5"/>${svgShape(lk.shape, r, 'fill')}<text class="nl" transform="rotate(${f1(deg)})" x="${right ? r + 8 : -r - 8}" dy=".35em" text-anchor="${right ? 'start' : 'end'}"></text></g>`;
+}
+
+function arcRev(r, a0, a1) {
+  const [x0, y0] = pt(r, a0), [x1, y1] = pt(r, a1);
+  return `M${f1(x0)} ${f1(y0)}A${r} ${r} 0 ${a0 - a1 > Math.PI ? 1 : 0} 0 ${f1(x1)} ${f1(y1)}`;
+}
+
+function ringPan(svg, extent, onScale) {
   const vp = svg.querySelector('.vp');
   const S = { k: 1, tx: 0, ty: 0, drag: null, moved: false };
+  let lastU = 0;
   const W = () => svg.clientWidth, H = () => svg.clientHeight;
-  const apply = () => { vp.setAttribute('transform', `translate(${f1(S.tx)} ${f1(S.ty)}) scale(${S.k})`); svg.style.setProperty('--inv', String(Math.max(1, 0.85 / S.k))); };
+  const apply = () => {
+    vp.setAttribute('transform', `translate(${f1(S.tx)} ${f1(S.ty)}) scale(${S.k})`);
+    const u = Math.max(1, 0.85 / S.k);
+    svg.style.setProperty('--inv', String(u));
+    if (onScale && Math.abs(u - lastU) > 1e-3) { lastU = u; onScale(u); }
+  };
+  const kf = typeof extent === 'function' ? extent : (av) => av / (extent * 2);
   const fit = () => {
-    const nw = narrow();
-    const side = W() >= 1240 ? 2 * 372 : W() >= 820 ? 2 * 332 : 0;
-    const avail = Math.min(W() - side * 0.75, H() - (nw ? 0 : 40));
-    S.k = Math.max(0.2, Math.min(1.6, avail / (extent * 2)));
-    S.tx = W() / 2;
-    S.ty = H() / 2 + (nw ? 0 : 10);
+    const ra = ringAvail(svg);
+    S.k = Math.max(0.02, Math.min(1.6, kf(ra.av)));
+    S.tx = ra.cx;
+    S.ty = ra.cy;
+    lastU = 0;
     apply();
   };
-  if (V.bview) Object.assign(S, V.bview); else fit();
+  if (V.bview) { kf(ringAvail(svg).av); Object.assign(S, V.bview); } else fit();
   apply();
-  const zoomAt = (px, py, k) => { k = Math.max(0.15, Math.min(6, k)); S.tx = px - ((px - S.tx) / S.k) * k; S.ty = py - ((py - S.ty) / S.k) * k; S.k = k; apply(); keep(); };
+  const zoomAt = (px, py, k) => { k = Math.max(0.02, Math.min(6, k)); S.tx = px - ((px - S.tx) / S.k) * k; S.ty = py - ((py - S.ty) / S.k) * k; S.k = k; apply(); keep(); };
   const keep = () => { V.bview = { k: S.k, tx: S.tx, ty: S.ty }; };
   let travel = 0;
   svg.addEventListener('pointerdown', (e) => { if (e.button !== 0 && e.pointerType === 'mouse') return; S.drag = { x: e.clientX, y: e.clientY, tx: S.tx, ty: S.ty }; travel = 0; });
@@ -1120,7 +1321,7 @@ function ringPan(svg, extent) {
   svg.addEventListener('pointerup', end);
   svg.addEventListener('pointercancel', end);
   svg.addEventListener('wheel', (e) => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, S.k * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
-  return { fit: () => { fit(); V.bview = null; }, zoomBy: (f) => zoomAt(W() / 2, H() / 2, S.k * f), dragged: () => travel > 3, state: () => ({ k: S.k, tx: S.tx, ty: S.ty }) };
+  return { fit: () => { fit(); V.bview = null; }, zoomBy: (f) => zoomAt(W() / 2, H() / 2, S.k * f), dragged: () => travel > 3, state: () => ({ k: S.k, tx: S.tx, ty: S.ty }), refix: () => { if (onScale) onScale(Math.max(1, 0.85 / S.k)); } };
 }
 
 async function colData() {
@@ -1249,7 +1450,7 @@ function drawPath(cols) {
   cols.forEach((x, i) => {
     if (x.c.key) { parts.push(`<span class="gv-pe mono">${esc(nw ? local(x.g.pq) : x.g.pq)}${x.g.dir === 'in' ? ' ←' : ''}${IC.arrow}</span>`); return; }
     const ty = x.f.cls[0];
-    parts.push(`<button class="gv-pn${i === cols.length - 1 ? ' last' : ''}${i === 0 ? ' root' : ''}" data-pn="${i}">${swatch(ty ? ty.iri : null)}${nmHtml(x.f, x.f.label ? 'nm' : 'nm mono')}</button>`);
+    parts.push(`<button class="gv-pn${i === cols.length - 1 ? ' last' : ''}${i === 0 ? ' root' : ''}" data-pn="${i}">${swatch(ty ? ty.iri : null)}${nmHtml(x.f, x.f.label ? 'nm' : 'nm mono', 220)}</button>`);
   });
   const show = nw ? parts.slice(-3) : parts;
   host.innerHTML = (nw && cols.length > 1 ? '<button class="gv-back" data-back aria-label="Back">‹</button>' : '') + show.join('');
@@ -1322,14 +1523,15 @@ async function drawPanel() {
   const ty = f.cls[0];
   const isF = u === S.focus;
   const expd = isExp(u, null);
-  const head = `<div class="gv-dhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span>${esc(ty ? ty.name : '')}</span>${f.home ? `<span class="gv-dot">·</span><span class="mono">${esc(f.home)}</span>` : ''}${nw ? `<span class="gv-dn mono">${n(f.total)} edges</span>` : ''}${S.mode === 'b' && !nw ? '<button class="gv-x" data-close aria-label="Close">×</button>' : ''}</div><div class="gv-dt${f.label && !/^[\w.]+$/.test(disp(f).t) ? '' : ' mono'}">${esc(disp(f).t)}</div><div class="gv-di mono">${esc(f.props.find((p) => /file|path/i.test(p[0])) ? f.props.find((p) => /file|path/i.test(p[0]))[1] : f.qname)}</div></div>`;
+  const head = `<div class="gv-dhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span class="gv-tyn">${esc(ty ? ty.name : '')}</span>${nw ? `<span class="gv-dn mono">${n(f.total)} edges</span>` : ''}${S.mode === 'b' && !nw ? '<button class="gv-x" data-close aria-label="Close">×</button>' : ''}</div><div class="gv-dt${f.label && !/^[\w.]+$/.test(disp(f).t) ? '' : ' mono'}">${brk(disp(f).t)}</div><div class="gv-di mono">${brk(f.props.find((p) => /file|path/i.test(p[0])) ? f.props.find((p) => /file|path/i.test(p[0]))[1] : f.qname)}</div>${f.home ? `<div class="gv-dg mono">${brk(f.home)}</div>` : ''}</div>`;
   const acts = `<div class="gv-acts"><button class="gv-btn pri" data-act="focus" ${isF ? 'disabled' : ''}>Focus</button><button class="gv-btn${expd ? ' on' : ''}" data-act="expand" aria-pressed="${expd}">Expand</button><button class="gv-btn" data-act="query">Query</button><a class="gv-btn" data-term href="${esc(C.termHref(u))}" data-nav>Open term</a></div>`;
   const edgeRow = (g) => {
     const on = S.mode === 'c' ? S.cols.some((c) => c.iri === u && c.key === g.key) : isF ? g.state === 'show' || (g.state === undefined && gstate(g) === 'show') : isExp(u, g.key);
-    return `<button class="gv-er${on ? ' on' : ''}" data-ek="${esc(g.key)}" aria-pressed="${on}"><span class="d">${g.dir}</span><span class="nm mono">${esc(g.pq)}</span><span class="n mono">${n(g.n)}</span><span class="t">${on ? '✓' : '+'}</span></button>`;
+    return `<button class="gv-er${on ? ' on' : ''}" data-ek="${esc(g.key)}" aria-pressed="${on}"><span class="d">${g.dir}</span><span class="nm mono">${brk(g.pq)}</span><span class="n mono">${n(g.n)}</span><span class="t">${on ? '✓' : '+'}</span></button>`;
   };
   const props = f.props.slice(0, 8);
-  const propsHtml = props.length ? `<div class="gv-dsec gv-kv">${props.map(([k, v]) => `<div class="kv"><span>${esc(local(k))}</span><span class="mono">${esc(v)}</span></div>`).join('')}${f.props.length > 8 ? `<button class="gv-lnk" data-act="query">${n(f.props.length - 8)} more</button>` : ''}</div>` : '';
+  const prose = (v) => /\s/.test(String(v)) && String(v).length > 48;
+  const propsHtml = props.length ? `<div class="gv-dsec gv-kv">${props.map(([k, v]) => prose(v) ? `<div class="kv long"><span>${esc(local(k))}</span><p class="gv-pv">${esc(v)}</p><button class="gv-lnk gv-pvm" data-pv hidden>More</button></div>` : `<div class="kv"><span>${esc(local(k))}</span><span${/\s/.test(String(v)) ? '' : ' class="mono"'}>${brk(v)}</span></div>`).join('')}${f.props.length > 8 ? `<button class="gv-lnk" data-act="query">${n(f.props.length - 8)} more</button>` : ''}</div>` : '';
   const groups = isF && V.model ? V.model.groups : f.groups;
   const edges = `<div class="gv-dsec gv-edges"><div class="gv-sh"><span>Edges</span><span class="mono">${n(f.total)}</span></div>${groups.map(edgeRow).join('') || '<div class="wb-none">0</div>'}</div>`;
   const foot = `<div class="gv-dfoot"><button data-act="copy">Copy IRI</button>${!isF && S.mode !== 'c' ? '<button data-act="hide">Hide</button>' : ''}</div>`;
@@ -1345,10 +1547,13 @@ async function drawPanel() {
   }
   bindU();
   host.hidden = false;
+  host.querySelectorAll('.kv.long').forEach((k) => { const p = k.querySelector('.gv-pv'); k.querySelector('[data-pv]').hidden = p.scrollHeight <= p.clientHeight + 2; });
   host.classList.toggle('full', !!V.sheetFull);
   if (S.mode === 'b') { const rl = $('#gvrail'); if (rl && nw) rl.classList.add('hidden'); }
   host.onclick = (e) => {
     const a = e.target.closest('[data-act]');
+    const pv = e.target.closest('[data-pv]');
+    if (pv) { const k = pv.closest('.kv'); const on = k.classList.toggle('open'); pv.textContent = on ? 'Less' : 'More'; done(); return; }
     if (e.target.closest('[data-handle]')) { V.sheetFull = !V.sheetFull; host.classList.toggle('full', V.sheetFull); done(); return; }
     if (e.target.closest('[data-close]')) { S.sel = null; save(); host.hidden = true; if (V.qg) V.qg.select(null); $$('.gv-ring [data-id]').forEach((g) => g.classList.remove('sel')); const rl = $('#gvrail'); if (rl) rl.classList.remove('hidden'); done(); return; }
     const ek = e.target.closest('[data-ek]');

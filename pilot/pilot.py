@@ -4112,6 +4112,14 @@ GV_FNS = ["clk_ramp_init", "clk_ramp_step", "clk_set_target", "clk_limit_check",
 GV_TICKETS = 1206
 GV_OBS = "SWDEV-0001"
 GV_OB = "https://example.org/fw/moda/observation/SWDEV-0001/"
+GV_LT = "https://example.org/fw/moda/ticket/LT-4952"
+GV_LT_T = "'Assertion Failed' popup observed intermittently during first launch for Module A power-up sequence: The Long Title Edition"
+GV_LT_C = ("The memory allocation related issue observed in Module A on the first launch, though the board recovers by ignoring the popup. "
+           "The repro rate is 2/5 for each fresh image download. The issue is not observed from the second boot once the shader cache is warm. "
+           "Observed on mobile platforms (verified with board rev B, rev C and rev D). Not observed on desktop platforms with discrete graphics.")
+GV_LT_SMALL = [("observedTicket", "in", 4), ("used", "out", 2), ("placedTicket", "in", 2), ("linkFrom", "out", 1), ("reportingTicket", "in", 1), ("commentOn", "in", 1)]
+GV_LT_BIG = ["relatedTo", "blocks", "duplicates", "mentions", "attachedLog", "testedOn", "assignedTeam", "linkedChange"]
+GV_LT_WORDS = ["Observation Application", "Program", "Regression", "Event", "Handoff", "Build", "Sighting", "Review"]
 
 
 def gv_data(d):
@@ -4200,6 +4208,20 @@ def gv_data(d):
         t("feature/moda", ob, fw("observedTicket"), ot)
         t("feature/moda", ob, fw("observationKind"), fw("kind/" + ("hang", "timeout")[k % 2]))
         t("feature/moda", ob, fw("observedValue"), lit(f"{3.2 + k / 10:.1f} ms"))
+    lt = f"<{GV_LT}>"
+    t("feature/moda", lt, T, fw("Ticket"))
+    t("feature/moda", lt, GV_LBL, lit(GV_LT_T))
+    t("feature/moda", lt, "<http://www.w3.org/2000/01/rdf-schema#comment>", lit(GV_LT_C))
+    t("feature/moda", lt, fw("status"), lit("Open"))
+    kk = 0
+    for p_, d_, cnt in GV_LT_SMALL + [(b, "out", 30) for b in GV_LT_BIG]:
+        for i in range(cnt):
+            kk += 1
+            x = m(f"long/{p_}-{i:02d}")
+            word = GV_LT_WORDS[kk % len(GV_LT_WORDS)]
+            t("feature/moda", x, T, fw(word.split()[0]))
+            t("feature/moda", x, GV_LBL, lit(f"{word}: 2026-05-{1 + kk % 28:02d}T03:42:{kk % 60:02d}Z-LT-4952-{p_}-{i:02d} first launch regression after resume on board rev {chr(66 + kk % 3)}"))
+            t("feature/moda", lt if d_ == "out" else x, fw(p_), x if d_ == "out" else lt)
     files = {}
     for g, lines in out.items():
         fp = os.path.join(d, g.replace("/", "-") + ".nt")
@@ -4371,7 +4393,7 @@ async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
                 check(bx[0] >= 0 and bx[1] >= 0 and bx[2] <= q["w"] and bx[3] <= q["h"], f"{tag}: the neighborhood fits the canvas {bx} {q['w']}x{q['h']}")
             else:
                 n = await pg.locator(".gv-ring [data-id]").count()
-                chip = await pg.text_content(f".gv-ring [data-chip='{GV_K('in', GV_FW + 'affects')}']") or ""
+                chip = await pg.text_content(f".gv-ring .gv-chip[data-chip='{GV_K('in', GV_FW + 'affects')}']") or ""
                 hops = await pg.eval_on_selector_all("[data-hn]", "els => els.map((e) => e.textContent)")
                 check(n == len(st["drawn"]) and "1,206" in chip, f"{tag}: rings draw every node and a 1,206 ticket band {n} {chip!r}")
                 check(hops[0] == f"{hood:,}" and hops[1:] == ["", ""], f"{tag}: hop chips count 1 hop and leave 2 and 3 hops until opened {hops}")
@@ -4427,7 +4449,7 @@ async def g_gv_labels(browser, G, theme, w, h):
         await pg.screenshot(path=os.path.join(SHOTS, "gv", f"labels-{w}-{theme}.png"))
         check(list(want) in [list(c) for c in chips], f"{tag}: the path chip shows label, local name and type tag {chips}")
         await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": ot, "mode": "b"}))
-        ring = await pg.eval_on_selector_all(".gv-ring .gv-n:not(.focus) .nl", "els => els.map((e) => [e.textContent, (e.querySelector('.ty') || {}).textContent])")
+        ring = await pg.eval_on_selector_all(".gv-ring .gv-n:not(.focus)", "els => els.map((e) => [e.querySelector('.nl').textContent, e.dataset.ty])")
         check(sum(1 for r in ring if r[1] == "Observation" and ("Hang: " in r[0] or "Timeout: " in r[0])) == 4, f"{tag}: Rings labels show kind and value with a type tag {ring}")
         await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": ob, "mode": "a"}))
         txt = await pg.evaluate("() => QuadraGraphView.state.qg.state().text")
@@ -4727,6 +4749,130 @@ async def g_gv_empty(browser, G, w, h):
         await ctx.close()
 
 
+GV_OVL_JS = r"""() => {
+  const svg = document.querySelector('.gv-ring');
+  if (!svg) return { err: 'no rings svg' };
+  const P = [];
+  const vis = (e) => { for (let x = e; x && x !== svg; x = x.parentNode) if (x.style && x.style.display === 'none') return false; return true; };
+  const tf = (m) => ([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
+  const quad = (el, b) => [[b.x, b.y], [b.x + b.width, b.y], [b.x + b.width, b.y + b.height], [b.x, b.y + b.height]].map(tf(el.getScreenCTM()));
+  const own = (el) => { const g = el.closest('[data-id], [data-chip]'); return g ? (g.dataset.id || 'chip ' + g.dataset.chip) : '?'; };
+  for (const t of svg.querySelectorAll('.gv-n .nl')) { if (!vis(t) || !t.textContent) continue; const b = t.getBBox(); if (b.width) P.push({ o: own(t), k: 'label', s: t.textContent, q: quad(t, b) }); }
+  for (const t of svg.querySelectorAll('.gv-hub text')) { const b = t.getBBox(); if (b.width) P.push({ o: own(t), k: 'hub', s: t.textContent, q: quad(t, b) }); }
+  for (const r of svg.querySelectorAll('.gv-chip rect')) if (vis(r)) P.push({ o: own(r), k: 'chip', s: r.parentNode.textContent, q: quad(r, r.getBBox()) });
+  for (const sh of svg.querySelectorAll('.gv-n:not(.focus) .fill')) P.push({ o: own(sh), k: 'node', s: own(sh).split('/').pop(), q: quad(sh, sh.getBBox()) });
+  const plate = svg.querySelector('.gv-hub .plate');
+  if (plate) { const R = +plate.getAttribute('r'); const q = []; for (let i = 0; i < 24; i++) { const a = i * Math.PI / 12; q.push([Math.cos(a) * R, Math.sin(a) * R]); } P.push({ o: own(plate), k: 'plate', s: '', q: q.map(tf(plate.getScreenCTM())) }); }
+  let slabs = 0;
+  svg.querySelectorAll('.gv-slab').forEach((t, i) => {
+    if (!vis(t)) return;
+    slabs++;
+    const n = t.getNumberOfChars(), fs = parseFloat(getComputedStyle(t).fontSize), f = tf(t.getScreenCTM()), txt = t.textContent;
+    for (let c = 0; c < n; c++) {
+      if (/\s/.test(txt[c])) continue;
+      let s0, e0;
+      try { s0 = t.getStartPositionOfChar(c); e0 = t.getEndPositionOfChar(c); } catch (_) { continue; }
+      const dx = e0.x - s0.x, dy = e0.y - s0.y, L = Math.hypot(dx, dy) || 1, ux = dy / L, uy = -dx / L, a = fs * 0.75, d = fs * 0.2;
+      P.push({ o: 'slab' + i, k: 'slab', s: txt, q: [f([s0.x + ux * a, s0.y + uy * a]), f([e0.x + ux * a, e0.y + uy * a]), f([e0.x - ux * d, e0.y - uy * d]), f([s0.x - ux * d, s0.y - uy * d])] });
+    }
+  });
+  const shrink = (q) => { const cx = q.reduce((a, p) => a + p[0], 0) / q.length, cy = q.reduce((a, p) => a + p[1], 0) / q.length; return q.map(([x, y]) => { const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1, k = Math.max(0, l - 0.75) / l; return [cx + dx * k, cy + dy * k]; }); };
+  const proj = (q, nx, ny) => { let lo = Infinity, hi = -Infinity; for (const p of q) { const v = p[0] * nx + p[1] * ny; lo = Math.min(lo, v); hi = Math.max(hi, v); } return [lo, hi]; };
+  const sep = (a, b) => { for (const q of [a, b]) for (let i = 0; i < q.length; i++) { const p1 = q[i], p2 = q[(i + 1) % q.length], nx = p2[1] - p1[1], ny = p1[0] - p2[0]; const [a0, a1] = proj(a, nx, ny), [b0, b1] = proj(b, nx, ny); if (a1 <= b0 || b1 <= a0) return true; } return false; };
+  P.forEach((p) => { p.q = shrink(p.q); const xs = p.q.map((v) => v[0]), ys = p.q.map((v) => v[1]); p.bb = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; });
+  const G = new Map(), C = 48, bad = [], seen = new Set();
+  P.forEach((p, i) => {
+    for (let x = Math.floor(p.bb[0] / C); x <= Math.floor(p.bb[2] / C); x++) for (let y = Math.floor(p.bb[1] / C); y <= Math.floor(p.bb[3] / C); y++) {
+      const key = x + ',' + y, l = G.get(key) || [];
+      for (const j of l) {
+        const q = P[j];
+        if (q.o === p.o || seen.has(j + ' ' + i)) continue;
+        seen.add(j + ' ' + i);
+        if (p.bb[0] >= q.bb[2] || q.bb[0] >= p.bb[2] || p.bb[1] >= q.bb[3] || q.bb[1] >= p.bb[3]) continue;
+        if (!sep(p.q, q.q)) bad.push(q.k + ':' + q.s.slice(0, 32) + ' x ' + p.k + ':' + p.s.slice(0, 32));
+      }
+      l.push(i); G.set(key, l);
+    }
+  });
+  return { n: P.length, labels: P.filter((p) => p.k === 'label').length, slabs, nbad: bad.length, bad: bad.slice(0, 6) };
+}"""
+GV_CUT_JS = r"""() => {
+  const sep = /[\s\-_/:.#·,;]/;
+  const chk = (lines, full) => { let p = 0; for (let i = 0; i < lines.length; i++) { let L = lines[i]; const ell = L.endsWith('…') && !full.startsWith(L, p); if (ell) L = L.slice(0, -1); while (/\s/.test(full[p] || '')) p++; if (!full.startsWith(L, p)) return 'mismatch ' + L; p += L.length; const nx = full[p], last = L[L.length - 1]; if (nx !== undefined && !/\s/.test(nx) && !sep.test(last) && !sep.test(nx)) return 'mid-word ' + L + '|' + full.slice(p, p + 6); if (ell) return null; } return p >= full.trimEnd().length ? null : 'short ' + lines.join('/'); };
+  const bad = [];
+  let cut = 0;
+  for (const g of document.querySelectorAll('.gv-ring .gv-n:not(.focus)')) { const t = g.querySelector('.nl').textContent; if (!t) continue; if (t !== g.dataset.full) cut++; const e = chk([t], g.dataset.full); if (e) bad.push(e); }
+  const hub = document.querySelector('.gv-ring .gv-hub');
+  const lines = hub ? [...hub.querySelectorAll('.fl tspan')].map((e) => e.textContent) : [];
+  const he = hub ? chk(lines, hub.dataset.full) : 'no hub';
+  if (he) bad.push('hub ' + he);
+  return { bad: bad.slice(0, 6), cut, hub: lines };
+}"""
+GV_BREAKS_JS = r"""(sel) => { const out = []; for (const el of document.querySelectorAll(sel)) { if (!el.offsetParent) continue; const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); const ch = []; let n; while ((n = w.nextNode())) for (let i = 0; i < n.data.length; i++) { const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 1); const b = r.getClientRects()[0]; if (b && b.width) ch.push([n.data[i], b.top]); else if (/\s/.test(n.data[i]) && ch.length) ch.push([n.data[i], ch[ch.length - 1][1]]); } for (let i = 1; i < ch.length; i++) if (ch[i][1] > ch[i - 1][1] + 4 && !/[\s\-_/:.#·,;]/.test(ch[i - 1][0]) && !/[\s\-_/:.#·,;]/.test(ch[i][0])) out.push(el.className + ' ' + ch.slice(Math.max(0, i - 10), i).map((c) => c[0]).join('') + '|' + ch.slice(i, i + 10).map((c) => c[0]).join('')); } return out; }"""
+GV_PROSE_JS = r"""() => { const p = document.querySelector('#gvpanel .kv.long .gv-pv'); if (!p) return null; const k = p.closest('.gv-kv'), cs = getComputedStyle(p), ks = getComputedStyle(k); const ty = document.querySelector('#gvpanel .gv-tyn'); return { label: p.previousElementSibling.textContent, font: cs.fontFamily, size: parseFloat(cs.fontSize), w: p.getBoundingClientRect().width, avail: k.getBoundingClientRect().width - parseFloat(ks.paddingLeft) - parseFloat(ks.paddingRight), tyRects: ty ? ty.getClientRects().length : 0, tyH: ty ? ty.getBoundingClientRect().height : 0, ty: ty ? ty.textContent : '' }; }"""
+GV_QGBOX_JS = r"""() => { const b = QuadraGraphView.state.qg.state().boxes; const bad = []; for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) { const p = b[i], q = b[j]; if (p[0] < q[2] - 1 && q[0] < p[2] - 1 && p[1] < q[3] - 1 && q[1] < p[3] - 1) bad.push([p, q]); } return { n: b.length, bad: bad.slice(0, 4), nbad: bad.length }; }"""
+GV_PILLS_JS = r"""() => [...document.querySelectorAll('.gv-path .gv-pn .nm')].map((e) => ({ t: e.textContent, ti: e.getAttribute('title') || '', over: e.scrollWidth > e.clientWidth + 1 }))"""
+
+
+async def g_gv_rings(browser, G, theme, w, h):
+    ctx, pg, errs = await gv_ctx(browser, G.base, w, h, theme)
+    tag = f"gview rings {theme} {w}"
+    wide = w >= 820
+    url = "/graph?" + urllib.parse.urlencode({"iri": GV_LT, "mode": "b"})
+    try:
+        await gv_open(pg, G.base, url)
+        for kind in ("small", "dense"):
+            if kind == "dense":
+                await pg.evaluate("() => { const k = 'quadra.gv'; const s = JSON.parse(localStorage.getItem(k)); for (const g of window.__gv.groups) { s.pred[g.key] = 'show'; s.more[g.key] = g.n; } s.sel = null; localStorage.setItem(k, JSON.stringify(s)); }")
+                await gv_open(pg, G.base, url)
+            st = await gv_st(pg)
+            want = 11 if kind == "small" else 11 + 30 * len(GV_LT_BIG)
+            check(st["focus"] == GV_LT and len(st["drawn"]) - 1 == want, f"{tag} {kind}: rings draw {want} neighbours {len(st['drawn']) - 1}")
+            lab = await pg.evaluate("() => QuadraGraphView.state.ringLab")
+            ov = await pg.evaluate(GV_OVL_JS)
+            check(ov.get("nbad") == 0 and ov.get("labels", 0) >= ((8 if wide else 4) if kind == "small" else (30 if wide else 20)), f"{tag} {kind}: no label, node, chip or hub text overlaps {ov.get('nbad')} {ov.get('bad')} labels {ov.get('labels')} {lab}")
+            cut = await pg.evaluate(GV_CUT_JS)
+            check(not cut["bad"] and len(cut["hub"]) >= 2, f"{tag} {kind}: labels and the wrapped hub title end at word boundaries {cut['bad']} hub {cut['hub']}")
+            if kind == "small" and wide:
+                check(ov.get("slabs", 0) >= 2, f"{tag}: sector labels run along the ring {ov.get('slabs')}")
+            if wide:
+                pick = await pg.evaluate("() => { const g = [...document.querySelectorAll('.gv-ring .gv-n:not(.focus)')].find((g) => g.querySelector('.nl').textContent !== g.dataset.full); return g ? [g.dataset.id, g.dataset.full] : null; }")
+                check(pick is not None, f"{tag} {kind}: some long label is shortened")
+                if pick:
+                    await pg.hover(f".gv-ring [data-id='{pick[0]}'] .fill")
+                    tip = await pg.evaluate("() => { const t = document.querySelector('.gv-tip'); return t && !t.hidden ? t.querySelector('.t').textContent : null; }")
+                    check(tip == pick[1], f"{tag} {kind}: hovering a node shows its full name {tip!r}")
+                    await pg.mouse.move(2, h - 2)
+            await pg.screenshot(path=os.path.join(SHOTS, "gv", f"rings-{kind}-{w}-{theme}.png"))
+        await gv_do(pg, lambda: pg.click(".gv-ring .gv-hub .fill"))
+        dt = await pg.inner_text("#gvpanel .gv-dt")
+        check(" ".join(dt.split()) == GV_LT_T, f"{tag}: the panel names the focus in full {dt!r}")
+        br = await pg.evaluate(GV_BREAKS_JS, "#gvpanel .gv-dt, #gvpanel .gv-di, #gvpanel .gv-dg, #gvpanel .gv-dh, #gvpanel .gv-er .nm")
+        check(not br, f"{tag}: panel title, IRI and type never break mid-word {br[:4]}")
+        if wide:
+            pr = await pg.evaluate(GV_PROSE_JS)
+            check(pr and pr["label"] == "comment" and "mono" not in pr["font"].lower() and pr["size"] >= 13 and pr["w"] >= pr["avail"] - 2, f"{tag}: the comment spans the panel width in the text font {pr}")
+            check(pr and pr["tyRects"] == 1 and pr["tyH"] <= 20 and pr["ty"] == "Ticket", f"{tag}: the type label sits on one line {pr}")
+            await pg.screenshot(path=os.path.join(SHOTS, "gv", f"rings-panel-{w}-{theme}.png"))
+        await pg.evaluate("() => { const s = JSON.parse(localStorage.getItem('quadra.gv')); s.pred = {}; s.more = {}; s.sel = null; localStorage.setItem('quadra.gv', JSON.stringify(s)); }")
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_LT, "mode": "a"}))
+        qb = await pg.evaluate(GV_QGBOX_JS)
+        check(qb["n"] >= 4 and qb["nbad"] == 0, f"{tag}: Canvas labels never overlap {qb}")
+        await pg.screenshot(path=os.path.join(SHOTS, "gv", f"canvas-long-{w}-{theme}.png"))
+        await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_LT, "mode": "c"}))
+        await gv_do(pg, lambda: pg.click(f".gv-cg[data-key='{GV_K('in', GV_FW + 'observedTicket')}']"))
+        first = await pg.get_attribute(".gv-col.gv-lst .gv-ci", "data-pick")
+        await gv_do(pg, lambda: pg.click(f".gv-col.gv-lst .gv-ci[data-pick='{first}']"))
+        br = await pg.evaluate(GV_BREAKS_JS, ".gv-ci .nm, .gv-ct .t, .gv-cg .nm, .gv-nhead .gv-dt, #gvpanel .gv-dt, #gvpanel .gv-di")
+        check(not br, f"{tag}: Columns names wrap at word boundaries {br[:4]}")
+        pills = await pg.evaluate(GV_PILLS_JS)
+        check(pills and all(not p["over"] and (p["t"] == (p["ti"] or p["t"]) or (p["t"].endswith("…") and p["ti"].startswith(p["t"][:-1]))) for p in pills), f"{tag}: path chips shorten at word boundaries with the full name on hover {pills}")
+        await pg.screenshot(path=os.path.join(SHOTS, "gv", f"columns-long-{w}-{theme}.png"))
+        check(not errs, f"{tag}: no page errors {errs[:3]}")
+    finally:
+        await ctx.close()
+
+
 async def g_gview(G):
     from playwright.async_api import async_playwright
     import base64
@@ -4743,6 +4889,7 @@ async def g_gview(G):
         jobs += [g_gv_cycle(browser, G, th, w, h) for th in ("dark", "light") for (w, h) in ((1440, 900), (390, 844))]
         jobs += [g_gv_labels(browser, G, th, w, h) for th, (w, h) in (("dark", (1440, 900)), ("light", (390, 844)))]
         jobs += [g_gv_busy(browser, G, th, w, h) for th, (w, h) in (("dark", (1440, 900)), ("light", (390, 844)))]
+        jobs += [g_gv_rings(browser, G, th, w, h) for th in ("dark", "light") for (w, h) in ((1440, 900), (390, 844))]
         jobs += [g_gv_flow(browser, G), g_gv_narrow(browser, G)] + [g_gv_empty(browser, G, w, h) for (w, h) in ((1440, 900), (390, 844))]
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
