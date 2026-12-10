@@ -6,35 +6,57 @@
 #include <string.h>
 #include <pthread.h>
 
-#define IX_BUILD_SQL \
-  "insert into ix (term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search) " \
-  "select t.id, t.lex, pf.qn, x.label, x.def, x.types, coalesce(ns.prefix, ''), coalesce(ns.gkey, ''), " \
-  "  case when x.dep then 'deprecated' else coalesce(x.status, ns.status, 'draft') end, " \
-  "  coalesce(ns.owner, ''), coalesce(ns.marking, ''), x.rby, x.since, " \
-  "  setweight(to_tsvector('simple', x.label || ' ' || regexp_replace(x.label, '[_./:-]', ' ', 'g')), 'A') " \
-  "  || setweight(to_tsvector('simple', coalesce(pf.qn, '') || ' ' || regexp_replace(t.lex, '[_./:#-]', ' ', 'g')), 'B') " \
-  "  || setweight(to_tsvector('simple', x.def), 'C') " \
-  "from ix_todo d " \
-  "join term t on t.id = d.term and t.kind = 1 " \
-  "left join lateral (select * from ix_ns n where starts_with(t.lex, n.base) order by length(n.base) desc limit 1) ns on true " \
-  "left join lateral (select n.name || ':' || substr(t.lex, length(n.base) + 1) as qn from ix_pfx n " \
-  "                   where starts_with(t.lex, n.base) and length(t.lex) > length(n.base) " \
-  "                     and substr(t.lex, length(n.base) + 1) ~ '^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$' and right(t.lex, 1) <> '.' " \
-  "                   order by length(n.base) desc limit 1) pf on true " \
-  "cross join lateral (select " \
-  "  coalesce(nullif((select o.lex from quad_head q join term o on o.id = q.o left join graph_meta gm on gm.gid = q.g where q.s = t.id and q.p = any({LP}) " \
-  "                   order by array_position({LP}, q.p), gm.valid_to is not null, gm.valid_to desc, gm.valid_from desc nulls last, o.lang <> 'en', o.lex limit 1), ''), " \
-  "           (select nullif(concat_ws(' · ', f.c, coalesce(f.k || ': ' || f.v, f.k, f.v, case when f.c is not null then substring(t.lex from '[#/:]([^#/:]+)$') end)), '') from (select (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any({LP}) order by array_position({LP}, lq.p), l.lang <> 'en', l.lex limit 1), substring(ct.lex from '[#/:]([^#/:]+)$'), ct.lex) from quad_head q join term ct on ct.id = q.o where q.s = t.id and q.p = {TY} and ct.kind = 1 and not starts_with(ct.lex, 'http://www.w3.org/') order by ct.lex limit 1) as c, (select coalesce((select l.lex from quad_head lq join term l on l.id = lq.o where lq.s = q.o and lq.p = any({LP}) order by array_position({LP}, lq.p), l.lang <> 'en', l.lex limit 1), substring(o.lex from '[#/:]([^#/:]+)$'), o.lex) from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 1 and q.p <> {TY} and pt.lex ~* '(kind|type|category|status|severity|role|state)$' order by pt.lex, o.lex limit 1) as k, (select o.lex from quad_head q join term o on o.id = q.o join term pt on pt.id = q.p where q.s = t.id and o.kind = 3 and q.p <> all({LP}) and q.p <> all({DP}) and length(o.lex) between 1 and 80 and strpos(o.lex, chr(10)) = 0 order by pt.lex !~* '(name|title|value|code|key|id|number|summary)$', pt.lex, o.lex limit 1) as v) f), " \
-"           substring(t.lex from '[#/:]([^#/:]+)$'), t.lex) as label, " \
-  "  coalesce((select o.lex from quad_head q join term o on o.id = q.o left join graph_meta gm on gm.gid = q.g where q.s = t.id and q.p = any({DP}) " \
-  "            order by array_position({DP}, q.p), gm.valid_to is not null, gm.valid_to desc, gm.valid_from desc nulls last, o.lex limit 1), '') as def, " \
-  "  array(select z.lex from (select distinct o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {TY}) z " \
-  "        order by z.lex like 'http://www.w3.org/%', z.lex) as types, " \
-  "  nullif((select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {ST} limit 1), '') as status, " \
-  "  exists (select 1 from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {DE} and o.lex = 'true') as dep, " \
-  "  (select o.lex from quad_head q join term o on o.id = q.o where q.s = t.id and q.p = {RB} limit 1) as rby, " \
-  "  (select min(added_in) from quad_head q where q.s = t.id) as since) x " \
-  "where exists (select 1 from quad_head q where q.s = t.id)"
+#define IX_BUILD_SQL { \
+  "drop table if exists ix_bk, ix_bq, ix_bl, ix_bd, ix_bt, ix_bm, ix_bu, ix_bc, ix_bkk, ix_bv, ix_bol, ix_bf, ix_b;\n", \
+  "create temp table ix_bk on commit drop as select k.g, k.term, t.lex as iri, min(q.added_in) as since " \
+  "from ({KEYS}) k join term t on t.id = k.term and t.kind = 1 join quad_head q on q.s = k.term{GJ} group by k.g, k.term, t.lex;\n", \
+  "analyze ix_bk;\n", \
+  "create temp table ix_bq on commit drop as select k.g, k.term, q.p, q.g as qg, o.lex, o.lang from ix_bk k join quad_head q on q.s = k.term{GJ} " \
+  "join term o on o.id = q.o where q.p = any({LP}) or q.p = any({DP}) or q.p in ({TY}, {ST}, {DE}, {RB});\n", \
+  "analyze ix_bq;\n", \
+  "create temp table ix_bl on commit drop as select distinct on (b.g, b.term) b.g, b.term, b.lex from ix_bq b left join graph_meta gm on gm.gid = b.qg " \
+  "where b.p = any({LP}) order by b.g, b.term, array_position({LP}, b.p), gm.valid_to is not null, gm.valid_to desc, gm.valid_from desc nulls last, b.lang <> 'en', b.lex;\n", \
+  "create temp table ix_bd on commit drop as select distinct on (b.g, b.term) b.g, b.term, b.lex from ix_bq b left join graph_meta gm on gm.gid = b.qg " \
+  "where b.p = any({DP}) order by b.g, b.term, array_position({DP}, b.p), gm.valid_to is not null, gm.valid_to desc, gm.valid_from desc nulls last, b.lex;\n", \
+  "create temp table ix_bt on commit drop as select g, term, array_agg(lex order by lex like 'http://www.w3.org/%', lex) as types " \
+  "from (select distinct g, term, lex from ix_bq where p = {TY}) z group by g, term;\n", \
+  "create temp table ix_bm on commit drop as select g, term, min(lex) filter (where p = {ST}) as status, " \
+  "coalesce(bool_or(lex = 'true') filter (where p = {DE}), false) as dep, min(lex) filter (where p = {RB}) as rby from ix_bq where p in ({ST}, {DE}, {RB}) group by g, term;\n", \
+  "create temp table ix_bu on commit drop as select k.g, k.term, k.iri from ix_bk k left join ix_bl l on l.g = k.g and l.term = k.term where coalesce(l.lex, '') = '';\n", \
+  "analyze ix_bu;\n", \
+  "create temp table ix_bc on commit drop as select distinct on (k.g, k.term) k.g, k.term, ct.id as cid, ct.lex from ix_bu k join quad_head q on q.s = k.term{GJ} " \
+  "join term ct on ct.id = q.o where q.p = {TY} and ct.kind = 1 and not starts_with(ct.lex, 'http://www.w3.org/') order by k.g, k.term, ct.lex;\n", \
+  "create temp table ix_bkk on commit drop as select distinct on (k.g, k.term) k.g, k.term, o.id as kid, o.lex from ix_bu k join quad_head q on q.s = k.term{GJ} " \
+  "join term o on o.id = q.o join term pt on pt.id = q.p where o.kind = 1 and q.p <> {TY} and pt.lex ~* '(kind|type|category|status|severity|role|state)$' " \
+  "order by k.g, k.term, pt.lex, o.lex;\n", \
+  "create temp table ix_bv on commit drop as select distinct on (k.g, k.term) k.g, k.term, o.lex from ix_bu k join quad_head q on q.s = k.term{GJ} " \
+  "join term o on o.id = q.o join term pt on pt.id = q.p where o.kind = 3 and q.p <> all({LP}) and q.p <> all({DP}) and length(o.lex) between 1 and 80 " \
+  "and strpos(o.lex, chr(10)) = 0 order by k.g, k.term, pt.lex !~* '(name|title|value|code|key|id|number|summary)$', pt.lex, o.lex;\n", \
+  "create temp table ix_bol on commit drop as select distinct on (lq.s) lq.s as id, l.lex from quad_head lq join term l on l.id = lq.o " \
+  "where lq.s in (select cid from ix_bc union select kid from ix_bkk) and lq.p = any({LP}) order by lq.s, array_position({LP}, lq.p), l.lang <> 'en', l.lex;\n", \
+  "create temp table ix_bf on commit drop as select g, term, nullif(concat_ws(' · ', fc, coalesce(fk || ': ' || fv, fk, fv, " \
+  "case when fc is not null then substring(iri from '[#/:]([^#/:]+)$') end)), '') as fl " \
+  "from (select k.g, k.term, k.iri, coalesce(cl.lex, substring(c.lex from '[#/:]([^#/:]+)$'), c.lex) as fc, " \
+  "coalesce(kl.lex, substring(kk.lex from '[#/:]([^#/:]+)$'), kk.lex) as fk, v.lex as fv from ix_bu k " \
+  "left join ix_bc c on c.g = k.g and c.term = k.term left join ix_bol cl on cl.id = c.cid " \
+  "left join ix_bkk kk on kk.g = k.g and kk.term = k.term left join ix_bol kl on kl.id = kk.kid " \
+  "left join ix_bv v on v.g = k.g and v.term = k.term) z;\n", \
+  "create temp table ix_b on commit drop as select y.*, " \
+  "setweight(to_tsvector('simple', y.label || ' ' || regexp_replace(y.label, '[_./:-]', ' ', 'g')), 'A') " \
+  "|| setweight(to_tsvector('simple', coalesce(y.qname, '') || ' ' || regexp_replace(y.iri, '[_./:#-]', ' ', 'g')), 'B') " \
+  "|| setweight(to_tsvector('simple', y.definition), 'C') as search " \
+  "from (select k.g, k.term, k.iri, pf.qn as qname, " \
+  "coalesce(nullif(l.lex, ''), f.fl, substring(k.iri from '[#/:]([^#/:]+)$'), k.iri) as label, coalesce(d.lex, '') as definition, " \
+  "coalesce(ty.types, '{}') as types, coalesce(ns.prefix, '') as prefix, coalesce(ns.gkey, '') as graph, " \
+  "case when m.dep then 'deprecated' else coalesce(nullif(m.status, ''), ns.status, 'draft') end as status, " \
+  "coalesce(ns.owner, '') as owner, coalesce(ns.marking, '') as marking, m.rby as replaced_by, k.since, l.term is not null as lp " \
+  "from ix_bk k left join ix_bl l on l.g = k.g and l.term = k.term left join ix_bd d on d.g = k.g and d.term = k.term " \
+  "left join ix_bt ty on ty.g = k.g and ty.term = k.term left join ix_bm m on m.g = k.g and m.term = k.term left join ix_bf f on f.g = k.g and f.term = k.term " \
+  "left join lateral (select * from ix_ns n where starts_with(k.iri, n.base) order by length(n.base) desc limit 1) ns on true " \
+  "left join lateral (select n.name || ':' || substr(k.iri, length(n.base) + 1) as qn from ix_pfx n " \
+  "where starts_with(k.iri, n.base) and length(k.iri) > length(n.base) " \
+  "and substr(k.iri, length(n.base) + 1) ~ '^[A-Za-z0-9_][A-Za-z0-9_.:/-]*$' and right(k.iri, 1) <> '.' " \
+  "order by length(n.base) desc limit 1) pf on true) y" }
 
 const char *quadra_qsrc(quadra_ctx *x, long long v) {
   if (v < 0) return "(select id, g, s, p, o, added_in from quad_head)";
@@ -44,18 +66,32 @@ const char *quadra_qsrc(quadra_ctx *x, long long v) {
 
 static const char *ids_lit(quadra_ctx *x, const qj *ids) { return quadra_printf(A_, "'%s'::bigint[]", quadra_pg_int_array(A_, ids)); }
 
-static const char *build_sql(quadra_ctx *x) {
+#define IX_COLS "term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search"
+#define IX_B_HEAD "create temp table ix_b on commit drop as "
+
+static long long build(quadra_ctx *x, const char *keys, const char *gj, const char *into) {
   quadra_config *c = x->app->cfg;
-  const char *sub[][2] = {{"{LP}", ids_lit(x, quadra_tids_of(x, c->label_preds))},
+  const char *sub[][2] = {{"{KEYS}", keys},
+                          {"{GJ}", gj},
+                          {"{LP}", ids_lit(x, quadra_tids_of(x, c->label_preds))},
                           {"{DP}", ids_lit(x, quadra_tids_of(x, c->def_preds))},
                           {"{TY}", quadra_printf(A_, "%lld", quadra_tid(x, Q_RDF_TYPE))},
                           {"{ST}", quadra_printf(A_, "%lld", quadra_tid(x, Q_STATUS))},
                           {"{DE}", quadra_printf(A_, "%lld", quadra_tid(x, Q_DEPRECATED))},
                           {"{RB}", quadra_printf(A_, "%lld", quadra_tid(x, Q_REPLACED_BY))}};
-  char *s = (char *)IX_BUILD_SQL;
-  for (size_t i = 0; i < sizeof sub / sizeof *sub; i++) s = quadra_replace(A_, s, sub[i][0], sub[i][1]);
-  return s;
+  static const char *const st[] = IX_BUILD_SQL;
+  size_t ns = sizeof st / sizeof *st;
+  long long n = 0;
+  for (size_t j = 0; j < ns; j++) {
+    char *s = (char *)st[j];
+    for (size_t i = 0; i < sizeof sub / sizeof *sub; i++) s = quadra_replace(A_, s, sub[i][0], sub[i][1]);
+    if (j == ns - 1 && into) s = quadra_printf(A_, "insert into %s (" IX_COLS ") select " IX_COLS " from (%s) w", into, s + strlen(IX_B_HEAD));
+    n = X0(x, s);
+  }
+  return n;
 }
+
+static long long build_ix(quadra_ctx *x, const char *t) { return build(x, "select 0::bigint as g, term from ix_todo", "", t); }
 
 static void ix_rows(quadra_ctx *x, qj **ns, qj **pf) {
   quadra_config *c = x->app->cfg;
@@ -117,31 +153,22 @@ static void todo(quadra_ctx *x, const char *sql) {
   X0(x, quadra_printf(A_, "insert into ix_todo %s on conflict do nothing", sql));
 }
 
-#define IX_COLS "term, iri, qname, label, definition, types, prefix, graph, status, owner, marking, replaced_by, since, search"
-
-static void build_ver(quadra_ctx *x) {
-  const char *b = strstr(build_sql(x), "select ");
-  b = quadra_replace(A_, b, "select t.id, t.lex,", "select d.g, t.id, t.lex,");
-  b = quadra_replace(A_, b, "from ix_todo d", "from ix_vtodo d");
-  b = quadra_replace(A_, b, "quad_head q ", "(select * from quad_head where g = d.g) q ");
-  X0(x, "delete from ix_ver using ix_todo d where ix_ver.term = d.term");
+static void build_ver(quadra_ctx *x, const char *sfx) {
+  X0(x, quadra_printf(A_, "delete from ix_ver%s v using ix_todo d where v.term = d.term", sfx));
   X0(x, "drop table if exists ix_vtodo");
   X0(x, "create temp table ix_vtodo on commit drop as select distinct q.s as term, q.g from ix_todo d join quad_head q on q.s = d.term "
         "where exists (select 1 from quad_head z join graph_meta m on m.gid = z.g where z.s = d.term "
         "and (m.valid_from is not null or m.valid_to is not null or cardinality(m.keys) > 0))");
-  X0(x, "delete from ix_vtxt using ix_todo d where ix_vtxt.term = d.term");
-  X0(x, "drop table if exists ix_vrow");
-  X0(x, quadra_printf(A_, "create temp table ix_vrow on commit drop as select r.g, r.term, r.label, r.definition, r.types, r.search from (%s) r(g, " IX_COLS ")", b));
-  X0(x, quadra_printf(A_, "insert into ix_ver (g, term, label, types, lp, typed, hasdef, vf, vt, keys) "
-                          "select r.g, r.term, r.label, r.types, "
-                          "exists (select 1 from quad_head q where q.s = r.term and q.g = r.g and q.p = any(%s)), cardinality(r.types) > 0, r.definition <> '', "
-                          "m.valid_from, m.valid_to, coalesce(m.keys, '{}') from ix_vrow r left join graph_meta m on m.gid = r.g",
-                      ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds))));
-  X0(x, "insert into ix_vtxt (g, term, definition, search) select g, term, definition, search from ix_vrow");
-  X0(x, "delete from ix_dated using ix_todo d where ix_dated.term = d.term");
-  X0(x, "insert into ix_dated (term, dated, typed) select d.term, v.term is not null, coalesce(v.typed, false) from ix_todo d "
-        "left join (select v.term, bool_or(v.typed) as typed from ix_ver v join (select distinct term from ix_vtodo) t on t.term = v.term group by v.term) v "
-        "on v.term = d.term");
+  X0(x, quadra_printf(A_, "delete from ix_vtxt%s v using ix_todo d where v.term = d.term", sfx));
+  build(x, "select g, term from ix_vtodo", " and q.g = k.g", 0);
+  X0(x, quadra_printf(A_, "insert into ix_ver%s (g, term, label, types, lp, typed, hasdef, vf, vt, keys) "
+                          "select r.g, r.term, r.label, r.types, r.lp, cardinality(r.types) > 0, r.definition <> '', "
+                          "m.valid_from, m.valid_to, coalesce(m.keys, '{}') from ix_b r left join graph_meta m on m.gid = r.g", sfx));
+  X0(x, quadra_printf(A_, "insert into ix_vtxt%s (g, term, definition, search) select g, term, definition, search from ix_b", sfx));
+  X0(x, quadra_printf(A_, "delete from ix_dated%s v using ix_todo d where v.term = d.term", sfx));
+  X0(x, quadra_printf(A_, "insert into ix_dated%s (term, dated, typed) select d.term, v.term is not null, coalesce(v.typed, false) from ix_todo d "
+                          "left join (select v.term, bool_or(v.typed) as typed from ix_ver%s v join (select distinct term from ix_vtodo) t on t.term = v.term group by v.term) v "
+                          "on v.term = d.term", sfx, sfx));
 }
 
 static void reindex_todo(quadra_ctx *x) {
@@ -149,8 +176,72 @@ static void reindex_todo(quadra_ctx *x) {
                            "where not exists (select 1 from quad_head l where l.s = q.s and l.p = any({LP})) on conflict do nothing",
                        "{LP}", ids_lit(x, quadra_tids_of(x, x->app->cfg->label_preds))));
   X0(x, "delete from ix using ix_todo d where ix.term = d.term");
-  X0(x, build_sql(x));
-  build_ver(x);
+  build_ix(x, "ix");
+  build_ver(x, "");
+}
+
+static const char *const IX_TABLES[] = {"ix", "ix_ver", "ix_vtxt", "ix_dated"};
+#define IX_NT (sizeof IX_TABLES / sizeof *IX_TABLES)
+
+static void fresh_tables(quadra_ctx *x) {
+  for (size_t i = 0; i < IX_NT; i++) {
+    const char *t = IX_TABLES[i];
+    X0(x, quadra_printf(A_, "drop table if exists %s__n; create table %s__n (like %s including all excluding indexes)", t, t, t));
+    qj *gs = Q(x, "select format('grant %s on %I.%I to %I', string_agg(privilege_type, ', '), current_schema(), $1::text || '__n', grantee) as sql "
+                  "from information_schema.role_table_grants where table_schema = current_schema() and table_name = $1::text "
+                  "and grantee <> current_user group by grantee", t);
+    qj *r;
+    QJ_EACH(k, r, gs) X0(x, qj_gs(r, "sql"));
+  }
+}
+
+static void fresh_indexes(quadra_ctx *x) {
+  for (size_t i = 0; i < IX_NT; i++) {
+    const char *t = IX_TABLES[i];
+    qj *rows = Q(x, "select i.relname as name, coalesce(c.contype::text, '') as con, "
+                    "regexp_replace(pg_get_indexdef(x.indexrelid), '^(CREATE (UNIQUE )?INDEX )(\\S+) ON (ONLY )?\\S+ ', "
+                    "'\\1\\3__n ON ' || format('%I.%I', current_schema(), $1::text || '__n') || ' ') as def "
+                    "from pg_index x join pg_class i on i.oid = x.indexrelid "
+                    "left join pg_constraint c on c.conindid = x.indexrelid and c.conrelid = x.indrelid "
+                    "where x.indrelid = to_regclass(format('%I.%I', current_schema(), $1::text)) order by i.relname", t);
+    qj *r;
+    QJ_EACH(k, r, rows) {
+      X0(x, qj_gs(r, "def"));
+      const char *con = qj_gs(r, "con");
+      if (*con == 'p' || *con == 'u')
+        X0(x, quadra_printf(A_, "alter table %s__n add constraint %s__n %s using index %s__n", t, qj_gs(r, "name"), *con == 'p' ? "primary key" : "unique", qj_gs(r, "name")));
+    }
+    X0(x, quadra_printf(A_, "analyze %s__n", t));
+  }
+}
+
+static void swap_tables(quadra_ctx *x) {
+  quadra_conn *c = quadra_wr(x);
+  quadra_err e = {0};
+  const char *lk = "lock table ix, ix_ver, ix_vtxt, ix_dated in access exclusive mode";
+  int got = 0;
+  for (int i = 0; i < 50 && !got; i++) {
+    X0(x, "savepoint ix_swap; set local lock_timeout = '200ms'");
+    got = !quadra_exec_cmd(c->pg, lk, 0, 0, 0, &e);
+    if (!got) {
+      X0(x, "rollback to savepoint ix_swap");
+      X0(x, "select pg_sleep(0.1)");
+    } else X0(x, "release savepoint ix_swap");
+  }
+  X0(x, "set local lock_timeout = 0");
+  if (!got) X0(x, lk);
+  for (size_t i = 0; i < IX_NT; i++) {
+    const char *t = IX_TABLES[i];
+    qj *ixs = Q(x, "select i.relname as name from pg_index x join pg_class i on i.oid = x.indexrelid "
+                   "where x.indrelid = to_regclass(format('%I.%I', current_schema(), $1::text || '__n'))", t);
+    X0(x, quadra_printf(A_, "drop table %s; alter table %s__n rename to %s", t, t, t));
+    qj *r;
+    QJ_EACH(k, r, ixs) {
+      const char *n = qj_gs(r, "name");
+      size_t l = strlen(n);
+      if (l > 3 && !strcmp(n + l - 3, "__n")) X0(x, quadra_printf(A_, "alter index %s rename to %.*s", n, (int)(l - 3), n));
+    }
+  }
 }
 
 #define IX_LOCK "hashtext(current_schema() || ':ix')"
@@ -164,13 +255,12 @@ static long long rebuild_txn(quadra_ctx *x) {
   X(x, "insert into ix_ns (base, prefix, gkey, owner, marking, status) select x->>0, x->>1, x->>2, x->>3, x->>4, x->>5 from jsonb_array_elements($1::jsonb) x "
        "on conflict (base) do nothing", qj_text(A_, ns));
   X(x, "insert into ix_pfx (base, name) select x->>0, x->>1 from jsonb_array_elements($1::jsonb) x on conflict (base) do nothing", qj_text(A_, pf));
-  X0(x, "delete from ix");
+  X0(x, "set local work_mem = '64MB'; set local maintenance_work_mem = '256MB'");
+  fresh_tables(x);
   todo(x, "select distinct s from quad_head");
-  long long n = X0(x, build_sql(x));
-  X0(x, "delete from ix_ver");
-  X0(x, "delete from ix_vtxt");
-  X0(x, "delete from ix_dated");
-  build_ver(x);
+  long long n = build_ix(x, "ix__n");
+  build_ver(x, "__n");
+  fresh_indexes(x);
   X(x, "insert into ix_state (id, version, config) values (1, $1, $2) on conflict (id) do update set version = excluded.version, config = excluded.config",
     quadra_i(x, head), ix_hash(x));
   return n;
@@ -192,17 +282,24 @@ static void incremental(quadra_ctx *x) {
   X(x, "update ix_state set version = $1 where id = 1", quadra_i(x, head));
 }
 
-static long long full_rebuild(quadra_ctx *x, const char *why) {
+static void hold_point(quadra_app *app);
+
+static long long full_rebuild(quadra_ctx *x, const char *why, int hold) {
   double t0 = quadra_now_ms();
   long long n = rebuild_txn(x);
-  quadra_log(QUADRA_INFO, "ix rebuild %s %lld terms %.0fms", why, n, quadra_now_ms() - t0);
+  double t1 = quadra_now_ms();
+  if (hold) hold_point(x->app);
+  double t2 = quadra_now_ms();
+  swap_tables(x);
+  double t3 = quadra_now_ms();
+  quadra_log(QUADRA_INFO, "ix rebuild %s %lld terms %.0fms, swap %.0fms", why, n, (t1 - t0) + (t3 - t2), t3 - t2);
   return n;
 }
 
 void quadra_ix_catch_up_txn(quadra_ctx *x) {
   X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
   const char *why = stale(x);
-  if (why) full_rebuild(x, why);
+  if (why) full_rebuild(x, why, 0);
   else incremental(x);
 }
 
@@ -246,7 +343,7 @@ void quadra_ix_catch_up(quadra_ctx *x) {
 void quadra_ix_rebuild(quadra_ctx *x) {
   quadra_begin(x);
   X0(x, "select pg_advisory_xact_lock(" IX_LOCK ")");
-  full_rebuild(x, "requested");
+  full_rebuild(x, "requested", 0);
   quadra_commit(x);
 }
 
@@ -296,8 +393,7 @@ static void ix_work(quadra_ctx *x) {
   long long n = -1;
   if (why) {
     set_state(app, 1, why);
-    n = full_rebuild(x, why);
-    hold_point(app);
+    n = full_rebuild(x, why, 1);
   } else incremental(x);
   qj *st = Q10(x, "select version from ix_state where id = 1");
   quadra_commit(x);

@@ -1266,7 +1266,7 @@ function ix_build_sql() {
   const src = read(path.join(ROOT, "quadra", "ix.c"));
   const start = src.indexOf("#define IX_BUILD_SQL");
   const body = src.slice(start, src.indexOf("\n\n", start));
-  return [...body.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]).join("");
+  return [...body.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\n/g, "\n")).join("");
 }
 
 const IX_PREDS = { pilot: [["http://www.w3.org/2000/01/rdf-schema#label", "http://www.w3.org/2004/02/skos/core#prefLabel"],
@@ -1284,13 +1284,14 @@ async function ix_drift(db, schema = "pilot") {
       const v = await ids([iri]);
       sub[k] = String((truthy(v) ? v : [-1])[0]);
     }
+    sub["{KEYS}"] = "select 0::bigint as g, term from ix_todo";
+    sub["{GJ}"] = "";
     let sql = ix_build_sql();
     for (const [k, v] of Object.entries(sub)) sql = sql.split(k).join(v);
     const live = (await c.one("select count(*) from ix"))[0];
-    await c.execute("create temp table ix (like " + schema + ".ix)");
     await c.execute("create temp table ix_todo as select distinct s as term from " + schema + ".quad_head");
     await c.execute(sql);
-    const n = (await c.one(`select count(*) from ${schema}.ix a full join pg_temp.ix b using (term) where a.term is null or b.term is null
+    const n = (await c.one(`select count(*) from ${schema}.ix a full join pg_temp.ix_b b using (term) where a.term is null or b.term is null
                           or (a.iri, a.qname, a.label, a.definition, a.types, a.prefix, a.graph, a.status, a.owner, a.marking, a.replaced_by, a.since, a.search::text)
                           is distinct from (b.iri, b.qname, b.label, b.definition, b.types, b.prefix, b.graph, b.status, b.owner, b.marking, b.replaced_by, b.since, b.search::text)`))[0];
     await c.rollback();
