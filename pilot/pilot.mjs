@@ -6507,7 +6507,7 @@ class Counts {
     check(r.returncode === 0, `counts: seed ${this.schema} ${r.stderr.slice(-300)}`);
     await with_db(this.db, {}, async (c) => {
       await c.execute(`update ${this.schema}.cnt_state set ready = false`);
-      await c.execute(`truncate ${this.schema}.cnt_g, ${this.schema}.cnt_all, ${this.schema}.cnt_dup, ${this.schema}.cnt_tot`);
+      await c.execute(`truncate ${this.schema}.cnt_s, ${this.schema}.cnt_gc, ${this.schema}.cnt_all, ${this.schema}.cnt_dup, ${this.schema}.cnt_tot`);
     });
     this.proc = popen(cli_cmd("--schema", this.schema, "serve", "--port", String(this.port)), { cwd: ROOT, env: this.env, log: this.log });
     if (!(await wait_http(this.base + "/api/login/fixtures", this.proc, undefined, this.log))) throw new Error("counts server did not start " + read(this.log).slice(-500));
@@ -6560,14 +6560,17 @@ class Counts {
   async rebuilt_same() {
     return await with_db(this.db, {}, async (c) => {
       const s = this.schema;
+      const sx = (t) => `select s.k, s.x, (select array_agg(l.key order by l.key) from ${t}cnt_cs c cross join unnest(c.cs) u(id) join ${t}cnt_cls l on l.id = u.id where c.id = s.cs) as ck, s.n from ${t}cnt_s s where s.n <> 0`;
+      const gx = (t) => `select g.g, l.key, g.n from ${t}cnt_gc g join ${t}cnt_cls l on l.id = g.c where g.n <> 0`;
       await c.execute(`create temp table a1 as select k, x, n from ${s}.cnt_all where n <> 0`);
-      await c.execute(`create temp table g1 as select k, x, g, n from ${s}.cnt_g where n <> 0`);
+      await c.execute(`create temp table g1 as ${sx(s + ".")}`);
+      await c.execute(`create temp table c1 as ${gx(s + ".")}`);
       await c.execute(`create temp table d1 as select * from ${s}.cnt_dup`);
       await c.execute(`create temp table t1 as select * from ${s}.cnt_tot where n <> 0`);
       await c.execute(`set local search_path = ${s}, public`);
       await c.execute("select cnt_build()");
       const r = await c.one(`select (select count(*) from (select * from a1 except select k, x, n from cnt_all where n <> 0 union all select k, x, n from cnt_all where n <> 0 except select * from a1) z),
-        (select count(*) from (select * from g1 except select k, x, g, n from cnt_g where n <> 0 union all select k, x, g, n from cnt_g where n <> 0 except select * from g1) z),
+        (select count(*) from (select * from g1 except ${sx("")} union all ${sx("")} except select * from g1) z) + (select count(*) from (select * from c1 except ${gx("")} union all ${gx("")} except select * from c1) z),
         (select count(*) from (select * from d1 except select * from cnt_dup union all select * from cnt_dup except select * from d1) z), (select count(*) from a1), (select count(*) from d1),
         (select count(*) from (select * from t1 except select * from cnt_tot where n <> 0 union all select * from cnt_tot where n <> 0 except select * from t1) z)`);
       await c.rollback();
@@ -6591,7 +6594,7 @@ async function g_counts(K) {
   });
   await K.compare("admin", "dev-admin", {}, "all");
   await K.compare("contributor", "dev-contributor", {}, "minus");
-  await K.compare("hidden graphs", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "minus");
+  await K.compare("hidden graphs", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "cut");
   await K.compare("most graphs hidden", "dev-contributor", { "X-Quadra-Hide": "pilotall" }, "sum");
 
   const core = await with_db(K.db, {}, async (c) => (await c.one(`select iri from ${K.schema}.graph_meta where key = 'core'`))[0]);
@@ -6607,10 +6610,17 @@ async function g_counts(K) {
   ld = await load(nt.slice(0, 25));
   let same = await K.rebuilt_same();
   check(ld.status_code < 300 && same[0] === 0 && same[1] === 0 && same[2] === 0 && same[3] > 0 && same[4] === 25 && same[5] === 0, `counts: kept up at load and retire equals a full rebuild ${pyrepr(same)}`);
-  await K.compare("after retire", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "minus");
+  await K.compare("after retire", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "cut");
   ld = await load(["<https://example.org/fw/pilotcnt/a> <https://example.org/fw/pilotcnt/p> <https://example.org/fw/pilotcnt/b> ."]);
   same = await K.rebuilt_same();
   check(same[0] === 0 && same[1] === 0 && same[2] === 0 && same[4] === 0 && same[5] === 0, `counts: emptying the graph drops the shared triples ${ld.status_code} ${pyrepr(same)}`);
+  const mk = await with_db(K.db, {}, async (c) => (await c.one(`select marking from ${K.schema}.graph_meta where key = 'core'`))[0]);
+  const remark = async (m) => with_db(K.db, {}, async (c) => c.execute(`update ${K.schema}.graph_meta set marking = %s where key = 'core'`, [m]));
+  await remark(mk === "restricted" ? "" : "restricted");
+  const moved = await K.rebuilt_same();
+  await remark(mk);
+  const back = await K.rebuilt_same();
+  check([moved, back].every((r) => r[0] === 0 && r[1] === 0 && r[2] === 0 && r[5] === 0), `counts: a graph changing marking moves its counts to the new marking class ${pyrepr([moved, back])}`);
 
   const browser = await launch();
   try {

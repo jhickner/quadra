@@ -401,19 +401,24 @@ create table if not exists auth_setting (
 alter table auth_setting add column if not exists updated timestamptz;
 drop table if exists auth_setup;
 
-create table if not exists cnt_g (k smallint not null, x bigint not null, g bigint not null, n bigint not null, primary key (k, x, g));
-create index if not exists cnt_g_gk on cnt_g (g, k);
+drop table if exists cnt_g;
+create table if not exists cnt_cls (id serial primary key, key text not null unique);
+create table if not exists cnt_gc (g bigint primary key, c integer not null, n bigint not null);
+create table if not exists cnt_cs (id serial primary key, cs integer[] not null unique);
+create table if not exists cnt_s (k smallint not null, x bigint not null, cs integer not null, n bigint not null, primary key (k, x, cs));
+create index if not exists cnt_s_cs on cnt_s (cs, k);
 create table if not exists cnt_all (k smallint not null, x bigint not null, n bigint not null, kind smallint not null default 1, lex text not null default '', primary key (k, x));
 create index if not exists cnt_all_n on cnt_all (k, n desc, lex collate "C");
 create table if not exists cnt_dup (s bigint not null, p bigint not null, o bigint not null, primary key (s, p, o));
+alter table cnt_dup add column if not exists c bigint not null default 2;
 create table if not exists cnt_tot (k smallint primary key, n bigint not null);
 create index if not exists cnt_dup_o on cnt_dup (o);
 create table if not exists nb_g (t bigint not null, p bigint not null, d smallint not null, g bigint not null, n bigint not null, primary key (t, p, d, g));
 create table if not exists nb_all (t bigint not null, p bigint not null, d smallint not null, n bigint not null, primary key (t, p, d));
 create table if not exists cnt_state (id integer primary key default 1 check (id = 1), ready boolean not null default false);
 alter table cnt_state add column if not exists rev integer not null default 0;
-insert into cnt_state (id, ready, rev) select 1, not exists (select 1 from quad_head), 3 on conflict (id) do nothing;
-update cnt_state set ready = false where rev <> 3;
+insert into cnt_state (id, ready, rev) select 1, not exists (select 1 from quad_head), 4 on conflict (id) do nothing;
+update cnt_state set ready = false where rev <> 4;
 
 create or replace view cnt_ids as select
   (select id from term where h = sp_hash(1, 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type', '', '')) as ty,
@@ -435,30 +440,52 @@ create or replace function nb_keys(qs bigint, qp bigint, qo bigint) returns tabl
   where ks.id = qs and ko.id = qo and v.ok
 $$;
 
-create or replace function cnt_trg() returns trigger language plpgsql as $$
+create or replace function cnt_class(q bigint) returns integer language plpgsql as $$
+declare kk text := coalesce((select 'm:' || m.marking from graph_meta m where m.gid = q), 'g:' || q); r integer;
+begin
+  select id into r from cnt_cls where key = kk;
+  if r is null then
+    insert into cnt_cls (key) values (kk) on conflict (key) do nothing returning id into r;
+    if r is null then select id into r from cnt_cls where key = kk; end if;
+  end if;
+  return r;
+end $$;
+
+create or replace function cnt_trg() returns trigger language plpgsql set search_path from current as $$
 declare sg bigint := case when tg_op = 'DELETE' then -1 else 1 end;
 begin
   if tg_op = 'TRUNCATE' then
-    truncate cnt_g, cnt_all, cnt_dup, cnt_tot, nb_g, nb_all;
+    truncate cnt_s, cnt_all, cnt_dup, cnt_tot, cnt_gc, nb_g, nb_all;
     return null;
   end if;
   if not coalesce((select ready from cnt_state where id = 1), false) then return null; end if;
-  with z as materialized (select c.k, c.x, q.g, count(*) * sg as n from d q cross join lateral cnt_keys(q.s, q.p, q.o) c group by 1, 2, 3),
-  a as (insert into cnt_g as t (k, x, g, n) select k, x, g, n from z order by 1, 2, 3 on conflict (k, x, g) do update set n = t.n + excluded.n),
-  dz as (select k, x, sum(n) as d from z group by 1, 2),
-  b as (insert into cnt_all as t (k, x, n, kind, lex) select dz.k, dz.x, dz.d, m.kind, m.lex from dz join term m on m.id = dz.x order by 1, 2
-    on conflict (k, x) do update set n = t.n + excluded.n returning t.k, t.x, t.n)
-  insert into cnt_tot as t (k, n) select b.k, sum(case when b.n > 0 and b.n - dz.d <= 0 then 1 when b.n <= 0 and b.n - dz.d > 0 then -1 else 0 end)
-    from b join dz on dz.k = b.k and dz.x = b.x group by b.k order by b.k on conflict (k) do update set n = t.n + excluded.n;
+  if sg > 0 then
+    insert into cnt_gc as t (g, c, n) select z.g, cnt_class(z.g), z.n from (select g, count(*) as n from d group by g order by g) z on conflict (g) do update set n = t.n + excluded.n;
+  else
+    update cnt_gc t set n = t.n - z.n from (select g, count(*) as n from d group by g) z where t.g = z.g;
+  end if;
+  with t as (select distinct s, p, o from d),
+  h as (select h.s, h.p, h.o, gc.c, count(*) as n from t join quad_head h on h.s = t.s and h.p = t.p and h.o = t.o join cnt_gc gc on gc.g = h.g group by 1, 2, 3, 4),
+  e as (select d.s, d.p, d.o, gc.c, count(*) * sg as n from d join cnt_gc gc on gc.g = d.g group by 1, 2, 3, 4),
+  m as (select s, p, o, c, coalesce(h.n, 0) as nw, coalesce(h.n, 0) - coalesce(e.n, 0) as nb from h full join e using (s, p, o, c)),
+  z as materialized (select s, p, o, array_agg(c order by c) filter (where nw > 0) as cw, array_agg(c order by c) filter (where nb > 0) as cb, sum(nw) as nw from m group by 1, 2, 3),
+  du as (insert into cnt_dup as u (s, p, o, c) select s, p, o, nw from z where nw > 1 order by 1, 2, 3 on conflict (s, p, o) do update set c = excluded.c),
+  dd as (delete from cnt_dup u using z where u.s = z.s and u.p = z.p and u.o = z.o and z.nw < 2),
+  ch as (select * from z where cw is distinct from cb),
+  ni as (insert into cnt_cs (cs) select distinct cw from ch where cw is not null on conflict (cs) do nothing returning id, cs),
+  ids as (select id, cs from cnt_cs union all select id, cs from ni),
+  kk as materialized (select ch.cb, ch.cw, ck.k, ck.x from ch cross join lateral cnt_keys(ch.s, ch.p, ch.o) ck),
+  dl as (select q.k, q.x, i.id as cs, sum(q.n) as n from (select k, x, cb as a, -1 as n from kk where cb is not null union all select k, x, cw, 1 from kk where cw is not null) q
+    join ids i on i.cs = q.a group by 1, 2, 3),
+  sa as (insert into cnt_s as w (k, x, cs, n) select k, x, cs, n from dl where n <> 0 order by 1, 2, 3 on conflict (k, x, cs) do update set n = w.n + excluded.n),
+  dz as (select k, x, sum(case when cb is null then 1 when cw is null then -1 else 0 end) as d from kk group by 1, 2 having sum(case when cb is null then 1 when cw is null then -1 else 0 end) <> 0),
+  b as (insert into cnt_all as w (k, x, n, kind, lex) select dz.k, dz.x, dz.d, m.kind, m.lex from dz join term m on m.id = dz.x order by 1, 2
+    on conflict (k, x) do update set n = w.n + excluded.n returning w.k, w.x, w.n)
+  insert into cnt_tot as w (k, n) select b.k, sum(case when b.n > 0 and b.n - dz.d <= 0 then 1 when b.n <= 0 and b.n - dz.d > 0 then -1 else 0 end)
+    from b join dz on dz.k = b.k and dz.x = b.x group by b.k order by b.k on conflict (k) do update set n = w.n + excluded.n;
   with z as materialized (select e.t, e.p, e.d, q.g, count(*) * sg as n from d q cross join lateral nb_keys(q.s, q.p, q.o) e group by 1, 2, 3, 4),
   a as (insert into nb_g as w (t, p, d, g, n) select t, p, d, g, n from z order by 1, 2, 3, 4 on conflict (t, p, d, g) do update set n = w.n + excluded.n)
   insert into nb_all as w (t, p, d, n) select t, p, d, sum(n) from z group by 1, 2, 3 order by 1, 2, 3 on conflict (t, p, d) do update set n = w.n + excluded.n;
-  if sg > 0 then
-    insert into cnt_dup select distinct q.s, q.p, q.o from d q where exists (select 1 from quad_head h where h.s = q.s and h.p = q.p and h.o = q.o and h.g <> q.g) on conflict do nothing;
-  else
-    delete from cnt_dup c using (select distinct s, p, o from d) q where c.s = q.s and c.p = q.p and c.o = q.o
-      and (select count(*) from quad_head h where h.s = q.s and h.p = q.p and h.o = q.o) < 2;
-  end if;
   return null;
 end $$;
 
@@ -469,17 +496,55 @@ create trigger cnt_del after delete on quad_head referencing old table as d for 
 drop trigger if exists cnt_trunc on quad_head;
 create trigger cnt_trunc after truncate on quad_head for each statement execute function cnt_trg();
 
+create or replace function cnt_reclass(gs bigint[]) returns void language plpgsql as $$
+begin
+  if gs is null or not coalesce((select ready from cnt_state where id = 1), false) then return; end if;
+  with ch as materialized (select gc.g, gc.c as oc, cnt_class(gc.g) as nc from cnt_gc gc join cnt_cls l on l.id = gc.c left join graph_meta m on m.gid = gc.g
+    where gc.g = any(gs) and l.key <> coalesce('m:' || m.marking, 'g:' || gc.g)),
+  u as (update cnt_gc w set c = ch.nc from ch where w.g = ch.g),
+  t as (select distinct h.s, h.p, h.o from ch join quad_head h on h.g = ch.g),
+  m as (select t.s, t.p, t.o, gc.c as oc, coalesce(ch.nc, gc.c) as nc from t join quad_head h on h.s = t.s and h.p = t.p and h.o = t.o join cnt_gc gc on gc.g = h.g left join ch on ch.g = h.g),
+  z as (select s, p, o, array_agg(distinct oc order by oc) as cb, array_agg(distinct nc order by nc) as cw from m group by 1, 2, 3),
+  ch2 as (select * from z where cb <> cw),
+  ni as (insert into cnt_cs (cs) select distinct cw from ch2 on conflict (cs) do nothing returning id, cs),
+  ids as (select id, cs from cnt_cs union all select id, cs from ni),
+  kk as materialized (select ch2.cb, ch2.cw, ck.k, ck.x from ch2 cross join lateral cnt_keys(ch2.s, ch2.p, ch2.o) ck),
+  dl as (select q.k, q.x, i.id as cs, sum(q.n) as n from (select k, x, cb as a, -1 as n from kk union all select k, x, cw, 1 from kk) q join ids i on i.cs = q.a group by 1, 2, 3)
+  insert into cnt_s as w (k, x, cs, n) select k, x, cs, n from dl where n <> 0 order by 1, 2, 3 on conflict (k, x, cs) do update set n = w.n + excluded.n;
+end $$;
+
+create or replace function cnt_meta_trg() returns trigger language plpgsql set search_path from current as $$
+begin
+  if tg_op = 'DELETE' then perform cnt_reclass((select array_agg(gid) from o));
+  else perform cnt_reclass((select array_agg(gid) from n));
+  end if;
+  return null;
+end $$;
+
+drop trigger if exists cnt_meta_ins on graph_meta;
+create trigger cnt_meta_ins after insert on graph_meta referencing new table as n for each statement execute function cnt_meta_trg();
+drop trigger if exists cnt_meta_upd on graph_meta;
+create trigger cnt_meta_upd after update on graph_meta referencing new table as n for each statement execute function cnt_meta_trg();
+drop trigger if exists cnt_meta_del on graph_meta;
+create trigger cnt_meta_del after delete on graph_meta referencing old table as o for each statement execute function cnt_meta_trg();
+
 create or replace function cnt_build() returns bigint language plpgsql as $$
 begin
   lock table quad_head in share mode;
-  truncate cnt_g, cnt_all, cnt_dup, cnt_tot, nb_g, nb_all;
-  insert into cnt_g (k, x, g, n) select c.k, c.x, q.g, count(*) from quad_head q cross join lateral cnt_keys(q.s, q.p, q.o) c group by 1, 2, 3;
-  insert into cnt_all (k, x, n, kind, lex) select z.k, z.x, z.n, m.kind, m.lex from (select k, x, sum(n) as n from cnt_g group by 1, 2) z join term m on m.id = z.x;
-  insert into cnt_dup select s, p, o from quad_head group by 1, 2, 3 having count(*) > 1;
+  truncate cnt_s, cnt_all, cnt_dup, cnt_tot, cnt_gc, nb_g, nb_all;
+  truncate cnt_cls, cnt_cs restart identity;
+  insert into cnt_cls (key) select distinct coalesce('m:' || m.marking, 'g:' || q.g) from (select distinct g from quad_head) q left join graph_meta m on m.gid = q.g;
+  insert into cnt_gc (g, c, n) select q.g, l.id, q.n from (select g, count(*) as n from quad_head group by g) q left join graph_meta m on m.gid = q.g
+    join cnt_cls l on l.key = coalesce('m:' || m.marking, 'g:' || q.g);
+  with t as materialized (select q.s, q.p, q.o, array_agg(distinct gc.c order by gc.c) as cs, count(*) as n from quad_head q join cnt_gc gc on gc.g = q.g group by 1, 2, 3),
+  du as (insert into cnt_dup (s, p, o, c) select s, p, o, n from t where n > 1),
+  ni as (insert into cnt_cs (cs) select distinct cs from t returning id, cs)
+  insert into cnt_s (k, x, cs, n) select ck.k, ck.x, ni.id, count(*) from t join ni on ni.cs = t.cs cross join lateral cnt_keys(t.s, t.p, t.o) ck group by 1, 2, 3;
+  insert into cnt_all (k, x, n, kind, lex) select z.k, z.x, z.n, m.kind, m.lex from (select k, x, sum(n) as n from cnt_s group by 1, 2) z join term m on m.id = z.x order by 1, 2;
   insert into cnt_tot select k, count(*) filter (where n > 0) from cnt_all group by k;
   insert into nb_g (t, p, d, g, n) select e.t, e.p, e.d, q.g, count(*) from quad_head q cross join lateral nb_keys(q.s, q.p, q.o) e group by 1, 2, 3, 4;
   insert into nb_all (t, p, d, n) select t, p, d, sum(n) from nb_g group by 1, 2, 3;
-  update cnt_state set ready = true, rev = 3 where id = 1;
+  update cnt_state set ready = true, rev = 4 where id = 1;
   return (select count(*) from cnt_all);
 end $$;
 
