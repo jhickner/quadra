@@ -3089,16 +3089,19 @@ async def g_wb_flow(browser, base, ce):
         await pg.fill("#wbcatq", "")
         await wait_p(pg, "catalog", s)
         s = await pseq(pg, "catalog")
-        await pg.click("#wbchips [data-chip='log']")
+        await pg.click("#wbpfx")
+        await pg.click(".wb-menu.pfx [data-pv='log']")
         await wait_p(pg, "catalog", s)
         names = await pg.eval_on_selector_all("#wbcat .wb-item .nm", "els => els.map(e => e.textContent)")
-        check(names and all(x.startswith("log:") for x in names), f"wb: prefix chip keeps that namespace {names[:4]}")
+        check(names and all(x.startswith("log:") for x in names), f"wb: prefix choice keeps that namespace {names[:4]}")
         s = await pseq(pg, "catalog")
-        await pg.click("#wbchips [data-chip='!unused']")
+        await pg.click("#wbpfx")
+        await pg.click(".wb-menu.pfx [data-pv='!unused']")
         await wait_p(pg, "catalog", s)
         check(await pg.locator("#wbcat [data-sec=individuals]").count() == 0 and await pg.locator("#wbcat [data-sec=classes]").count() == 1, "wb: Unused lists declared terms only")
         s = await pseq(pg, "catalog")
-        await pg.click("#wbchips [data-chip='']")
+        await pg.click("#wbpfx")
+        await pg.click(".wb-menu.pfx [data-pv='']")
         await wait_p(pg, "catalog", s)
 
         s = await pseq(pg, "query")
@@ -3264,6 +3267,60 @@ def wb_form_states(refs):
     return [("comment", term + "&tab=comments", "term", "#cmt"), ("review", f"/approvals/{refs['cs']}", "approvals", "#cnote"),
             ("propose", term, "term", "#edit"), ("rule", f"/rules?sel={refs['rule']}&edit=1", "rules", "#rgrp"),
             ("facets", "/search?q=rail", "search", "#q"), ("score", "/", "wb", "score")]
+
+
+async def g_wb_combo(browser, base, theme, w, h):
+    tag = f"wb combo {theme} {w}"
+    ctx, pg, errs = await wb_ctx(browser, base, w, h, theme)
+    try:
+        await wb_open(pg, base)
+        if w < 820:
+            await pg.click("#wbswitch [data-to=catalog]")
+        await pg.wait_for_function("+(document.querySelector('[data-p=catalog]') || {dataset: {}}).dataset.seq > 0")
+        box = await pg.evaluate("""() => { const f = document.querySelector('.wb-catf'), q = document.querySelector('.wb-catf .wb-sbox').getBoundingClientRect(), b = document.querySelector('#wbpfx').getBoundingClientRect(), p = document.querySelector('.wb-cat').getBoundingClientRect();
+          return {h: f.getBoundingClientRect().height, row: Math.abs(q.top - b.top) < 2 && Math.abs(q.bottom - b.bottom) < 2, inside: b.right <= p.right + 1 && b.left >= p.left, pills: document.querySelectorAll('.wb-catf .wb-chip, #wbchips').length, label: document.querySelector('#wbpfxv').textContent}; }""")
+        check(box["h"] <= 64 and box["row"] and box["inside"] and box["pills"] == 0 and box["label"] == "All", f"{tag}: one-row search and prefix combo {box}")
+        await pg.click("#wbpfx")
+        m = await pg.evaluate("""() => { const m = document.querySelector('.wb-menu.pfx'); if (!m) return null; const l = m.querySelector('[data-pl]');
+          return {focus: document.activeElement === m.querySelector('[data-pq]'), opts: [...l.querySelectorAll('[data-pv]')].map((b) => b.dataset.pv), on: (l.querySelector('[data-pv].on') || {}).dataset?.pv, exp: document.querySelector('#wbpfx').getAttribute('aria-expanded'),
+                  scroll: getComputedStyle(l).overflowY, right: m.getBoundingClientRect().right <= innerWidth}; }""")
+        check(m and m["focus"] and m["opts"][0] == "" and m["opts"][-1] == "!unused" and "log" in m["opts"] and m["on"] == "" and m["exp"] == "true" and m["scroll"] == "auto" and m["right"],
+              f"{tag}: combo opens a filterable list with All first and Unused last {m}")
+        await pg.screenshot(path=os.path.join(SHOTS, "wb", f"combo-{w}-{theme}.png"))
+        await pg.keyboard.type("lo")
+        f = await pg.eval_on_selector_all(".wb-menu.pfx [data-pv]", "els => els.map((b) => b.dataset.pv)")
+        check(f and all("lo" in x for x in f) and "log" in f, f"{tag}: typing filters the prefixes {f}")
+        i = f.index("log")
+        for _ in range(i):
+            await pg.keyboard.press("ArrowDown")
+        s = await pseq(pg, "catalog")
+        await pg.keyboard.press("Enter")
+        await wait_p(pg, "catalog", s)
+        names = await pg.eval_on_selector_all("#wbcat .wb-item .nm", "els => els.map(e => e.textContent)")
+        st = await pg.evaluate("[document.querySelector('#wbpfxv').textContent, !!document.querySelector('.wb-menu.pfx'), document.activeElement.id, document.querySelector('#wbpfx').getAttribute('aria-expanded')]")
+        check(st == ["log", False, "wbpfx", "false"] and names and all(x.startswith("log:") for x in names), f"{tag}: arrows and Enter pick a prefix and filter the catalog {st} {names[:3]}")
+        await pg.keyboard.press("ArrowDown")
+        await pg.wait_for_selector(".wb-menu.pfx")
+        await pg.keyboard.type("unu")
+        s = await pseq(pg, "catalog")
+        await pg.keyboard.press("Enter")
+        await wait_p(pg, "catalog", s)
+        check(await pg.inner_text("#wbpfxv") == "log · Unused" and await pg.locator("#wbcat [data-sec=individuals]").count() == 0, f"{tag}: Unused combines with the prefix")
+        await pg.click("#wbpfx")
+        await pg.keyboard.press("Escape")
+        st = await pg.evaluate("[!!document.querySelector('.wb-menu.pfx'), document.activeElement.id]")
+        check(st == [False, "wbpfx"], f"{tag}: Esc closes the list and returns focus {st}")
+        await pg.click("#wbpfx")
+        s = await pseq(pg, "catalog")
+        await pg.click(".wb-menu.pfx [data-pv='']")
+        await wait_p(pg, "catalog", s)
+        check(await pg.inner_text("#wbpfxv") == "All", f"{tag}: All clears the prefix and Unused")
+        await pg.click("#wbpfx")
+        await pg.click(".wb-cat .wb-ph .wb-h")
+        check(await pg.locator(".wb-menu.pfx").count() == 0 and await pg.get_attribute("#wbpfx", "aria-expanded") == "false", f"{tag}: outside click closes the list")
+        check(not errs, f"{tag}: no page errors {errs[:2]}")
+    finally:
+        await ctx.close()
 
 
 async def g_wb_sizes(browser, base, theme, w, h, refs):
@@ -3507,7 +3564,8 @@ async def g_wb(T):
         check(cs["items"] and rl["items"], f"wb forms: CE has an open change set and a rule {len(cs['items'])} {len(rl['items'])}")
         refs = {"cs": cs["items"][0]["ref"], "rule": rl["items"][0]["ref"]}
         jobs = [g_wb_flow(browser, T.ce, ce)] + [g_wb_sizes(browser, T.ce, th, w, h, refs) for th in ("dark", "light") for (w, h) in WB_SIZES] + [g_wb_cols(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES + [(1280, 800), (1366, 768)]] + [g_wb_graph(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in WB_SIZES]
-        res = await asyncio.gather(*jobs, return_exceptions=True)
+        combo = [g_wb_combo(browser, T.ce, th, w, h) for th in ("dark", "light") for (w, h) in ((1440, 900), (390, 844))]
+        res = await asyncio.gather(*jobs, *combo, return_exceptions=True)
         for r in res:
             if isinstance(r, Exception):
                 import traceback

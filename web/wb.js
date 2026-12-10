@@ -111,6 +111,8 @@ function pagerHtml(total, page, size, id) {
 
 function closeMenu() {
   if (W && W.menu) { W.menu.remove(); W.menu = null; }
+  const b = W && W.el && W.el.querySelector('#wbpfx');
+  if (b) b.setAttribute('aria-expanded', 'false');
 }
 function menu(anchor, html, cls) {
   closeMenu();
@@ -174,7 +176,7 @@ function shellHtml() {
       </div>
       <div class="wb-catf">
         <label class="wb-sbox">${SVG.search(13)}<input id="wbcatq" placeholder="Search catalog" autocomplete="off"><span class="wb-kbd mono">/</span></label>
-        <div class="wb-chips" id="wbchips"></div>
+        <button class="wb-combo" id="wbpfx" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Prefix"><span class="v" id="wbpfxv">All</span>${SVG.chev}</button>
       </div>
       <div class="wb-catlist" id="wbcat"></div>
       <div class="wb-foot hidden" id="wbcatpager"></div>
@@ -337,14 +339,8 @@ function bind() {
 
   $('#wbcatq').addEventListener('input', (e) => { W.cat.q = e.target.value.trim(); W.cat.page = 1; catalogRefresh(); });
   $('#wbcatq').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = ''; W.cat.q = ''; catalogRefresh(); } });
-  $('#wbchips').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-chip]');
-    if (!b) return;
-    const v = b.dataset.chip;
-    if (v === '') { W.cat.prefix = ''; W.cat.unused = false; } else if (v === '!unused') W.cat.unused = !W.cat.unused; else W.cat.prefix = W.cat.prefix === v ? '' : v;
-    W.cat.page = 1;
-    catalogRefresh();
-  });
+  $('#wbpfx').addEventListener('click', (e) => { e.stopPropagation(); prefixMenu(e.currentTarget); });
+  $('#wbpfx').addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && !W.menu) { e.preventDefault(); prefixMenu(e.currentTarget); } });
   $('#wbcat').addEventListener('click', (e) => {
     const all = e.target.closest('[data-all]');
     if (all) { W.cat.section = all.dataset.all; W.cat.page = 1; catalogRefresh(); return; }
@@ -916,12 +912,57 @@ function catQueries(kind) {
   return { list: `SELECT ?x (COUNT(*) AS ?n) WHERE { ?s ?x ?o FILTER(${test}) ${f} } GROUP BY ?x ORDER BY DESC(?n) ?x`, count: `SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { ?s ?x ?o FILTER(${test}) ${f} }` };
 }
 
+function pickPrefix(v) {
+  if (v === '') { W.cat.prefix = ''; W.cat.unused = false; } else if (v === '!unused') W.cat.unused = !W.cat.unused; else W.cat.prefix = W.cat.prefix === v ? '' : v;
+  W.cat.page = 1;
+  catalogRefresh();
+}
+
 function drawChips() {
-  const p = prefixes();
-  const mine = Object.keys(p).filter((k) => !STD.has(k)).sort();
+  const v = W.cat.prefix ? W.cat.prefix + (W.cat.unused ? ' · Unused' : '') : W.cat.unused ? 'Unused' : 'All';
+  const b = $('#wbpfx');
+  $('#wbpfxv').textContent = v;
+  $('#wbpfxv').classList.toggle('mono', !!W.cat.prefix);
+  b.classList.toggle('on', !!(W.cat.prefix || W.cat.unused));
+  b.title = v;
+}
+
+function prefixMenu(anchor) {
+  if (W.menu) return closeMenu();
+  const mine = Object.keys(prefixes()).filter((k) => !STD.has(k)).sort();
+  const opts = [['', 'All']].concat(mine.map((k) => [k, k]), [['!unused', 'Unused']]);
   const on = (v) => (v === '' ? !W.cat.prefix && !W.cat.unused : v === '!unused' ? W.cat.unused : W.cat.prefix === v);
-  $('#wbchips').innerHTML = [['', 'All']].concat(mine.map((k) => [k, k]), [['!unused', 'Unused']])
-    .map(([v, l]) => `<button class="wb-chip${on(v) ? ' on' : ''}" data-chip="${esc(v)}">${esc(l)}</button>`).join('');
+  const m = menu(anchor, `<div class="wb-mh2"><label class="wb-sbox sm">${SVG.search()}<input placeholder="Prefix" autocomplete="off" data-pq role="combobox" aria-controls="wbpfxl" aria-expanded="true"></label></div><div class="wb-ml" id="wbpfxl" role="listbox" aria-label="Prefix" data-pl></div>`, 'pfx');
+  m.style.minWidth = Math.max(200, anchor.offsetWidth) + 'px';
+  anchor.setAttribute('aria-expanded', 'true');
+  const list = m.querySelector('[data-pl]'), inp = m.querySelector('[data-pq]');
+  let shown = [], act = 0;
+  const mark = () => {
+    $$('[data-pv]', list).forEach((x, i) => { x.classList.toggle('act', i === act); x.setAttribute('aria-selected', i === act ? 'true' : 'false'); });
+    const a = list.children[act];
+    if (a) { a.scrollIntoView({ block: 'nearest' }); inp.setAttribute('aria-activedescendant', a.id); }
+  };
+  const draw = (f) => {
+    shown = opts.filter(([v, l]) => !f || v === '' || l.toLowerCase().includes(f));
+    if (f && shown.length > 1 && shown[0][0] === '') shown = shown.slice(1);
+    list.innerHTML = shown.length ? shown.map(([v, l], i) => `<button type="button" role="option" id="wbpo${i}" data-pv="${esc(v)}" class="${on(v) ? 'on' : ''}${v === '!unused' ? ' tog' : ''}"><span class="t${v && v !== '!unused' ? ' mono' : ''}">${esc(l)}</span>${on(v) ? '<span class="ck">✓</span>' : ''}</button>`).join('') : '<div class="wb-none">0</div>';
+    act = Math.max(0, shown.findIndex(([v]) => on(v)));
+    if (f) act = 0;
+    mark();
+  };
+  const close = () => { closeMenu(); anchor.setAttribute('aria-expanded', 'false'); anchor.focus(); };
+  draw('');
+  inp.addEventListener('input', () => draw(inp.value.trim().toLowerCase()));
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (shown.length) { act = (act + (e.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length; mark(); } }
+    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); act = e.key === 'Home' ? 0 : shown.length - 1; mark(); }
+    else if (e.key === 'Enter') { e.preventDefault(); const o = shown[act]; if (o) { close(); pickPrefix(o[0]); } }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'Tab') close();
+  });
+  list.addEventListener('mousemove', (e) => { const b = e.target.closest('[data-pv]'); if (b) { const i = [...list.children].indexOf(b); if (i !== act) { act = i; mark(); } } });
+  list.addEventListener('click', (e) => { const b = e.target.closest('[data-pv]'); if (b) { close(); pickPrefix(b.dataset.pv); } });
+  inp.focus();
 }
 
 async function catalogRefresh() {
