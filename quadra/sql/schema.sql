@@ -390,8 +390,14 @@ create index if not exists cnt_g_gk on cnt_g (g, k);
 create table if not exists cnt_all (k smallint not null, x bigint not null, n bigint not null, kind smallint not null default 1, lex text not null default '', primary key (k, x));
 create index if not exists cnt_all_n on cnt_all (k, n desc, lex collate "C");
 create table if not exists cnt_dup (s bigint not null, p bigint not null, o bigint not null, primary key (s, p, o));
+create table if not exists cnt_tot (k smallint primary key, n bigint not null);
+create index if not exists cnt_dup_o on cnt_dup (o);
+create table if not exists nb_g (t bigint not null, p bigint not null, d smallint not null, g bigint not null, n bigint not null, primary key (t, p, d, g));
+create table if not exists nb_all (t bigint not null, p bigint not null, d smallint not null, n bigint not null, primary key (t, p, d));
 create table if not exists cnt_state (id integer primary key default 1 check (id = 1), ready boolean not null default false);
-insert into cnt_state (id, ready) select 1, not exists (select 1 from quad_head) on conflict (id) do nothing;
+alter table cnt_state add column if not exists rev integer not null default 0;
+insert into cnt_state (id, ready, rev) select 1, not exists (select 1 from quad_head), 3 on conflict (id) do nothing;
+update cnt_state set ready = false where rev <> 3;
 
 create or replace view cnt_ids as select
   (select id from term where h = sp_hash(1, 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type', '', '')) as ty,
@@ -408,18 +414,29 @@ create or replace function cnt_keys(qs bigint, qp bigint, qo bigint) returns tab
   where ks.id = qs and ko.id = qo and v.ok
 $$;
 
+create or replace function nb_keys(qs bigint, qp bigint, qo bigint) returns table (t bigint, p bigint, d smallint) language sql stable as $$
+  select v.t, qp, v.d from term ks, term ko, cnt_ids i, lateral (values (qs, 0::smallint, ks.kind = 1 and ko.kind = 1 and qp is distinct from i.ty), (qo, 1::smallint, ko.kind = 1)) v(t, d, ok)
+  where ks.id = qs and ko.id = qo and v.ok
+$$;
+
 create or replace function cnt_trg() returns trigger language plpgsql as $$
 declare sg bigint := case when tg_op = 'DELETE' then -1 else 1 end;
 begin
   if tg_op = 'TRUNCATE' then
-    truncate cnt_g, cnt_all, cnt_dup;
+    truncate cnt_g, cnt_all, cnt_dup, cnt_tot, nb_g, nb_all;
     return null;
   end if;
   if not coalesce((select ready from cnt_state where id = 1), false) then return null; end if;
   with z as materialized (select c.k, c.x, q.g, count(*) * sg as n from d q cross join lateral cnt_keys(q.s, q.p, q.o) c group by 1, 2, 3),
-  a as (insert into cnt_g as t (k, x, g, n) select k, x, g, n from z order by 1, 2, 3 on conflict (k, x, g) do update set n = t.n + excluded.n)
-  insert into cnt_all as t (k, x, n, kind, lex) select z.k, z.x, sum(z.n), min(m.kind), min(m.lex) from z join term m on m.id = z.x group by 1, 2 order by 1, 2
-    on conflict (k, x) do update set n = t.n + excluded.n;
+  a as (insert into cnt_g as t (k, x, g, n) select k, x, g, n from z order by 1, 2, 3 on conflict (k, x, g) do update set n = t.n + excluded.n),
+  dz as (select k, x, sum(n) as d from z group by 1, 2),
+  b as (insert into cnt_all as t (k, x, n, kind, lex) select dz.k, dz.x, dz.d, m.kind, m.lex from dz join term m on m.id = dz.x order by 1, 2
+    on conflict (k, x) do update set n = t.n + excluded.n returning t.k, t.x, t.n)
+  insert into cnt_tot as t (k, n) select b.k, sum(case when b.n > 0 and b.n - dz.d <= 0 then 1 when b.n <= 0 and b.n - dz.d > 0 then -1 else 0 end)
+    from b join dz on dz.k = b.k and dz.x = b.x group by b.k order by b.k on conflict (k) do update set n = t.n + excluded.n;
+  with z as materialized (select e.t, e.p, e.d, q.g, count(*) * sg as n from d q cross join lateral nb_keys(q.s, q.p, q.o) e group by 1, 2, 3, 4),
+  a as (insert into nb_g as w (t, p, d, g, n) select t, p, d, g, n from z order by 1, 2, 3, 4 on conflict (t, p, d, g) do update set n = w.n + excluded.n)
+  insert into nb_all as w (t, p, d, n) select t, p, d, sum(n) from z group by 1, 2, 3 order by 1, 2, 3 on conflict (t, p, d) do update set n = w.n + excluded.n;
   if sg > 0 then
     insert into cnt_dup select distinct q.s, q.p, q.o from d q where exists (select 1 from quad_head h where h.s = q.s and h.p = q.p and h.o = q.o and h.g <> q.g) on conflict do nothing;
   else
@@ -439,10 +456,13 @@ create trigger cnt_trunc after truncate on quad_head for each statement execute 
 create or replace function cnt_build() returns bigint language plpgsql as $$
 begin
   lock table quad_head in share mode;
-  truncate cnt_g, cnt_all, cnt_dup;
+  truncate cnt_g, cnt_all, cnt_dup, cnt_tot, nb_g, nb_all;
   insert into cnt_g (k, x, g, n) select c.k, c.x, q.g, count(*) from quad_head q cross join lateral cnt_keys(q.s, q.p, q.o) c group by 1, 2, 3;
   insert into cnt_all (k, x, n, kind, lex) select z.k, z.x, z.n, m.kind, m.lex from (select k, x, sum(n) as n from cnt_g group by 1, 2) z join term m on m.id = z.x;
   insert into cnt_dup select s, p, o from quad_head group by 1, 2, 3 having count(*) > 1;
-  update cnt_state set ready = true where id = 1;
+  insert into cnt_tot select k, count(*) filter (where n > 0) from cnt_all group by k;
+  insert into nb_g (t, p, d, g, n) select e.t, e.p, e.d, q.g, count(*) from quad_head q cross join lateral nb_keys(q.s, q.p, q.o) e group by 1, 2, 3, 4;
+  insert into nb_all (t, p, d, n) select t, p, d, sum(n) from nb_g group by 1, 2, 3;
+  update cnt_state set ready = true, rev = 3 where id = 1;
   return (select count(*) from cnt_all);
 end $$;

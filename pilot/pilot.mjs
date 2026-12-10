@@ -6346,7 +6346,7 @@ class Counts {
     check(r.returncode === 0, `counts: seed ${this.schema} ${r.stderr.slice(-300)}`);
     await with_db(this.db, {}, async (c) => {
       await c.execute(`update ${this.schema}.cnt_state set ready = false`);
-      await c.execute(`truncate ${this.schema}.cnt_g, ${this.schema}.cnt_all, ${this.schema}.cnt_dup`);
+      await c.execute(`truncate ${this.schema}.cnt_g, ${this.schema}.cnt_all, ${this.schema}.cnt_dup, ${this.schema}.cnt_tot`);
     });
     this.proc = popen(cli_cmd("--schema", this.schema, "serve", "--port", String(this.port)), { cwd: ROOT, env: this.env, log: this.log });
     if (!(await wait_http(this.base + "/api/login/fixtures", this.proc, undefined, this.log))) throw new Error("counts server did not start " + read(this.log).slice(-500));
@@ -6402,11 +6402,13 @@ class Counts {
       await c.execute(`create temp table a1 as select k, x, n from ${s}.cnt_all where n <> 0`);
       await c.execute(`create temp table g1 as select k, x, g, n from ${s}.cnt_g where n <> 0`);
       await c.execute(`create temp table d1 as select * from ${s}.cnt_dup`);
+      await c.execute(`create temp table t1 as select * from ${s}.cnt_tot where n <> 0`);
       await c.execute(`set local search_path = ${s}, public`);
       await c.execute("select cnt_build()");
       const r = await c.one(`select (select count(*) from (select * from a1 except select k, x, n from cnt_all where n <> 0 union all select k, x, n from cnt_all where n <> 0 except select * from a1) z),
         (select count(*) from (select * from g1 except select k, x, g, n from cnt_g where n <> 0 union all select k, x, g, n from cnt_g where n <> 0 except select * from g1) z),
-        (select count(*) from (select * from d1 except select * from cnt_dup union all select * from cnt_dup except select * from d1) z), (select count(*) from a1), (select count(*) from d1)`);
+        (select count(*) from (select * from d1 except select * from cnt_dup union all select * from cnt_dup except select * from d1) z), (select count(*) from a1), (select count(*) from d1),
+        (select count(*) from (select * from t1 except select * from cnt_tot where n <> 0 union all select * from cnt_tot where n <> 0 except select * from t1) z)`);
       await c.rollback();
       return r.map((v) => parseInt(v, 10));
     });
@@ -6438,11 +6440,11 @@ async function g_counts(K) {
   await K.compare("shared triples, contributor", "dev-contributor", {}, "sum");
   ld = await load(nt.slice(0, 25));
   let same = await K.rebuilt_same();
-  check(ld.status_code < 300 && same[0] === 0 && same[1] === 0 && same[2] === 0 && same[3] > 0 && same[4] === 25, `counts: kept up at load and retire equals a full rebuild ${pyrepr(same)}`);
+  check(ld.status_code < 300 && same[0] === 0 && same[1] === 0 && same[2] === 0 && same[3] > 0 && same[4] === 25 && same[5] === 0, `counts: kept up at load and retire equals a full rebuild ${pyrepr(same)}`);
   await K.compare("after retire", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "minus");
   ld = await load([]);
   same = await K.rebuilt_same();
-  check(same[0] === 0 && same[1] === 0 && same[2] === 0 && same[4] === 0, `counts: emptying the graph drops the shared triples ${ld.status_code} ${pyrepr(same)}`);
+  check(same[0] === 0 && same[1] === 0 && same[2] === 0 && same[4] === 0 && same[5] === 0, `counts: emptying the graph drops the shared triples ${ld.status_code} ${pyrepr(same)}`);
 
   const browser = await launch();
   try {
@@ -6557,7 +6559,7 @@ function gvs_data(d, n) {
   return files;
 }
 
-const GVS_GROUPS = ["gvscale", "gvvals", "gvterm"];
+const GVS_GROUPS = ["gvscale", "gvvals", "gvterm", "gvdeg"];
 const GVS_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const GVS_FIRST_S = parseFloat(process.env.PILOT_GVS_FIRST_S || "3.0");
 const GVS_STEP_S = parseFloat(process.env.PILOT_GVS_STEP_S || "2.0");
@@ -6905,6 +6907,50 @@ async function g_gvvals(G) {
   }
 }
 
+async function g_gvdeg(G) {
+  const cl = new Http({ base_url: G.base, headers: { Authorization: "Bearer dev-admin" }, timeout: 60 });
+  try {
+    const sq = async (q, ver) => (await j(await cl.post("/api/query", { json: { query: q, size: 1000, ...(ver ? { version: ver } : {}) } }))).rows ?? [];
+    const hood = async (u, ex = [], ver = null) => {
+      const f = ex.length ? ex.map((e) => `?x != <${e}>`).join(" && ") : "true";
+      const o = {};
+      for (const row of await sq(`SELECT ?p ?d (COUNT(DISTINCT ?x) AS ?n) WHERE { { <${u}> ?p ?x FILTER(isIRI(?x) && ?p != <${GVS_TYPE}>) BIND("out" AS ?d) } UNION { ?x ?p <${u}> BIND("in" AS ?d) } FILTER(${f}) } GROUP BY ?p ?d`, ver))
+        o[`${row[1].value} ${row[0].iri}`] = parseInt(row[2].value, 10);
+      return o;
+    };
+    const hop = async (u) => parseInt((await sq(`SELECT (COUNT(DISTINCT ?x) AS ?n) WHERE { { <${u}> ?p ?x FILTER(isIRI(?x) && ?p != <${GVS_TYPE}>) } UNION { ?x ?p <${u}> } }`))[0][0].value, 10);
+    const node = async (u, ex = [], ver = null) => {
+      const t = mono();
+      const r = await j(await cl.get("/api/graph/node", { params: { iri: u, ...(ex.length ? { ex } : {}), ...(ver ? { version: ver } : {}) } }));
+      return [r, (mono() - t) * 1000];
+    };
+    const groups = (r) => Object.fromEntries((r.groups ?? []).map((g) => [`${g.dir} ${g.p.iri}`, g.n]));
+    const n_tk = parseInt((await sq(`SELECT (COUNT(?t) AS ?n) WHERE { ?t a <${GS_HUB}> }`))[0][0].value, 10);
+    let [r, ms] = await node(GS_HUB);
+    const tk = r.classes?.find((c) => c.c.iri === GS_HUB);
+    check(r.sampled === true && eq(groups(r), await hood(GS_HUB)) && r.hop1 === n_tk && !r.capped && tk?.n === n_tk,
+      `gvdeg: the ${n_tk}-instance class reads exact group and hop counts from the count tables ${pyrepr(groups(r))} hop1=${r.hop1} ${tk?.n} (${ms.toFixed(0)}ms)`);
+    const ex = [`${GS_T}T-00001`];
+    const times = [];
+    for (const e of [ex, [`${GS_T}T-00002`], [`${GS_T}T-00003`]]) {
+      [r, ms] = await node(GS_HUB, e);
+      times.push(ms);
+      if (e === ex) check(eq(groups(r), await hood(GS_HUB, ex)), `gvdeg: Columns exclusions subtract from the cached counts ${pyrepr(groups(r))}`);
+    }
+    check(Math.max(...times) < 150, `gvdeg: Columns re-requests with ex= reuse the cached node (${times.map((x) => x.toFixed(0)).join(", ")} ms)`);
+    [r, ms] = await node(GS_FA);
+    const fa = await hood(GS_FA);
+    check(r.sampled === true && eq(groups(r), fa) && r.capped === Object.keys(fa).length > 1 && r.hop1 <= (await hop(GS_FA)) && r.hop1 >= Math.max(...Object.values(fa)),
+      `gvdeg: a hub with several predicates gets exact groups and a lower-bound hop count ${pyrepr(groups(r))} hop1=${r.hop1} capped=${r.capped}`);
+    [r, ms] = await node(GS_FA, [`${GS_T}T-00000`]);
+    check(eq(groups(r), await hood(GS_FA, [`${GS_T}T-00000`])), `gvdeg: hub exclusions match SPARQL ${pyrepr(groups(r))}`);
+    [r, ms] = await node(GS_HUB, [], 2);
+    check(r.sampled === false && eq(groups(r), await hood(GS_HUB, [], 2)), `gvdeg: an older version counts edges directly ${pyrepr(groups(r))} (${ms.toFixed(0)}ms)`);
+  } finally {
+    cl.aclose();
+  }
+}
+
 async function g_gvterm(G) {
   const tk = `${GS_T}T-00030`;
   const qs = (u) => parse_qs(new URL(u).search);
@@ -6988,7 +7034,7 @@ async function run_gvscale(groups, db, port) {
     console.log(`gvscale setup ${(mono() - t).toFixed(1)}s${seeded ? " (seeded)" : ""}, server ${G.base}`);
     for (const g of groups) {
       t = mono();
-      await { gvscale: g_gvscale, gvvals: g_gvvals, gvterm: g_gvterm }[g](G);
+      await { gvscale: g_gvscale, gvvals: g_gvvals, gvterm: g_gvterm, gvdeg: g_gvdeg }[g](G);
       console.log(`group ${g} ${(mono() - t).toFixed(1)}s`);
     }
     return seeded;

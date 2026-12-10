@@ -45,6 +45,7 @@ int quadra_counts_ready(quadra_ctx *x) { return qj_gb(Q10(x, "select ready from 
 typedef struct {
   char s;
   const char *arr;
+  int dup;
 } vis;
 
 static vis pick(quadra_ctx *x, const qj *person) {
@@ -52,12 +53,13 @@ static vis pick(quadra_ctx *x, const qj *person) {
   quadra_sync_graph_meta(x);
   qj *r = Q10(x, quadra_printf(A_,
                                "select coalesce(array_agg(id) filter (where not v), '{}')::text as inv, (array[0::bigint] || coalesce(array_agg(id) filter (where v), '{}'))::text as vis, "
-                               "count(*) filter (where not v) as ni, count(*) as n from (select g.id, g.id in (%s) as v from graph g) z",
+                               "count(*) filter (where not v) as ni, count(*) as n, exists (select 1 from cnt_dup) as dup from (select g.id, g.id in (%s) as v from graph g) z",
                                quadra_vis_sql(x, person)));
   long long ni = qj_gi(r, "ni", 0), n = qj_gi(r, "n", 0);
-  if (!ni) return (vis){'A', "{}"};
-  if (ni * 2 <= n) return (vis){'S', quadra_strdup(A_, qj_gs(r, "inv"))};
-  return (vis){'V', quadra_strdup(A_, qj_gs(r, "vis"))};
+  int dup = qj_gb(r, "dup");
+  if (!ni) return (vis){'A', "{}", dup};
+  if (ni * 2 <= n) return (vis){'S', quadra_strdup(A_, qj_gs(r, "inv")), dup};
+  return (vis){'V', quadra_strdup(A_, qj_gs(r, "vis")), dup};
 }
 
 static const char *raw(quadra_ctx *x, vis v, const char *k) {
@@ -71,7 +73,8 @@ static const char *raw(quadra_ctx *x, vis v, const char *k) {
 }
 
 static const char *corr(quadra_ctx *x, vis v, const char *k) {
-  const char *vc = v.s == 'A' ? "true" : v.s == 'S' ? "h.g <> all($1::bigint[])" : "h.g = any($1::bigint[])";
+  if (!v.dup) return "select 0::smallint as k, 0::bigint as x, 0::numeric as n where cardinality($1::bigint[]) < 0";
+  const char *vc = v.s == 'A' ? "cardinality($1::bigint[]) >= 0" : v.s == 'S' ? "h.g <> all($1::bigint[])" : "h.g = any($1::bigint[])";
   return quadra_printf(A_,
                        "select ck.k, ck.x, sum(z.c - 1) as n from (select h.s, h.p, h.o, count(*) as c from cnt_dup d join quad_head h on h.s = d.s and h.p = d.p and h.o = d.o "
                        "where %s group by 1, 2, 3 having count(*) > 1) z cross join lateral cnt_keys(z.s, z.p, z.o) ck where ck.k = any(%s) group by 1, 2",
@@ -140,7 +143,7 @@ static qj *indiv(quadra_ctx *x, vis v, const quadra_params *p) {
                     "order by a.n desc, a.lex collate \"C\" limit (case when $6 = '' or $6 = 'individuals' then $5::bigint + $4::bigint else 0 end)), "
                     "pg as (select x, n from (select * from un union all select * from ex) z order by n desc, lex collate \"C\" offset (case when $6 = '' then 0 else $5::bigint end) "
                     "limit (case when $6 = '' or $6 = 'individuals' then $4::bigint else 0 end)) "
-                    "select 'individuals' as sec, (select count(*) from cnt_all a where a.k = 5 and a.n > 0 and %s) - (select count(*) from i5 join cnt_all a on a.k = 5 and a.x = i5.x "
+                    "select 'individuals' as sec, (case when $2 = '' and $3 = '' then (select coalesce(sum(n), 0) from cnt_tot where k = 5) else (select count(*) from cnt_all a where a.k = 5 and a.n > 0 and %s) end) - (select count(*) from i5 join cnt_all a on a.k = 5 and a.x = i5.x "
                     "where a.n > 0 and a.n + i5.d <= 0 and %s) as total, null::text as nt, null::bigint as n "
                     "union all select 'individuals', null, sp_ntid(x), n::bigint from pg",
                     i5, i4, quadra_printf(A_, pr, "a.x"), fa, quadra_printf(A_, pr, "a.x"), fa, fa, fa),
@@ -160,6 +163,7 @@ qj *quadra_counts_catalog(quadra_ctx *x, const quadra_cnt_opts *o, const qj *per
   vis v = pick(x, person);
   long long size = o->size < 1 ? 1 : o->size > PEEKMAX ? PEEKMAX : o->size, off = o->off < 0 ? 0 : o->off;
   const char *sec = o->section ? o->section : "";
+  if (!*sec) off = 0;
   char *q = quadra_strdup(A_, o->q ? o->q : "");
   for (char *s = q; *s; s++)
     if (*s >= 'A' && *s <= 'Z') *s = (char)(*s + 32);
@@ -210,4 +214,44 @@ qj *quadra_counts_catalog(quadra_ctx *x, const quadra_cnt_opts *o, const qj *per
   qj_set(out, "ms", qj_int(A_, (long long)(quadra_now_ms() - t0 + 0.5)));
   quadra_qcache_put(x->app, key, out);
   return out;
+}
+
+qj *quadra_counts_node(quadra_ctx *x, long long t, const qj *person) {
+  if (!quadra_counts_ready(x)) return 0;
+  vis v = pick(x, person);
+  quadra_params p = {.a = A_};
+  quadra_param(&p, v.arr);
+  quadra_param(&p, quadra_i(x, t));
+  const char *gs = v.s == 'A' ? "select p, d, n from nb_all where t = $2::bigint and cardinality($1::bigint[]) >= 0"
+                   : v.s == 'S' ? "select a.p, a.d, a.n - coalesce(s.n, 0) as n from nb_all a left join (select p, d, sum(n) as n from nb_g where t = $2::bigint and g = any($1::bigint[]) "
+                                  "group by 1, 2) s on s.p = a.p and s.d = a.d where a.t = $2::bigint"
+                                : "select p, d, sum(n) as n from nb_g where t = $2::bigint and g = any($1::bigint[]) group by 1, 2";
+  const char *vc = v.s == 'A' ? "cardinality($1::bigint[]) >= 0" : v.s == 'S' ? "h.g <> all($1::bigint[])" : "h.g = any($1::bigint[])";
+  const char *cr = v.dup ? quadra_printf(A_,
+                                         "select e.p, e.d, sum(z.c - 1) as n from (select h.s, h.p, h.o, count(*) as c from cnt_dup u join quad_head h on h.s = u.s and h.p = u.p and h.o = u.o "
+                                         "where (u.s = $2::bigint or u.o = $2::bigint) and %s group by 1, 2, 3 having count(*) > 1) z cross join lateral nb_keys(z.s, z.p, z.o) e "
+                                         "where e.t = $2::bigint group by 1, 2",
+                                         vc)
+                         : "select 0::bigint as p, 0::smallint as d, 0::numeric as n where false";
+  qj *rows = quadra_qp(x,
+                       quadra_printf(A_,
+                                     "with r as (%s), c as (%s) select sp_ntid(r.p) as p, case when r.d = 0 then 'out' else 'in' end as d, (r.n - coalesce(c.n, 0))::bigint as n, r.n::bigint as raw "
+                                     "from r left join c on c.p = r.p and c.d = r.d where r.n > 0",
+                                     gs, cr),
+                       &p);
+  const char *gv = v.s == 'A' ? "cardinality($1::bigint[]) >= 0" : v.s == 'S' ? "g <> all($1::bigint[])" : "g = any($1::bigint[])";
+  qj *graphs = quadra_qp(x,
+                         quadra_printf(A_,
+                                       "select sp_ntid(z.g) as g, z.n, (select m.key from graph_meta m where m.gid = z.g limit 1) as gk from (select g, sum(n)::bigint as n from nb_g "
+                                       "where t = $2::bigint and g <> 0 and %s group by g having sum(n) > 0 order by 2 desc, g limit 2000) z order by z.n desc, z.g",
+                                       gv),
+                         &p);
+  long long raw = 0;
+  qj *r;
+  QJ_EACH(i, r, rows) raw += qj_gi(r, "raw", 0);
+  qj *o = qj_obj(A_);
+  qj_set(o, "groups", rows);
+  qj_set(o, "graphs", graphs);
+  qj_set(o, "raw", qj_int(A_, raw));
+  return o;
 }
