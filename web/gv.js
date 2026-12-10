@@ -564,6 +564,8 @@ function setFocus(u, quiet, trail) {
 }
 function resetFocus(u) {
   const S = V.S;
+  V.carry = null;
+  if (V.qg && S.mode === 'a' && S.focus && S.focus !== u && V.el.querySelector('#gvstage .gv-qg')) V.carry = { from: S.focus, to: u, view: V.qg.view(), pos: V.qg.world() };
   S.focus = u;
   S.sel = null;
   S.exp = [];
@@ -743,6 +745,7 @@ function sheetPad() {
 }
 
 function done() {
+  if (V.animP) { if (!V.animW) { V.animW = true; V.animP.then(() => { V.animW = false; done(); }); } return; }
   sheetPad();
   const k = curK(), nm = V.S.focus && V.names && V.names[V.S.focus];
   if (k && nm) { const L = vlog(), e = L.log.find((x) => x.k === k); if (e && e.iri === V.S.focus && e.n !== nm) { e.n = nm; vput(L); } }
@@ -1114,15 +1117,35 @@ function layoutA(m) {
 function drawA(m) {
   const host = $('#gvstage');
   const d = layoutA(m);
+  const cy = V.carry;
+  V.carry = null;
+  let anim = null, view = V.view;
+  if (cy && cy.to === V.S.focus && cy.pos[cy.to] && !V.view) {
+    const U = cy.pos[cy.to], O = cy.pos[cy.from], pf = d.nodes.find((x) => x.id === cy.from);
+    const rot = O && pf && (pf.x || pf.y) ? Math.atan2(O[1] - U[1], O[0] - U[0]) - Math.atan2(pf.y, pf.x) : 0;
+    const c = Math.cos(rot), s = Math.sin(rot);
+    const from = {}, born = {};
+    for (const p of d.nodes) {
+      const x = p.x, y = p.y;
+      p.x = U[0] + x * c - y * s;
+      p.y = U[1] + x * s + y * c;
+      const o = !p.chip && cy.pos[p.id];
+      if (o) { p.x = o[0]; p.y = o[1]; from[p.id] = o; } else { from[p.id] = U; born[p.id] = 1; }
+    }
+    anim = { from, born, dur: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450 };
+    view = cy.view;
+  }
   const box = document.createElement('div');
   box.className = 'gv-qg';
   host.prepend(box);
   V.qg = QuadraGraph.mount(box, { nodes: d.nodes, edges: d.edges, groups: [] }, {
-    fixed: true, controls: false, keepLabels: true, sel: V.S.sel, view: V.view, labelColor: true, allEdgeLabels: true, halo: narrow() ? '--bg' : '--panel',
+    fixed: true, controls: false, keepLabels: true, sel: V.S.sel, view, anim, labelColor: true, allEdgeLabels: true, halo: narrow() ? '--bg' : '--panel',
     onSelect: (id, p) => { if (!id) return; if (id.startsWith('chip:')) { const g = m.groups.find((x) => x.key === id.slice(5)); if (g) more(g); return; } select(id); },
     onOpen: (id) => { if (!id.startsWith('chip:')) setFocus(id); },
   });
   V.view = null;
+  V.animP = null;
+  if (V.qg.anim) { host.dataset.anim = ''; V.animP = V.qg.anim.then(() => { V.animP = null; delete host.dataset.anim; }); }
   const drawn = d.nodes.filter((x) => !x.chip && x.id !== V.S.focus).length;
   V.drawn = drawn;
   countText();

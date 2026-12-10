@@ -4018,7 +4018,7 @@ GV_F = GV_M + "feature-a"
 GV_STEP = GV_C + "clk_ramp_step"
 GV_HOOD = {"in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
            "out https://example.org/fw/implementedBy": len(GV_FNS), "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1}
-GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
+GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvstage[data-anim], #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
 GV_K = lambda d, p: f"{d} {p}"
 
 
@@ -4727,7 +4727,13 @@ async def g_gvnav(G):
             fwd = lambda: pg.evaluate("history.forward()")
             await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": "a"}))
             await to(lambda: dbl(GV_STEP), "canvas double-click focuses", focus=GV_STEP, mode="a", hops=1)
+            w0 = await pg.evaluate("() => [QuadraGraphView.state.qg.world(), QuadraGraphView.state.qg.view().k]")
             await to(lambda: dbl(R), "second double-click focuses", focus=R, mode="a", hops=1)
+            w1 = await pg.evaluate("() => [QuadraGraphView.state.qg.world(), QuadraGraphView.state.qg.view().k, QuadraGraphView.state.qg.state().moved]")
+            kept = [u for u in w0[0] if u in w1[0]]
+            moved = [u for u in kept if abs(w0[0][u][0] - w1[0][u][0]) > 0.5 or abs(w0[0][u][1] - w1[0][u][1]) > 0.5]
+            check(R in kept and GV_STEP in kept and not moved, f"gvnav: double-click keeps placed nodes in place {len(kept)} kept, moved {moved[:3]}")
+            check(w1[1] <= w0[1] + 1e-6 and not w1[2], f"gvnav: the new neighbourhood joins without zooming in {w0[1]}->{w1[1]}")
             await to(lambda: pg.click("#gvrail [data-hop='2']"), "hops", focus=R, hops=2)
             await to(lambda: pg.click(".gv-modes [data-mode=b]"), "mode", focus=R, mode="b", hops=2)
             x = await pg.evaluate("(skip) => [...document.querySelectorAll('.gv-ring [data-id]')].map((e) => e.dataset.id).find((u) => !skip.includes(u) && !u.startsWith('chip:'))", [GV_F, GV_STEP, R])
