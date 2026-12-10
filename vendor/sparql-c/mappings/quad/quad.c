@@ -165,13 +165,17 @@ static void named_check(spc *c, spc_sb *b, long long id) {
   spc_sb_appendall(b, ")");
 }
 
-static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid) {
+static const char *dedupe(spm_quad *m, long long pid) {
+  return m->as_of < 0 && m->host->pdup && !m->host->pdup(m->host->ctx, pid) ? "" : "distinct ";
+}
+
+static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, long long pid) {
   spm_quad *m = Q(c);
   char *src = spm_quad_scan_src(c, m);
   if (!src) return 0;
   if (!g) {
     if (m->dflt_rel) {
-      spc_sb_appendf(from, "(select distinct x.s, x.p, x.o, 0::bigint as g from %s x where x.g in " ACL_IN ") %s", src, q);
+      spc_sb_appendf(from, "(select %sx.s, x.p, x.o, 0::bigint as g from %s x where x.g in " ACL_IN ") %s", dedupe(m, pid), src, q);
     } else if (m->ndflt == 1) {
       char col[32];
       snprintf(col, sizeof col, "%s.g", q);
@@ -182,7 +186,7 @@ static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *w
       spc_sb_appendf(from, "%s %s", src, q);
       spc_sb_appendall(where, " and false");
     } else {
-      spc_sb_appendf(from, "(select distinct x.s, x.p, x.o, 0::bigint as g from %s x where x.g in (", src);
+      spc_sb_appendf(from, "(select %sx.s, x.p, x.o, 0::bigint as g from %s x where x.g in (", dedupe(m, pid), src);
       idlist(from, m->dflt, m->ndflt);
       spc_sb_appendall(from, ")");
       acl_cond(m, from, "x.g");
@@ -276,7 +280,7 @@ static void sqlstr(spc_sb *b, const char *s) {
   spc_sb_appendall(b, "'");
 }
 
-static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid);
+static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, long long pid);
 
 static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
   for (const char *p = kn->tpl; *p;) {
@@ -300,7 +304,7 @@ static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
       char q[24];
       snprintf(q, sizeof q, "kv%d", ++c->al);
       spc_sb_appendall(where, "true");
-      scan(c, g, q, from, where, &gid);
+      scan(c, g, q, from, where, &gid, -1);
       char *fs = spc_fin(c, from), *ws = spc_fin(c, where);
       spc_sb_appendf(b, "exists (select 1 from %s where %s and %s.s = %.*s offset 0)", fs ? fs : "", ws ? ws : "false", q, (int)(e - p - 5), p + 5);
       spc_free(fs);
@@ -438,7 +442,7 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
       spc_sb_appendall(from, "(");
       knn_sql(c, from, kt, g);
       spc_sb_appendf(from, ") %s", q);
-    } else if (!scan(c, g, q, from, where, &gid)) break;
+    } else if (!scan(c, g, q, from, where, &gid, t->kids[1]->type == SP_N_IRI ? lookup(c, t->kids[1]) : -1)) break;
     if (g && !kt) {
       if (!gfirst[0]) snprintf(gfirst, sizeof gfirst, "%s.g", q);
       else spc_sb_appendf(where, " and %s.g = %s", q, gfirst);
@@ -515,12 +519,12 @@ static void m_names(spc *c, spc_sb *b, const sp_node *g) {
   acl_cond(m, b, "gr.id");
 }
 
-static void pair_src(spc *c, spc_sb *b, const char *cols, const char *pcond, const sp_node *ss, const sp_node *so, const sp_node *g) {
+static void pair_src(spc *c, spc_sb *b, const char *cols, const char *pcond, const sp_node *ss, const sp_node *so, const sp_node *g, long long pid) {
   if (!ds(c)) return;
   spc_sb *from = spc_sb_new(), *where = spc_sb_new();
   long long gid = -3;
   spc_sb_appendall(where, "true");
-  scan(c, g, "x", from, where, &gid);
+  scan(c, g, "x", from, where, &gid, pid);
   if (pcond) spc_sb_appendf(where, " and %s", pcond);
   if (ss) spc_sb_appendf(where, " and x.s = %lld", lookup(c, ss));
   if (so) spc_sb_appendf(where, " and x.o = %lld", lookup(c, so));
@@ -532,14 +536,15 @@ static void pair_src(spc *c, spc_sb *b, const char *cols, const char *pcond, con
 
 static void m_pairs(spc *c, spc_sb *b, const sp_node *p, const sp_node *ss, const sp_node *so, const sp_node *g) {
   char pc[48];
-  snprintf(pc, sizeof pc, "x.p = %lld", lookup(c, p));
-  pair_src(c, b, "x.s as s, x.o as o", pc, ss, so, g);
+  long long pid = lookup(c, p);
+  snprintf(pc, sizeof pc, "x.p = %lld", pid);
+  pair_src(c, b, "x.s as s, x.o as o", pc, ss, so, g, pid);
 }
 
 static void m_nodes(spc *c, spc_sb *b, const sp_node *g) {
-  pair_src(c, b, "x.s as s, x.s as o", 0, 0, 0, g);
+  pair_src(c, b, "x.s as s, x.s as o", 0, 0, 0, g, -1);
   spc_sb_appendall(b, " union ");
-  pair_src(c, b, "x.o as s, x.o as o", 0, 0, 0, g);
+  pair_src(c, b, "x.o as s, x.o as o", 0, 0, 0, g, -1);
 }
 
 static void m_nps(spc *c, spc_sb *b, sp_node **iris, int n, const sp_node *ss, const sp_node *so, const sp_node *g, int inv) {
@@ -554,7 +559,7 @@ static void m_nps(spc *c, spc_sb *b, sp_node **iris, int n, const sp_node *ss, c
   else spc_sb_appendall(pc, "true");
   char *p = spc_fin(c, pc);
   if (inv) spc_sb_appendall(b, "select o as s, s as o, gv from (");
-  pair_src(c, b, "x.s as s, x.o as o", p, inv ? so : ss, inv ? ss : so, g);
+  pair_src(c, b, "x.s as s, x.o as o", p, inv ? so : ss, inv ? ss : so, g, -1);
   if (inv) spc_sb_appendf(b, ") as npi%d", ++c->al);
   spc_free(p);
 }

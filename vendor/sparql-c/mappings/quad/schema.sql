@@ -144,5 +144,6 @@ create table pred_stats (
   n bigint not null,
   ns bigint not null,
   no bigint not null,
+  nd bigint,
   primary key (p, part_group)
 );

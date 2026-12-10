@@ -1266,7 +1266,7 @@ function ix_build_sql() {
   const src = read(path.join(ROOT, "quadra", "ix.c"));
   const start = src.indexOf("#define IX_BUILD_SQL");
   const body = src.slice(start, src.indexOf("\n\n", start));
-  return [...body.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]).join("");
+  return [...body.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\n/g, "\n")).join("");
 }
 
 const IX_PREDS = { pilot: [["http://www.w3.org/2000/01/rdf-schema#label", "http://www.w3.org/2004/02/skos/core#prefLabel"],
@@ -1284,13 +1284,14 @@ async function ix_drift(db, schema = "pilot") {
       const v = await ids([iri]);
       sub[k] = String((truthy(v) ? v : [-1])[0]);
     }
+    sub["{KEYS}"] = "select 0::bigint as g, term from ix_todo";
+    sub["{GJ}"] = "";
     let sql = ix_build_sql();
     for (const [k, v] of Object.entries(sub)) sql = sql.split(k).join(v);
     const live = (await c.one("select count(*) from ix"))[0];
-    await c.execute("create temp table ix (like " + schema + ".ix)");
     await c.execute("create temp table ix_todo as select distinct s as term from " + schema + ".quad_head");
     await c.execute(sql);
-    const n = (await c.one(`select count(*) from ${schema}.ix a full join pg_temp.ix b using (term) where a.term is null or b.term is null
+    const n = (await c.one(`select count(*) from ${schema}.ix a full join pg_temp.ix_b b using (term) where a.term is null or b.term is null
                           or (a.iri, a.qname, a.label, a.definition, a.types, a.prefix, a.graph, a.status, a.owner, a.marking, a.replaced_by, a.since, a.search::text)
                           is distinct from (b.iri, b.qname, b.label, b.definition, b.types, b.prefix, b.graph, b.status, b.owner, b.marking, b.replaced_by, b.since, b.search::text)`))[0];
     await c.rollback();
@@ -1665,7 +1666,7 @@ async function g_gvis(A) {
   const lk = (n) => (n?.groups || []).some((g) => JSON.stringify(g).includes("gvisLink"));
   check(lk(an) && !lk(cn), `gvis: graph node shows the restricted link only to its readers ${pyrepr([lk(an), lk(cn)])}`);
   const anb = await j(await ad.get("/api/graph/nb", { params: { iri: pub } })), cnb = await j(await co.get("/api/graph/nb", { params: { iri: pub } }));
-  const hs = (n) => JSON.stringify(n?.rows || []).includes("GvisSecret");
+  const hs = (n) => JSON.stringify([n?.rows || [], n?.terms || []]).includes("GvisSecret");
   check(hs(anb) && !hs(cnb), `gvis: neighbours list the restricted term only to its readers ${pyrepr([anb?.total, cnb?.total])}`);
   const af = await j(await ad.get("/api/terms/count", { params: { iri: pub, tab: "facts" } })), cf = await j(await co.get("/api/terms/count", { params: { iri: pub, tab: "facts" } }));
   check(af?.n > cf?.n, `gvis: facts count hides restricted facts ${pyrepr([af, cf])}`);
@@ -5467,7 +5468,7 @@ async function g_gv_labels(browser, G, theme, w, h) {
   try {
     await gv_open(pg, G.base, "/graph?" + urlencode({ iri: ot, mode: "c" }));
     const e = await pg.evaluate("(q) => fetch('/api/graph/nb?' + q).then((r) => r.json())", urlencode({ iri: ot, p: GV_FW + "observedTicket", dir: "in", size: 10 }));
-    const labs = sorted(e.rows.map((r) => r.x.label));
+    const labs = sorted(e.rows.map((r) => e.terms[r.x].label));
     check(eq(labs, ["Observation · Hang: 3.2 ms", "Observation · Hang: 3.4 ms", "Observation · Timeout: 3.3 ms", "Observation · Timeout: 3.5 ms"]),
       `${tag}: unlabeled nodes get class plus kind and value labels from the server ${pyrepr(labs)}`);
     await gv_do(pg, () => pg.click(`.gv-col.gv-nd .gv-cg[data-key='in ${GV_FW}observedTicket']`));
@@ -8199,12 +8200,12 @@ async function g_qfilter(Q) {
   check(eq(vol, ["s", "s"]), `qfilter: sp_vs is stable and parallel safe ${pyrepr(vol)}`);
   const q = `SELECT ?s WHERE { ?s <${QL}> ?l FILTER(STRSTARTS(STR(?l), "Rail")) }`;
   let sql = await Q.sql(q);
-  check(sql.includes("starts_with(sp_t.lex, 'Rail')") && !sql.includes("sp_v(") && !sql.includes("sp_f_strstarts"),
-    `qfilter: STRSTARTS(STR(?x)) reads the term row once, no per-row function ${sql.slice(-300)}`);
+  check(/LEFT JOIN term (tj\w+) ON .*starts_with\(\1\.lex, 'Rail'\)/.test(sql) && !sql.includes("sp_v(") && !sql.includes("sp_vs(") && !sql.includes("sp_f_strstarts"),
+    `qfilter: STRSTARTS(STR(?x)) reads the joined term row, no per-row function ${sql.slice(-300)}`);
   sql = await Q.sql(`SELECT ?s WHERE { ?s <${QL}> ?l FILTER(LCASE(?l) != "x") }`);
-  check(sql.includes("sp_vs(") && !sql.includes("sp_v("), `qfilter: other filters decode stored terms with the stable sp_vs ${sql.slice(-200)}`);
+  check(sql.includes("LEFT JOIN term tj") && !sql.includes("sp_vs(") && !sql.includes("sp_v("), `qfilter: other filters build stored terms from the joined term row ${sql.slice(-200)}`);
   sql = await Q.sql(`SELECT ?s WHERE { ?s <${QL}> ?l BIND(CONCAT(?l, "-zz") AS ?y) FILTER(STRENDS(?y, "-zz")) }`);
-  check(sql.includes("sp_v(") && sql.includes("sp_f_strends"), `qfilter: computed values keep the volatile decode ${sql.slice(-200)}`);
+  check(sql.includes("sp_f_strends") && !sql.includes("sp_intern(") && !sql.includes("sp_v("), `qfilter: computed values reach the filter unencoded ${sql.slice(-200)}`);
 
   const both = async (fn, arg, lit, extra = "") => {
     const fast = await Q.labels(undefined, undefined, undefined, `${extra} FILTER(${fn}(${arg}, "${lit}"))`);
@@ -8227,6 +8228,16 @@ async function g_qfilter(Q) {
   check(n1.length === 2 && eq(n2, []), `qfilter: blank nodes and typed literals stay errors under NOT and without STR ${pyrepr(n1)} ${pyrepr(n2)}`);
   const [, n3] = await Q.sel(`SELECT ?s WHERE { ?s <${QL}> ?l OPTIONAL { ?s <${COMP}size> ?z } FILTER(!BOUND(?z) || !STRSTARTS(STR(?z), "4")) }`);
   check(n3.length === 7, `qfilter: unbound variables in fast filters behave like the generic path ${n3.length}`);
+  const nds = async () => with_db(Q.db, { autocommit: true }, (db) => db.all(`select t.lex, ps.nd, (select count(*) from (select 1 from ${Q.schema}.quad_head q where q.p = ps.p group by q.s, q.o having count(*) > 1) d)
+    from ${Q.schema}.pred_stats ps join ${Q.schema}.term t on t.id = ps.p`));
+  const f = path.join(Q.dir, "dup.nt");
+  write(f, `<${COMP}Q-1> <${COMP}feeds> <${COMP}Q-2> .\n`);
+  const ld = await Q.cli("load", f, "--graph", "interface");
+  const nd = await nds();
+  const by = Object.fromEntries(nd.map((r) => [r[0], parseInt(r[1], 10)]));
+  const [, fr] = await Q.sel(`SELECT ?o WHERE { <${COMP}Q-1> <${COMP}feeds> ?o }`);
+  check(ld.returncode === 0 && nd.every((r) => r[1] !== null && String(r[1]) === String(r[2])) && by[COMP + "feeds"] === 1 && by["http://www.w3.org/2000/01/rdf-schema#label"] === 0 && fr.length === 1,
+    `qfilter: loads record per predicate how many triples sit in more than one graph ${pyrepr(by)} ${fr.length}`);
 }
 
 async function run_query(groups, db, port) {
@@ -10087,7 +10098,6 @@ options:
   }
   process.env.PGGSSENCMODE ??= "disable";
   process.env.ONTO_ENGINES ??= "2";
-  process.env.QUADRA_EMBED_MODEL ??= path.join(ROOT, "build", "models", "nomic-embed-text.gguf");
   if (MODE.san) {
     await run(["make", "-s", "SAN=1", "quadra"], { cwd: ROOT, check: true });
     const sdir = path.join(SHOTS, "san");

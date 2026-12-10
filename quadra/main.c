@@ -224,7 +224,7 @@ static int cmd_db(args *a) {
       quadra_mkdirs("var");
       if (quadra_run(&ar, (const char *[]){"initdb", "-D", "var/pg", "-U", "onto", "--auth=trust", "-E", "UTF8", 0}, 0, 0, 0, 0, 0)) return 1;
     }
-    int rc = quadra_run(&ar, (const char *[]){"pg_ctl", "-D", "var/pg", "-o", quadra_printf(&ar, "-p %s -k /tmp -c listen_addresses=127.0.0.1 -c max_connections=300", port), "-l",
+    int rc = quadra_run(&ar, (const char *[]){"pg_ctl", "-D", "var/pg", "-o", quadra_printf(&ar, "-p %s -k /tmp -c listen_addresses=127.0.0.1 -c max_connections=300 -c shared_buffers=512MB -c work_mem=64MB -c maintenance_work_mem=512MB -c random_page_cost=1.1 -c effective_cache_size=4GB -c max_wal_size=4GB", port), "-l",
                                               "var/pg.log", "-w", "start", 0},
                         0, 0, 0, 0, 0);
     quadra_run(&ar, (const char *[]){"createdb", "-h", "127.0.0.1", "-p", port, "-U", "onto", "onto", 0}, 0, 0, 0, 0, 0);
@@ -308,7 +308,7 @@ int main(int argc, char **argv) {
     for (int k = 0; k < a.argc - 1; k++)
       if (!strcmp(a.argv[k], "--token")) qj_push(cs.tokens, qj_str(&ta, a.argv[k + 1]));
     if (!cs.tokens->n && getenv("DGS_CATALOG_TOKEN") && *getenv("DGS_CATALOG_TOKEN")) qj_push(cs.tokens, qj_str(&ta, getenv("DGS_CATALOG_TOKEN")));
-    quadra_server_opts so = {opt(&a, "--host") ? opt(&a, "--host") : "127.0.0.1", opt(&a, "--port") ? atoi(opt(&a, "--port")) : 7490, 4, quadra_catalog_handle, &cs, app};
+    quadra_server_opts so = {opt(&a, "--host") ? opt(&a, "--host") : "127.0.0.1", opt(&a, "--port") ? atoi(opt(&a, "--port")) : 7490, 4, quadra_catalog_handle, &cs, app, 0};
     if (quadra_serve(&so, &e)) {
       fprintf(stderr, "%s\n", e.msg);
       return 1;
@@ -325,7 +325,7 @@ int main(int argc, char **argv) {
     int w = engines();
     app->workers = w < 16 ? 16 : w;
     quadra_server_opts so = {opt(&a, "--host") ? opt(&a, "--host") : "127.0.0.1", opt(&a, "--port") ? atoi(opt(&a, "--port")) : 7480, w < 16 ? 16 : w,
-                             quadra_api_handle, 0, app};
+                             quadra_api_handle, 0, app, quadra_ctx_warm};
     app->auth.listen_host = so.host;
     app->auth.listen_port = so.port;
     quadra_err e = {0};

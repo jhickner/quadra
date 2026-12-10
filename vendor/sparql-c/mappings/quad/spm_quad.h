@@ -10,6 +10,7 @@ typedef struct {
   int (*closure_pred)(void *ctx, long long p);
   int (*named_graphs)(void *ctx, long long **ids, int *n);
   const char *(*knn)(void *ctx, const char *iri);
+  int (*pdup)(void *ctx, long long p);
 } spm_quad_host;
 
 typedef struct {

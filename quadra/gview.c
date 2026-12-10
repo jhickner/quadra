@@ -325,6 +325,16 @@ qj *quadra_gv_node(quadra_ctx *x, const char *iri, const qj *person, long long v
   return o;
 }
 
+static qj *term_ref(quadra_ctx *x, qj *terms, qj *seen, const char *nt, const qj *lab) {
+  if (!nt) return qj_null(A_);
+  qj *i = qj_get(seen, nt);
+  if (i) return i;
+  i = qj_int(A_, qj_len(terms));
+  qj_push(terms, quadra_term_view(x, nt, lab));
+  qj_set(seen, nt, i);
+  return i;
+}
+
 qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, long long v) {
   const char *g = vis_gids(x, person);
   const char *sort = o->sort && *o->sort ? o->sort : "name";
@@ -398,17 +408,18 @@ qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, lo
     push_iri(x, iris, qj_gs(r, "p"));
     push_iri(x, iris, qj_gs(r, "cls"));
   }
-  qj *lab = quadra_labels(x, iris);
+  qj *lab = quadra_labels(x, iris), *terms = qj_arr(A_), *seen = qj_obj(A_);
+  qj_set(out, "terms", terms);
   long long total = 0, ne = 0;
   QJ_EACH(i, r, res) {
     total = qj_gi(r, "total", 0);
     ne = qj_gi(r, "ne", 0);
     if (!qj_gs(r, "x")) continue;
     qj *e = qj_obj(A_);
-    qj_set(e, "x", quadra_term_view(x, qj_gs(r, "x"), lab));
-    qj_set(e, "cls", qj_gs(r, "cls") ? quadra_term_view(x, qj_gs(r, "cls"), lab) : qj_null(A_));
+    qj_set(e, "x", term_ref(x, terms, seen, qj_gs(r, "x"), lab));
+    qj_set(e, "cls", term_ref(x, terms, seen, qj_gs(r, "cls"), lab));
     if (qj_gs(r, "p")) {
-      qj_set(e, "p", quadra_term_view(x, qj_gs(r, "p"), lab));
+      qj_set(e, "p", term_ref(x, terms, seen, qj_gs(r, "p"), lab));
       qj_set(e, "dir", qj_get(r, "d"));
     }
     qj_set(e, "deg", qj_get(r, "deg") && !qj_is(qj_get(r, "deg"), QJ_NULL) ? qj_get(r, "deg") : qj_null(A_));

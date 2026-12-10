@@ -357,9 +357,10 @@ qj *quadra_load(quadra_conn *c, const quadra_load_req *r, quadra_arena *a, quadr
     if (lx(c, quadra_printf(a, "select sp_closure_refresh(x.g, x.p, %lld) from (select distinct e.g, e.p from edit_all e join closure_pred cp on cp.p = e.p "
                                "where e.version = %lld) x", v, v), e) ||
         lx(c, quadra_printf(a, "create temp table ld_p on commit drop as select distinct p from edit_all where version = %lld; "
-                               "insert into pred_stats (p, part_group, n, ns, no) select q.p, 0, count(*), count(distinct q.s), count(distinct q.o) "
+                               "insert into pred_stats (p, part_group, n, ns, no, nd) select q.p, 0, count(*), count(distinct q.s), count(distinct q.o), "
+                               "(select count(*) from (select 1 from quad_head d where d.p = q.p group by d.s, d.o having count(*) > 1) z) "
                                "from quad_head q where q.p in (select p from ld_p) group by q.p "
-                               "on conflict (p, part_group) do update set n = excluded.n, ns = excluded.ns, no = excluded.no; "
+                               "on conflict (p, part_group) do update set n = excluded.n, ns = excluded.ns, no = excluded.no, nd = excluded.nd; "
                                "delete from pred_stats ps where ps.p in (select p from ld_p) and not exists (select 1 from quad_head q where q.p = ps.p)", v), e) ||
         lx(c, quadra_printf(a, "update version set adds = %lld, retires = %lld where id = %lld", adds, rets, v), e) ||
         lx(c, quadra_printf(a, "update changeset set edit_hash = decode('%s', 'hex') where id = %lld", hex, v), e) ||

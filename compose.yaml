@@ -21,7 +21,8 @@ x-env: &env
 services:
   postgres:
     image: pgvector/pgvector:pg17
-    command: [postgres, -c, max_connections=300]
+    command: [postgres, -c, max_connections=300, -c, shared_buffers=512MB, -c, work_mem=64MB, -c, maintenance_work_mem=512MB, -c, random_page_cost=1.1, -c, effective_cache_size=4GB, -c, max_wal_size=4GB]
+    shm_size: 1g
     environment: {POSTGRES_USER: onto, POSTGRES_PASSWORD: onto, POSTGRES_DB: onto}
     volumes: [pg:/var/lib/postgresql/data]
     healthcheck: {test: ["CMD", "pg_isready", "-U", "onto"], interval: 2s, retries: 30}

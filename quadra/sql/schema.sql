@@ -466,3 +466,6 @@ begin
   update cnt_state set ready = true, rev = 3 where id = 1;
   return (select count(*) from cnt_all);
 end $$;
+
+alter table pred_stats add column if not exists nd bigint;
+update pred_stats ps set nd = (select count(*) from (select 1 from quad_head q where q.p = ps.p group by q.s, q.o having count(*) > 1) d) where nd is null;

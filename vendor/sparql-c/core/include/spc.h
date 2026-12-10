@@ -29,17 +29,25 @@ char *spc_sb_finish(spc_sb *b);
 typedef struct {
   char *sql;
   int *v;
-  unsigned char *m;
+  unsigned char *m, *f;
   int nv;
   int g, rn, kj;
 } spc_rel;
 
 typedef struct {
+  spc_sb *b;
+  int u, n;
+  int *ids;
+  unsigned char *dt;
+} spc_xj;
+
+typedef struct {
   int n;
   int *id;
-  unsigned char *m;
-  char **x;
+  unsigned char *m, *f;
+  char **x, **nx;
   char *rn, *gv;
+  spc_xj *xj;
 } spc_scope;
 
 typedef struct spc spc;
@@ -79,6 +87,10 @@ typedef struct {
   void (*corr)(spc *c, spc_sb *w, int id, const char *const *inner, const char *const *outer, int maybe, int site);
   void (*construct_valid)(spc *c, spc_sb *b);
   void (*limit)(spc *c, spc_sb *b, long long limit, long long offset);
+  int (*val)(spc *c, spc_sb *b, const sp_node *e, const spc_scope *s);
+  int (*agg_form)(spc *c, const sp_node *agg);
+  int (*sample_val)(spc *c, spc_sb *b, const char *col, int form, const char *filt);
+  void (*to_id)(spc *c, spc_sb *b, const char *col, int form);
 } spc_dialect;
 
 typedef struct {
@@ -141,6 +153,7 @@ typedef struct {
   int form;
   int *ids;
   int nids;
+  unsigned char *forms;
 } spc_plan;
 
 void spc_init(spc *c, const spc_dialect *d, const spc_mapping *m);
@@ -165,6 +178,9 @@ spc_rel *spc_rel_new(spc *c);
 void spc_rel_free(spc_rel *r);
 int spc_rel_find(const spc_rel *r, int id);
 int spc_rel_add(spc *c, spc_rel *r, int id, int maybe);
+int spc_rel_addf(spc *c, spc_rel *r, int id, int maybe, int form);
+int spc_rel_form(const spc_rel *r, int id);
+spc_rel *spc_rel_ids(spc *c, spc_rel *r, const spc_rel *shared);
 spc_rel *spc_rel_done(spc *c, spc_rel *r, spc_sb *b);
 void spc_rel_cols(spc *c, spc_sb *b, const spc_rel *r, const char *al, int rn, int *first);
 void spc_var_cols(spc *c, spc_sb *b, const char *al, int id, const char *pre, int as);
@@ -174,6 +190,10 @@ char *spc_col(spc *c, const char *al, int id, int slot);
 
 void spc_scope_free(spc_scope *s);
 int spc_scope_put(spc *c, spc_scope *s, int id, char **slots, int maybe);
+int spc_scope_putf(spc *c, spc_scope *s, int id, char **slots, int maybe, int form, const char *nat);
+int spc_scope_form(const spc_scope *s, int id, const char **nat);
+void spc_xj_init(spc *c, spc_xj *x);
+char *spc_xj_fin(spc *c, spc_xj *x);
 int spc_scope_rel(spc *c, spc_scope *s, const spc_rel *r, const char *al);
 const char *spc_scope_slot(const spc_scope *s, int id, int slot);
 int spc_scope_maybe(const spc_scope *s, int id);

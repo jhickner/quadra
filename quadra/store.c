@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define WORK_MEM "select set_config('work_mem', '64MB', false) from pg_settings where name = 'work_mem' and setting::bigint < 65536"
+
 static char *with_opts(quadra_arena *a, const char *url, const char *options) {
   if (!options || !*options) return (char *)url;
   if (strstr(url, "://")) return quadra_printf(a, "%s%soptions=%s", url, strchr(url, '?') ? "&" : "?", quadra_urlenc(a, options));
@@ -40,8 +42,8 @@ quadra_conn *quadra_conn_open(const quadra_conn_opts *o, const char **lib, quadr
     quadra_conn_close(c);
     return 0;
   }
-  PQclear(PQexec(c->pg, o->read_only ? "set client_min_messages = warning; set timezone = 'UTC'; set application_name = 'quadra-ro'"
-                                      : "set client_min_messages = warning; set timezone = 'UTC'; set application_name = 'quadra-rw'"));
+  PQclear(PQexec(c->pg, o->read_only ? "set client_min_messages = warning; set timezone = 'UTC'; set application_name = 'quadra-ro'; " WORK_MEM
+                                      : "set client_min_messages = warning; set timezone = 'UTC'; set application_name = 'quadra-rw'; " WORK_MEM));
   c->g = spg_open(c->pg);
   const char *l = 0;
   if (!c->g || !spg_install(c->g, &l)) {
@@ -210,9 +212,56 @@ static double slow_ms(void) {
   return v;
 }
 
+typedef struct {
+  PGconn *c;
+  int pid, seen;
+  uint64_t h;
+} prep_slot;
+
+#define PREP_SLOTS 4096
+#define PREP_MAX 3072
+
+static __thread prep_slot *preps;
+static __thread int nprep;
+
+static PGresult *run_params(PGconn *c, const char *sql, int n, const char *const *params) {
+  uint64_t h = 1469598103934665603ULL;
+  for (const unsigned char *s = (const unsigned char *)sql; *s; s++) h = (h ^ *s) * 1099511628211ULL;
+  int pid = PQbackendPID(c);
+  if (!preps) preps = calloc(PREP_SLOTS, sizeof *preps);
+  uint64_t k = (h ^ (uint64_t)(uintptr_t)c * 0x9e3779b97f4a7c15ULL ^ (uint64_t)pid) % PREP_SLOTS;
+  prep_slot *sl = 0;
+  for (int i = 0; i < PREP_SLOTS; i++, k = (k + 1) % PREP_SLOTS) {
+    prep_slot *q = &preps[k];
+    if (q->c == c && q->pid == pid && q->h == h) {
+      sl = q;
+      break;
+    }
+    if (!q->c) {
+      if (nprep >= PREP_MAX) return PQexecParams(c, sql, n, 0, params, 0, 0, 0);
+      *q = (prep_slot){c, pid, 0, h};
+      nprep++;
+      sl = q;
+      break;
+    }
+  }
+  if (!sl) return PQexecParams(c, sql, n, 0, params, 0, 0, 0);
+  char name[24];
+  snprintf(name, sizeof name, "q%016llx", (unsigned long long)h);
+  if (sl->seen == 1) {
+    PGresult *p = PQprepare(c, name, sql, n, 0);
+    if (PQresultStatus(p) != PGRES_COMMAND_OK) return p;
+    PQclear(p);
+    sl->seen = 2;
+  }
+  if (sl->seen == 2) return PQexecPrepared(c, name, n, params, 0, 0, 0);
+  sl->seen = 1;
+  return PQexecParams(c, sql, n, 0, params, 0, 0, 0);
+}
+
 static PGresult *timed(PGconn *c, const char *sql, int n, const char *const *params) {
   double t0 = quadra_now_ms();
-  PGresult *r = n ? PQexecParams(c, sql, n, 0, params, 0, 0, 0) : PQexec(c, sql);
+  PGresult *r = n ? run_params(c, sql, n, params) : PQexec(c, sql);
   double ms = quadra_now_ms() - t0;
   if (ms >= slow_ms()) {
     char b[304];

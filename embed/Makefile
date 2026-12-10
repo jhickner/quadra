@@ -11,7 +11,6 @@ LB := $(EB)/llama
 MODEL := $(B)/models/nomic-embed-text.gguf
 MODEL_SHA := 970aa74c0a90ef7482477cf803618e776e173c007bf957f635f1015bfcfef0e6
 MODEL_URL ?= https://registry.ollama.ai/v2/library/nomic-embed-text/blobs/sha256:$(MODEL_SHA)
-OLLAMA_BLOB := $(HOME)/.ollama/models/blobs/sha256-$(MODEL_SHA)
 JOBS ?= 8
 NATIVE ?= ON
 WARN := -std=c11 -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -Wall -Wextra -Werror
@@ -118,8 +117,7 @@ $(EB)/fuzz/qembed-fuzz-tok: qembed-fuzz-tok.c qembed.c qembed.h $(LBF)/src/libll
 
 $(MODEL):
 	@mkdir -p $(dir $@)
-	if [ -r $(OLLAMA_BLOB) ]; then cp -c $(OLLAMA_BLOB) $@.tmp 2>/dev/null || cp $(OLLAMA_BLOB) $@.tmp; \
-	else curl -fsSL -o $@.tmp $(MODEL_URL); fi
+	curl -fsSL -o $@.tmp $(MODEL_URL)
 	@sum=$$( (shasum -a 256 $@.tmp 2>/dev/null || sha256sum $@.tmp) | cut -d' ' -f1); \
 	if [ "$$sum" != "$(MODEL_SHA)" ]; then echo "model sha256 $$sum, expected $(MODEL_SHA)"; rm -f $@.tmp; exit 1; fi
 	mv $@.tmp $@

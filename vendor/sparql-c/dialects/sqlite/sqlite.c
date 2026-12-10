@@ -321,4 +321,4 @@ static void limit(spc *c, spc_sb *b, long long lim, long long off) {
 
 const spc_dialect spd_sqlite = {
     "sqlite", SPC_SQLITE, 2, {"k", "v"}, "1", "0", {"NULL", "NULL"}, expr, cond, term, slot_of, const_slots, graph_slots, graph_match,
-    bnode_slots, bool_term, agg, sample, order_key, order_key_slots, corr, construct_valid, limit};
+    bnode_slots, bool_term, agg, sample, order_key, order_key_slots, corr, construct_valid, limit, 0, 0, 0, 0};

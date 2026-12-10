@@ -888,6 +888,10 @@ begin
   on conflict (p, part_group) do update set n = excluded.n, ns = excluded.ns, no = excluded.no;
   delete from pred_stats ps where ps.p in (select distinct p from edit where version = v)
     and not exists (select 1 from quad_head q where q.p = ps.p);
+  if exists (select 1 from pg_attribute where attrelid = to_regclass('pred_stats') and attname = 'nd' and not attisdropped) then
+    update pred_stats ps set nd = (select count(*) from (select 1 from quad_head q where q.p = ps.p group by q.s, q.o having count(*) > 1) d)
+    where ps.p in (select distinct p from edit where version = v);
+  end if;
   select min(seq), max(seq) into lo, hi from edit where version = v;
   update version set adds = (select count(*) from edit where version = v and op = 1),
                      retires = (select count(*) from edit where version = v and op = 2) where id = v;

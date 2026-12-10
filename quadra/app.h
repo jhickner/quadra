@@ -29,7 +29,8 @@ struct quadra_app {
   pthread_cond_t cv;
   long long ev_seq, head_seq;
   long long clock_us;
-  long long graphs_v, meta_n;
+  long long graphs_v, meta_n, data_gen, boot_us;
+  int warmed;
   quadra_tids *tids;
   quadra_qcache *qcache;
   quadra_runs *runs;
@@ -85,6 +86,7 @@ void quadra_app_free(quadra_app *app);
 void quadra_ctx_init(quadra_ctx *x, quadra_app *app);
 void quadra_ctx_reset(quadra_ctx *x);
 void quadra_ctx_free(quadra_ctx *x);
+void quadra_ctx_warm(quadra_ctx *x);
 
 _Noreturn void quadra_raise(quadra_ctx *x, int status, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 _Noreturn void quadra_reraise(quadra_ctx *x);

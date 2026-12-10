@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "assets.h"
+#include "gz.h"
 #include "auth.h"
 #include "catalog.h"
 #include "changes.h"
@@ -1358,6 +1359,7 @@ static const char *mime_of(const char *name) {
                                {".png", "image/png"},
                                {".svg", "image/svg+xml"},
                                {".ico", "image/x-icon"},
+                               {".woff2", "font/woff2"},
                                {".csv", "text/csv"},
                                {".zip", "application/zip"},
                                {".yaml", "application/yaml"},
@@ -2241,7 +2243,8 @@ static qj *h_admin_reset(call *c) {
   X(x, "delete from vmeta where version > $1", T);
   X(x, "delete from alias where since_version > $1", T);
   X0(x, "truncate pred_stats");
-  X0(x, "insert into pred_stats (p, part_group, n, ns, no) select p, 0, count(*), count(distinct s), count(distinct o) from quad_head group by p");
+  X0(x, "insert into pred_stats (p, part_group, n, ns, no, nd) select q.p, 0, count(*), count(distinct q.s), count(distinct q.o), "
+        "(select count(*) from (select 1 from quad_head d where d.p = q.p group by d.s, d.o having count(*) > 1) z) from quad_head q group by q.p");
   X0(x, "truncate approval_rule restart identity");
   quadra_ix_reset_end(x, to);
   if (mark) {
@@ -3110,7 +3113,55 @@ static void serve_static(call *c, const char *name, int index) {
     return;
   }
   const char *mt = mime_of(name);
-  quadra_resp_send(c->r, 200, mt ? mt : "application/octet-stream", index ? "Cache-Control: no-cache\r\n" : 0, a->data, a->len);
+  quadra_req *r = c->r;
+  const char *inm = quadra_req_header(r, "if-none-match");
+  int pinned = !index && quadra_req_param(r, "v");
+  int z = a->gz && quadra_gzip_ok(quadra_req_header(r, "accept-encoding"));
+  const char *h = quadra_printf(&c->x->a, "ETag: %s\r\nCache-Control: %s\r\n%s%s", a->etag, pinned ? "public, max-age=31536000, immutable" : "no-cache",
+                                a->gz ? "Vary: Accept-Encoding\r\n" : "", z ? "Content-Encoding: gzip\r\n" : "");
+  if (inm && strstr(inm, a->etag)) {
+    quadra_resp_send(r, 304, 0, h, 0, 0);
+    return;
+  }
+  quadra_resp_send(r, 200, mt ? mt : "application/octet-stream", h, z ? a->gz : a->data, z ? a->gz_len : a->len);
+}
+
+static const char *const ETAG_ROUTES[] = {"/api/search",     "/api/terms",       "/api/terms/facts", "/api/terms/history", "/api/terms/preview", "/api/terms/count",
+                                          "/api/resolve",    "/api/impact",      "/api/schema",      "/api/diff",          "/api/diff/count",    "/api/versions",
+                                          "/api/graph/node", "/api/graph/nb",    "/api/graph/reach", "/api/graph/classes", "/api/graph/uses",    0};
+
+static const char *const READ_POSTS[] = {"/api/query", "/api/query/cancel", "/api/query/explain", "/api/typed-query", "/api/login", 0};
+
+static int in_list(const char *const *l, const char *path) {
+  for (int i = 0; l[i]; i++)
+    if (!strcmp(l[i], path)) return 1;
+  return 0;
+}
+
+static void bump_gen(quadra_app *app) {
+  pthread_mutex_lock(&app->mu);
+  app->data_gen++;
+  pthread_mutex_unlock(&app->mu);
+}
+
+static const char *etag_of(call *c) {
+  quadra_ctx *x = c->x;
+  quadra_req *r = c->r;
+  if ((strcmp(r->method, "GET") && !r->head_only) || !in_list(ETAG_ROUTES, r->path)) return 0;
+  qj *st = Q10(x, "select coalesce(max(id), 0)::text as s from version");
+  quadra_app *app = x->app;
+  pthread_mutex_lock(&app->mu);
+  long long gen = app->data_gen * 1000003 + app->ev_seq * 1009 + app->head_seq, ixv = app->ix.version, ixp = app->ix.passes;
+  int ixr = app->ix.running;
+  pthread_mutex_unlock(&app->mu);
+  const char *asof = quadra_req_header(r, "x-quadra-asof"), *hide = quadra_req_header(r, "x-quadra-hide");
+  quadra_buf k = {0};
+  quadra_buf_printf(&k, "%lld%c%s%c%lld%c%lld%c%lld%c%d%c%s%c%s%c%s%c%s", app->boot_us, 0, S(st, "s"), 0, gen, 0, ixv, 0, ixp, 0, ixr, 0, c->p ? S(c->p, "id") : "", 0,
+                    asof ? asof : "", 0, hide ? hide : "", 0, r->target);
+  char h[65];
+  quadra_sha256_hex(k.p, k.n, h);
+  quadra_buf_free(&k);
+  return quadra_printf(A_, "W/\"%.32s\"", h);
 }
 
 static const route *find_route(call *c, const char *path, int *partial) {
@@ -3169,6 +3220,17 @@ static void run_route(call *c, const route *hit) {
     }
   }
   c->p = p;
+  const char *tag = etag_of(c);
+  if (tag) {
+    const char *vh = quadra_printf(A_, "ETag: %s\r\nCache-Control: no-cache\r\nVary: X-Quadra-Asof, X-Quadra-Hide\r\n", tag);
+    const char *inm = quadra_req_header(r, "if-none-match");
+    if (inm && strstr(inm, tag)) {
+      x->jb = 0;
+      quadra_resp_send(r, 304, 0, vh, 0, 0);
+      return;
+    }
+    c->headers = c->headers ? quadra_printf(A_, "%s%s", c->headers, vh) : vh;
+  }
   qj *out = hit->fn(c);
   if (hit->action) {
     const char *act, *t = audit_target(c, hit->action, &act);
@@ -3176,6 +3238,7 @@ static void run_route(call *c, const route *hit) {
   }
   x->jb = 0;
   if (!r->started) send_json(c, c->status, out ? out : qj_null(A_));
+  if (strcmp(r->method, "GET") && !r->head_only && !in_list(READ_POSTS, r->path)) bump_gen(x->app);
 }
 
 void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
@@ -3193,10 +3256,12 @@ void quadra_api_handle(void *ctx, quadra_ctx *x, quadra_req *r) {
       return;
     }
     sparql_ep(&c);
+    if (strcmp(r->method, "GET")) bump_gen(x->app);
     return;
   }
   if (!strcmp(path, "/mcp")) {
     quadra_mcp_http(x, r);
+    if (strcmp(r->method, "GET")) bump_gen(x->app);
     return;
   }
   if (quadra_starts(path, "/web/")) {
