@@ -7964,12 +7964,12 @@ async function g_qfilter(Q) {
   check(eq(vol, ["s", "s"]), `qfilter: sp_vs is stable and parallel safe ${pyrepr(vol)}`);
   const q = `SELECT ?s WHERE { ?s <${QL}> ?l FILTER(STRSTARTS(STR(?l), "Rail")) }`;
   let sql = await Q.sql(q);
-  check(sql.includes("starts_with(sp_t.lex, 'Rail')") && !sql.includes("sp_v(") && !sql.includes("sp_f_strstarts"),
-    `qfilter: STRSTARTS(STR(?x)) reads the term row once, no per-row function ${sql.slice(-300)}`);
+  check(/LEFT JOIN term (tj\w+) ON .*starts_with\(\1\.lex, 'Rail'\)/.test(sql) && !sql.includes("sp_v(") && !sql.includes("sp_vs(") && !sql.includes("sp_f_strstarts"),
+    `qfilter: STRSTARTS(STR(?x)) reads the joined term row, no per-row function ${sql.slice(-300)}`);
   sql = await Q.sql(`SELECT ?s WHERE { ?s <${QL}> ?l FILTER(LCASE(?l) != "x") }`);
-  check(sql.includes("sp_vs(") && !sql.includes("sp_v("), `qfilter: other filters decode stored terms with the stable sp_vs ${sql.slice(-200)}`);
+  check(sql.includes("LEFT JOIN term tj") && !sql.includes("sp_vs(") && !sql.includes("sp_v("), `qfilter: other filters build stored terms from the joined term row ${sql.slice(-200)}`);
   sql = await Q.sql(`SELECT ?s WHERE { ?s <${QL}> ?l BIND(CONCAT(?l, "-zz") AS ?y) FILTER(STRENDS(?y, "-zz")) }`);
-  check(sql.includes("sp_v(") && sql.includes("sp_f_strends"), `qfilter: computed values keep the volatile decode ${sql.slice(-200)}`);
+  check(sql.includes("sp_f_strends") && !sql.includes("sp_intern(") && !sql.includes("sp_v("), `qfilter: computed values reach the filter unencoded ${sql.slice(-200)}`);
 
   const both = async (fn, arg, lit, extra = "") => {
     const fast = await Q.labels(undefined, undefined, undefined, `${extra} FILTER(${fn}(${arg}, "${lit}"))`);

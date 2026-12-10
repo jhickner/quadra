@@ -279,30 +279,58 @@ int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
     goto done;
   }
   out->form = q->form;
+  char *base = p.sql;
+  buf w = {0};
   if (o && o->allow_sql) {
-    buf w = {0};
     bprintf(&w, "with sp_acl as not materialized (%s) select * from (%s) sp_w", o->allow_sql, p.sql);
-    if (!w.p) {
-      cerr(c, "out of memory");
-      goto done;
+    base = w.p;
+  }
+  int vals = 0;
+  for (int i = 0; q->form == SP_Q_SELECT && p.forms && i < p.nids; i++) vals |= p.forms[i] != 0;
+  if (vals) {
+    buf x = {0};
+    bput(&x, "select ");
+    for (int i = 0; i < p.nids; i++) {
+      int f = p.forms[i];
+      bprintf(&x, "%s%sz.c%d%s as c%d", i ? ", " : "", f == 1 ? "sp_intern(" : f == 2 ? "sp_intern(sp_int(" : "", i, f == 1 ? ")" : f == 2 ? "))" : "", i);
     }
-    out->sql = spc_strdup(w.p);
-    free(w.p);
+    bprintf(&x, " from (%s) z", base);
+    out->sql = x.p ? spc_strdup(x.p) : 0;
+    free(x.p);
   } else {
-    out->sql = p.sql;
-    p.sql = 0;
+    out->sql = spc_strdup(base);
+  }
+  if (!out->sql) {
+    free(w.p);
+    cerr(c, "out of memory");
+    goto done;
   }
   buf b = {0};
   if (q->form == SP_Q_ASK) {
     bput(&b, out->sql);
-  } else if (q->form == SP_Q_SELECT) {
-    bput(&b, "select ");
-    for (int i = 0; i < p.nids; i++) bprintf(&b, "%ssp_ntid(z.c%d)", i ? ", " : "", i);
-    if (!p.nids) bput(&b, "1");
-    bprintf(&b, " from (%s) z", out->sql);
   } else {
-    bprintf(&b, "select sp_ntid(z.s), sp_ntid(z.p), sp_ntid(z.o) from (%s) z", out->sql);
+    static const char *const spo[] = {"s", "p", "o"};
+    int sel = q->form == SP_Q_SELECT, n = sel ? p.nids : 3;
+    bput(&b, "select ");
+    for (int i = 0; i < n; i++) {
+      int f = sel && p.forms ? p.forms[i] : 0;
+      char col[24];
+      if (sel) snprintf(col, sizeof col, "z.c%d", i);
+      else snprintf(col, sizeof col, "z.%s", spo[i]);
+      if (i) bput(&b, ", ");
+      if (f == 1) bprintf(&b, "sp_nt(%s)", col);
+      else if (f == 2) bprintf(&b, "'\"' || %s || '\"^^<" XSD "integer>'", col);
+      else {
+        bprintf(&b, "coalesce((select case t.kind when 1 then '<' || t.lex || '>' when 2 then '_:' || t.lex "
+                    "when 3 then '\"' || sp_nt_esc(t.lex) || '\"' || case when t.lang <> '' then '@' || t.lang "
+                    "when d.lex = '" XSD "string' then '' else '^^<' || d.lex || '>' end end "
+                    "from term t left join term d on d.id = t.dt where t.id = %s), sp_ntid(%s))", col, col);
+      }
+    }
+    if (!n) bput(&b, "1");
+    bprintf(&b, " from (%s) z", sel ? base : out->sql);
   }
+  free(w.p);
   out->decode_sql = b.p;
   out->vars = calloc((size_t)p.nids + 1, sizeof *out->vars);
   if (!out->decode_sql || !out->vars) {

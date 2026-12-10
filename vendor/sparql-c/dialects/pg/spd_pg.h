@@ -9,6 +9,7 @@ typedef struct {
   const char *salt;
   const char *(*ext)(void *ectx, const char *iri, int nargs);
   void *ectx;
+  long long (*lookup)(void *ctx, int k, const char *v, const char *dt, const char *lang);
 } spd_pg_host;
 
 extern const spc_dialect spd_pg;
