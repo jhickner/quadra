@@ -32,6 +32,13 @@ const n = (x) => C.n(x);
 const lit = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n') + '"';
 const iri = (s) => '<' + s + '>';
 const uid = () => Math.random().toString(36).slice(2, 10);
+function ticker(show, tick) {
+  const t0 = Date.now();
+  let iv = null;
+  const f = () => tick(((Date.now() - t0) / 1000).toFixed(1) + ' s');
+  const tm = setTimeout(() => { show(); f(); iv = setInterval(f, 100); }, 150);
+  return () => { clearTimeout(tm); clearInterval(iv); };
+}
 
 function load() {
   try { return JSON.parse(localStorage.getItem(KEY) || 'null') || {}; } catch (_) { return {}; }
@@ -189,10 +196,11 @@ function shellHtml() {
       </div>
       <div id="wbvsearch" class="wb-vbody">
         <div class="wb-vq">
-          <label class="wb-vbox">${SVG.search(14)}<input id="wbvq" placeholder="Search embeddings" autocomplete="off"><span class="wb-kbd mono">↵</span></label>
+          <label class="wb-vbox" id="wbvbox">${SVG.search(14)}${SVG.spin}<input id="wbvq" placeholder="Search embeddings" autocomplete="off"><span class="wb-kbd mono">↵</span></label>
           <div class="wb-vchips" id="wbvchips"></div>
         </div>
         <div class="wb-mh"><div class="wb-mhl"><span class="wb-h">Semantic matches</span><span class="wb-ms mono" id="wbvcount"></span></div><button class="wb-link sm" id="wbvsort" type="button">Score ↓</button></div>
+        <div class="wb-vbusy hidden" id="wbvbusy" role="status"></div>
         <div class="wb-matches" id="wbmatches" role="listbox" aria-label="Semantic matches"></div>
         <div class="wb-foot" id="wbvpager"></div>
       </div>
@@ -762,12 +770,14 @@ function cancel() {
 async function run(keepState) {
   const t = activeTab();
   if (W.running) { W.running.ctl.abort(); }
+  if (W.runTick) W.runTick();
   if (!keepState) { W.sort = null; W.filter = ''; $('#wbfilter').value = ''; W.res = null; }
   const ctl = new AbortController();
   const id = uid();
   const me = { ctl, id };
   W.running = me;
   setRunning(true);
+  W.runTick = ticker(() => { $('#wbout').classList.add('loading'); $('#wbout').setAttribute('aria-busy', 'true'); }, (s) => { $('#wbms').textContent = s; });
   t.ran = true;
   save();
   const t0 = performance.now();
@@ -787,7 +797,7 @@ async function run(keepState) {
       $('#wbout').innerHTML = `<div class="wb-err mono">${esc(e.message || String(e))}</div>`;
     }
   } finally {
-    if (W.running === me) { W.running = null; setRunning(false); bump('query'); }
+    if (W.running === me) { W.running = null; W.runTick(); W.runTick = null; $('#wbout').classList.remove('loading'); $('#wbout').removeAttribute('aria-busy'); setRunning(false); bump('query'); }
   }
 }
 
@@ -1153,17 +1163,44 @@ function vecQuery() {
   return `PREFIX quadra: <urn:quadra:>\nSELECT DISTINCT ?node ?score\nWHERE {\n  ${knn}${pat} .${cls}\n  BIND(quadra:similar(?node, ${lit(W.vec.text)}) AS ?score)\n  FILTER(BOUND(?score)${min})\n}\nORDER BY ${W.vec.asc ? 'ASC' : 'DESC'}(?score) ?node`;
 }
 
+function vecBusy(ctl, id) {
+  vecIdle();
+  const row = $('#wbvbusy');
+  const stop = ticker(() => {
+    $('#wbvbox').classList.add('busy');
+    $('#wbmatches').setAttribute('aria-busy', 'true');
+    row.innerHTML = `${SVG.spin}<b>Searching</b><span class="el mono">0.0 s</span><button class="wb-link sm" type="button" data-vcancel>Cancel</button>`;
+    row.classList.remove('hidden');
+    row.querySelector('[data-vcancel]').addEventListener('click', () => {
+      ctl.abort();
+      C.api('/api/query/cancel', { body: { run: id } }).catch(() => {});
+      $('#wbvcount').textContent = 'Cancelled';
+    });
+  }, (t) => { const el = row.querySelector('.el'); if (el) el.textContent = t; });
+  W.vec.busy = stop;
+}
+function vecIdle() {
+  if (W.vec.busy) { W.vec.busy(); W.vec.busy = null; }
+  const row = $('#wbvbusy');
+  row.classList.add('hidden');
+  row.innerHTML = '';
+  $('#wbvbox').classList.remove('busy');
+  $('#wbmatches').removeAttribute('aria-busy');
+}
+
 async function vecSearch() {
   $('#wbvsort').textContent = 'Score ' + (W.vec.asc ? '↑' : '↓');
   if (W.vec.ctl) W.vec.ctl.abort();
-  if (!W.vec.text) { drawMatches(null); bump('vector'); return; }
+  if (!W.vec.text) { vecIdle(); $('#wbmatches').classList.remove('loading'); drawMatches(null); bump('vector'); return; }
   const ctl = new AbortController();
+  const id = uid();
   W.vec.ctl = ctl;
   $('#wbmatches').classList.add('loading');
+  vecBusy(ctl, id);
   try {
     const emb = W.vec.emb || (W.vec.embP && await W.vec.embP);
     if (ctl.signal.aborted) return;
-    const r = emb && !emb.on ? { rows: [], total: 0 } : await q(vecQuery(), { page: W.vec.page, size: VPAGE, signal: ctl.signal });
+    const r = emb && !emb.on ? { rows: [], total: 0 } : await q(vecQuery(), { page: W.vec.page, size: VPAGE, run: id, signal: ctl.signal });
     if (ctl.signal.aborted) return;
     drawMatches(r);
   } catch (e) {
@@ -1171,7 +1208,7 @@ async function vecSearch() {
     $('#wbmatches').innerHTML = `<div class="wb-err mono">${esc(e.message || String(e))}</div>`;
     $('#wbvcount').textContent = '';
   } finally {
-    if (W.vec.ctl === ctl) { W.vec.ctl = null; $('#wbmatches').classList.remove('loading'); bump('vector'); }
+    if (W.vec.ctl === ctl) { W.vec.ctl = null; vecIdle(); $('#wbmatches').classList.remove('loading'); bump('vector'); }
   }
 }
 
