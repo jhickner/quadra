@@ -8472,7 +8472,7 @@ async function g_chunks(V) {
   const c = e.chunks ?? {};
   const rows = await V.db1("select count(*), count(distinct term), max(length(body)), count(*) filter (where src = 0) from pilot_vec.chunk_vec");
   console.log(`  chunks: ${rows[0]} passages for ${rows[1]} terms embedded in ${ms.toFixed(0)} ms`);
-  check(!truthy(c.error) && c.size === 120 && c.overlap === 20 && eq(c.properties, [CH_COMMENT]) && rows[0] >= 10 && rows[1] === 4 && rows[2] <= 120 && rows[3] === rows[0],
+  check(!truthy(c.error) && c.size === 120 && c.overlap === 20 && c.whole === 120 && eq(c.properties, [CH_COMMENT]) && rows[0] >= 10 && rows[1] === 4 && rows[2] <= 120 && rows[3] === rows[0],
     `chunks: notes values split into passages of at most 120 characters beside their terms ${pyrepr(c)} ${pyrepr(rows)}`);
   check(n0 === (await triples()), `chunks: no chunk nodes or triples enter the graph ${n0}`);
   let d = await docs(R, "usb drop");

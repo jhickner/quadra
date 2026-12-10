@@ -32,7 +32,7 @@ struct quadra_vectors {
   vc_ent *cache;
   int ncache;
   long long seen_head;
-  int chunk_on, csize, coverlap, cbatch, cvals;
+  int chunk_on, csize, coverlap, cwhole, cbatch, cvals;
   const char *chunk_url, *ccfg;
   qj *cprops;
   long long chunks, chunked;
@@ -179,10 +179,14 @@ static size_t back_chars(const char *s, size_t i, int k) {
 
 static int wsp(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
-static void split_text(const char *s, int size, int overlap, void (*emit)(void *ctx, const char *p, size_t n), void *ctx) {
+static void split_text(const char *s, int size, int overlap, int whole, void (*emit)(void *ctx, const char *p, size_t n), void *ctx) {
   size_t n = strlen(s), pos = 0;
   while (pos < n && wsp(s[pos])) pos++;
   while (n > pos && wsp(s[n - 1])) n--;
+  if (pos < n && adv_chars(s, n, pos, whole) >= n) {
+    emit(ctx, s + pos, n - pos);
+    return;
+  }
   while (pos < n) {
     size_t lim = adv_chars(s, n, pos, size);
     if (lim >= n) {
@@ -317,10 +321,12 @@ void quadra_vectors_start(quadra_ctx *x) {
       qj_push(v->cprops, qj_str(a, iri));
     }
     if (!v->cprops->n) quadra_raise(x, 400, "embeddings.chunks.properties names no property");
-    v->csize = (int)qj_gi(ch, "size", 300);
-    v->coverlap = (int)qj_gi(ch, "overlap", 50);
+    v->csize = (int)qj_gi(ch, "size", 1500);
+    v->coverlap = (int)qj_gi(ch, "overlap", 200);
+    v->cwhole = (int)qj_gi(ch, "whole", v->csize > 2000 ? v->csize : 2000);
     if (v->csize < 40 || v->csize > 100000) quadra_raise(x, 400, "embeddings.chunks.size must be 40..100000 characters");
     if (v->coverlap < 0 || v->coverlap * 2 > v->csize) quadra_raise(x, 400, "embeddings.chunks.overlap must be 0..size/2 characters");
+    if (v->cwhole < v->csize) quadra_raise(x, 400, "embeddings.chunks.whole must be at least size");
     v->cbatch = (int)qj_gi(ch, "batch", 16);
     if (v->cbatch < 1) v->cbatch = 1;
     v->cvals = (int)qj_gi(ch, "values_batch", 256);
@@ -329,7 +335,7 @@ void quadra_vectors_start(quadra_ctx *x) {
     size_t cl = strlen(cu);
     while (cl && cu[cl - 1] == '/') cu[--cl] = 0;
     v->chunk_url = cu;
-    v->ccfg = quadra_printf(a, "%d/%d", v->csize, v->coverlap);
+    v->ccfg = quadra_printf(a, "%d/%d/%d", v->csize, v->coverlap, v->cwhole);
     v->chunk_on = 1;
   } else v->chunk_url = "";
   if (mp && *mp) {
@@ -634,7 +640,7 @@ qj *quadra_chunks_sync(quadra_ctx *x) {
       qj *r;
       QJ_EACH(i, r, part) {
         chunk_emit ce = {&cb, qj_gi(r, "s", 0), qj_gi(r, "p", 0), qj_gi(r, "o", 0), 0};
-        split_text(qj_gs(r, "lex"), v->csize, v->coverlap, put_chunk, &ce);
+        split_text(qj_gs(r, "lex"), v->csize, v->coverlap, v->cwhole, put_chunk, &ce);
         if (!ce.n) {
           quadra_copy_row(&cb, 6);
           quadra_copy_int8(&cb, ce.term);
@@ -731,6 +737,7 @@ qj *quadra_vectors_state(quadra_ctx *x) {
     qj_set(c, "properties", pr);
     qj_set(c, "size", qj_int(A_, v->csize));
     qj_set(c, "overlap", qj_int(A_, v->coverlap));
+    qj_set(c, "whole", qj_int(A_, v->cwhole));
     qj_set(c, "url", qj_str(A_, v->chunk_url));
     qj_set(c, "chunks", qj_int(A_, v->chunks));
     qj_set(c, "embedded", qj_int(A_, v->chunked));

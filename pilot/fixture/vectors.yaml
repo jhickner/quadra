@@ -66,6 +66,7 @@ embeddings:
     properties: ["https://example.org/vec/ticket/notes"]
     size: 120
     overlap: 20
+    whole: 120
 
 limits:
   human: {timeout_ms: 10000, max_patterns: 30, page_rows: 10000, max_cost: 0}
