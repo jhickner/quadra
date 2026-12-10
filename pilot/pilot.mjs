@@ -8691,6 +8691,7 @@ async function g_qjoin(Q) {
   const fwd = `SELECT ?s ?st WHERE { ?s <${L}> "Ticket 777 item 1" . ?s a <${QP_KB}Ticket> . ?s <${QP_KB}status> ?st }`;
   const rev = `SELECT ?s ?st WHERE { ?s a <${QP_KB}Ticket> . ?s <${QP_KB}status> ?st . ?s <${L}> "Ticket 777 item 1" }`;
   const want = [[S, ST(777, 1)]];
+  await qp_migrated(Q);
   const probe = async (db, q, tag) => {
     const sql = splitlines((await Q.sql(q)).trim()).at(-1) ?? "";
     const plan = (await db.one("explain (format json) " + sql))[0][0]["Plan"];

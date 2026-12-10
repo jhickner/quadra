@@ -164,6 +164,10 @@ long quadra_tls_recv(quadra_tls *t, void *p, size_t n) {
   }
 }
 
+void quadra_tls_set_timeout(quadra_tls *t, int timeout_ms) {
+  if (t) t->timeout = timeout_ms;
+}
+
 void quadra_tls_close(quadra_tls *t) {
   if (!t) return;
   mbedtls_ssl_close_notify(&t->ssl);

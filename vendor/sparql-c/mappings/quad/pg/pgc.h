@@ -38,6 +38,11 @@ typedef struct {
   long long id;
 } tcent;
 
+typedef struct {
+  tcent *t;
+  int n, cap;
+} tcache;
+
 typedef struct pgc {
   PGconn *db;
   char *base;
@@ -45,6 +50,7 @@ typedef struct pgc {
   ablk *arena;
   cterm *consts;
   int nconst, cconst;
+  tcache cc, pf;
   long long *cpreds;
   int ncpreds;
   int cpreds_loaded;
@@ -56,8 +62,7 @@ typedef struct pgc {
   long long *pd_p;
   unsigned char *pd_f;
   int npd, pd_loaded, pd_any;
-  tcent *tc;
-  int ntc, ctc;
+  tcache tc;
   char salt[40];
   spm_quad_host qh;
   spd_pg_host dh;
@@ -76,6 +81,8 @@ int dbx(pgc *c, const char *sql);
 PGresult *dbqp(pgc *c, const char *sql, int n, const char *const *vals);
 
 long long term_lookup(pgc *c, int k, const char *v, const char *dt, const char *lang, int intern);
+int term_prefetch(pgc *c, const sp_node *root);
+void term_prefetch_end(pgc *c);
 
 void pgc_init(pgc *c, PGconn *db);
 void pgc_reset(pgc *c);
