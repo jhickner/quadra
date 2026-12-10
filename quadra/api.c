@@ -112,7 +112,7 @@ static const char *const ROUTE_GROUPS[][12] = {
 
 static const char *const CUT_ROUTES[] = {"/api/session", "/api/me", "/api/auth", "/api/index/status", "/sparql", "/api/query", "/api/query/explain",
                                          "/api/query/cancel", "/api/typed-query", "/api/search", "/api/similar", "/api/terms", "/api/terms/facts",
-                                         "/api/terms/preview", "/api/terms/thread", "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach", "/api/graph/uses",
+                                         "/api/terms/preview", "/api/terms/thread", "/api/terms/count", "/api/graph/node", "/api/graph/nb", "/api/graph/reach", "/api/graph/uses", "/api/graph/classes",
                                          "/api/schema", "/api/ontology", "/api/embeddings", "/api/config", 0};
 
 static const char *route_group(const char *path) {
@@ -2851,7 +2851,7 @@ static qj *h_gv_node(call *c) { return quadra_gv_node(c->x, qp(c, "iri"), c->p, 
 static qj *h_gv_nb(call *c) {
   if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
   quadra_gv_nb_opts o = {.iri = qp(c, "iri"), .p = qp(c, "p"), .dir = qp(c, "dir"), .sort = qp(c, "sort"), .text = qp(c, "text"), .ex = lst(c, "ex"),
-                         .cls_off = lst(c, "cls_off"), .gr_off = lst(c, "gr_off"), .pred_off = lst(c, "pred_off"), .off = qint(c, "off", 0), .size = qint(c, "size", 20)};
+                         .cls_off = lst(c, "cls_off"), .cls_on = lst(c, "cls_on"), .cls_inv = qint(c, "cls_inv", 0) != 0, .gr_off = lst(c, "gr_off"), .pred_off = lst(c, "pred_off"), .off = qint(c, "off", 0), .size = qint(c, "size", 20)};
   return quadra_gv_nb(c->x, &o, c->p, ver(c));
 }
 
@@ -2859,6 +2859,8 @@ static qj *h_gv_uses(call *c) {
   if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
   return quadra_gv_uses(c->x, qp(c, "iri"), qp(c, "text"), qint(c, "off", 0), qint(c, "size", 25), c->p, ver(c));
 }
+
+static qj *h_gv_classes(call *c) { return quadra_gv_classes(c->x, qp(c, "text"), qp(c, "sort"), qint(c, "off", 0), qint(c, "size", 20), c->p, ver(c)); }
 
 static qj *h_gv_reach(call *c) {
   if (!qp(c, "iri")) quadra_raise(c->x, 400, "'iri'");
@@ -2908,6 +2910,7 @@ static const route ROUTES[] = {
     {"GET", "/api/graph/node", h_gv_node, 1, "sparql"},
     {"GET", "/api/graph/nb", h_gv_nb, 1, "sparql"},
     {"GET", "/api/graph/reach", h_gv_reach, 1, "sparql"},
+    {"GET", "/api/graph/classes", h_gv_classes, 1, "sparql"},
     {"GET", "/api/graph/uses", h_gv_uses, 1, "sparql"},
     {"POST", "/api/query/cancel", h_ui_query_cancel, 1, "sparql"},
     {"POST", "/api/query/explain", h_explain, 1, 0},

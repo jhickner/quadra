@@ -247,8 +247,9 @@ qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, lo
   char *text = quadra_strdup(A_, o->text ? o->text : "");
   for (char *s = text; *s; s++) *s = (char)tolower((unsigned char)*s);
   const char *key = ckey(x, "nb", g, v,
-                         quadra_printf(A_, "%s\x1e%s\x1e%s\x1e%s\x1e%s\x1e%lld\x1e%lld\x1e%s\x1e%s\x1e%s\x1e%s", o->iri, o->p ? o->p : "", o->dir ? o->dir : "", sort, text,
-                                       o->off, o->size, join_list(x, o->ex), join_list(x, o->cls_off), join_list(x, o->gr_off), join_list(x, o->pred_off)));
+                         quadra_printf(A_, "%s\x1e%s\x1e%s\x1e%s\x1e%s\x1e%lld\x1e%lld\x1e%s\x1e%s\x1e%s\x1e%s\x1e%d\x1e%s", o->iri, o->p ? o->p : "", o->dir ? o->dir : "", sort, text,
+                                       o->off, o->size, join_list(x, o->ex), join_list(x, o->cls_off), join_list(x, o->gr_off), join_list(x, o->pred_off), o->cls_inv,
+                                       join_list(x, o->cls_on)));
   qj *hit = quadra_qcache_get(x->app, key, A_);
   if (hit) return hit;
   qj *out = qj_obj(A_), *rows = qj_arr(A_);
@@ -264,7 +265,10 @@ qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, lo
   const char *ppid = pid >= 0 ? quadra_param(&p, quadra_i(x, pid)) : 0;
   quadra_buf w = {0};
   quadra_buf_printf(&w, "z.x <> all(%s::bigint[]) and z.g <> all(%s::bigint[]) and z.p <> all(%s::bigint[])", pex, pgr, ppo);
-  if (qj_len(o->cls_off))
+  if (o->cls_inv)
+    quadra_buf_printf(&w, " and not exists (select 1 from %s c where c.s = z.x and c.p = %s and c.o <> all(%s::bigint[]) and c.g = any(%s::bigint[]))", src, pty,
+                      quadra_param(&p, id_array(x, o->cls_on)), pg);
+  else if (qj_len(o->cls_off))
     quadra_buf_printf(&w, " and not exists (select 1 from %s c where c.s = z.x and c.p = %s and c.o = any(%s::bigint[]) and c.g = any(%s::bigint[]))", src, pty,
                       quadra_param(&p, id_array(x, o->cls_off)), pg);
   const char *jx = "";
@@ -329,6 +333,92 @@ qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, lo
   qj_set(out, "total", qj_int(A_, total));
   qj_set(out, "capped", qj_bool(A_, ne > GV_LIST));
   quadra_qcache_put(x->app, key, out);
+  return out;
+}
+
+typedef struct {
+  qj *v;
+  const char *nm;
+  long long n;
+} kls;
+
+static int kls_n(const void *a, const void *b) {
+  const kls *x = a, *y = b;
+  if (x->n != y->n) return x->n > y->n ? -1 : 1;
+  return strcmp(x->nm, y->nm);
+}
+
+static int kls_a(const void *a, const void *b) {
+  const kls *x = a, *y = b;
+  int c = strcmp(x->nm, y->nm);
+  return c ? c : x->n > y->n ? -1 : x->n < y->n;
+}
+
+static char *lower(quadra_ctx *x, const char *s) {
+  char *d = quadra_strdup(A_, s ? s : "");
+  for (char *t = d; *t; t++) *t = (char)tolower((unsigned char)*t);
+  return d;
+}
+
+static qj *all_classes(quadra_ctx *x, const char *g, long long v) {
+  const char *key = ckey(x, "classes", g, v, "");
+  qj *all = quadra_qcache_get(x->app, key, A_);
+  if (all) return all;
+  all = qj_arr(A_);
+  long long ty = quadra_tid(x, GV_TYPE);
+  if (ty >= 0) {
+    quadra_params p = {.a = A_};
+    qj *rows = quadra_qp(x,
+                         quadra_printf(A_,
+                                       "select sp_ntid(z.o) as c, z.n from (select q.o, count(distinct q.s) as n from %s q join term k on k.id = q.o "
+                                       "where q.p = %s and q.g = any(%s::bigint[]) and k.kind = 1 group by q.o) z",
+                                       quadra_qsrc(x, v), quadra_param(&p, quadra_i(x, ty)), quadra_param(&p, g)),
+                         &p);
+    qj *iris = qj_arr(A_), *r;
+    QJ_EACH(i, r, rows) push_iri(x, iris, qj_gs(r, "c"));
+    qj *lab = quadra_labels(x, iris);
+    QJ_EACH(i, r, rows) {
+      const char *c = qj_gs(r, "c");
+      if (!c || c[0] != '<') continue;
+      qj *e = qj_obj(A_);
+      qj_set(e, "c", quadra_term_view(x, c, lab));
+      qj_set(e, "n", qj_int(A_, qj_gi(r, "n", 0)));
+      qj_push(all, e);
+    }
+  }
+  quadra_qcache_put(x->app, key, all);
+  return all;
+}
+
+qj *quadra_gv_classes(quadra_ctx *x, const char *text, const char *sort, long long off, long long size, const qj *person, long long v) {
+  qj *all = all_classes(x, vis_gids(x, person), v);
+  const char *tx = lower(x, text);
+  if (size < 1) size = 1;
+  if (size > 500) size = 500;
+  if (off < 0) off = 0;
+  int na = qj_len(all), nk = 0;
+  kls *ks = quadra_alloc(A_, sizeof *ks * (size_t)(na + 1));
+  qj *e;
+  QJ_EACH(i, e, all) {
+    qj *c = qj_get(e, "c");
+    const char *iri = S_(qj_gs(c, "iri")), *qn = qj_gs(c, "qname"), *lb = qj_gs(c, "label");
+    const char *nm = lower(x, lb && *lb ? lb : quadra_local_name(A_, qn && *qn ? qn : iri));
+    if (*tx && !strstr(nm, tx) && !strstr(lower(x, qn), tx) && !strstr(lower(x, iri), tx)) continue;
+    ks[nk++] = (kls){c, nm, qj_gi(e, "n", 0)};
+  }
+  qsort(ks, (size_t)nk, sizeof *ks, sort && !strcmp(sort, "name") ? kls_a : kls_n);
+  qj *out = qj_obj(A_), *rows = qj_arr(A_);
+  for (long long j = off; j < nk && j < off + size; j++) {
+    qj *r = qj_obj(A_);
+    qj_set(r, "c", ks[j].v);
+    qj_set(r, "n", qj_int(A_, ks[j].n));
+    qj_push(rows, r);
+  }
+  qj_set(out, "rows", rows);
+  qj_set(out, "total", qj_int(A_, nk));
+  qj_set(out, "all", qj_int(A_, na));
+  qj_set(out, "off", qj_int(A_, off));
+  qj_set(out, "size", qj_int(A_, size));
   return out;
 }
 
