@@ -5941,13 +5941,19 @@ async function g_gvnav(G) {
     check(w1[1] <= w0[1] + 1e-6 && !truthy(w1[2]), `gvnav: the new neighbourhood joins without zooming in ${w0[1]}->${w1[1]}`);
     const tg = await pg.evaluate("() => { const q = QuadraGraphView.state.qg; return [q.trail(), q.ghosts()]; }");
     check(Object.keys(w0[0]).every((u) => u in w1[0]) && truthy(tg[1]) && tg[1].every((u) => u in w0[0]), `gvnav: the earlier neighbourhood stays in place faded ${tg[1].length} ghosts`);
-    check(py_in(GV_STEP, tg[0].nodes) && py_in([GV_STEP, R], tg[0].edges) && !py_in(R, tg[1]), `gvnav: the path to the focus is marked ${pyrepr(tg[0])}`);
+    check(eq(tg[0][0], [GV_STEP, 1]) && tg[0].length <= 2 && tg[0].every((t) => t[0] !== R) && !py_in(R, tg[1]), `gvnav: the last earlier foci are marked newest first ${pyrepr(tg[0])}`);
+    await to(() => dbl(GV_STEP), "double-click circles back", { focus: GV_STEP, mode: "a", hops: 1 });
+    const cg = await pg.evaluate("() => { const q = QuadraGraphView.state.qg; return [q.trail(), q.world()]; }");
+    const ci = cg[0].map((t) => t[0]);
+    check(eq(cg[0][0], [R, 1]) && ci.length <= 2 && new Set(ci).size === ci.length && !ci.includes(GV_STEP), `gvnav: circling back moves the revisit to the front without stacking ${pyrepr(cg[0])}`);
+    check(Object.keys(w1[0]).every((u) => u in cg[1]), `gvnav: circling back keeps every earlier node ${Object.keys(w1[0]).filter((u) => !(u in cg[1])).length} lost`);
+    await to(back, "Back from the circle", { focus: R, mode: "a", hops: 1 });
     await to(() => pg.click("#gvrail [data-hop='2']"), "hops", { focus: R, hops: 2 });
     await to(() => pg.click(".gv-modes [data-mode=b]"), "mode", { focus: R, mode: "b", hops: 2 });
     const x = await pg.evaluate("(skip) => [...document.querySelectorAll('.gv-ring [data-id]')].map((e) => e.dataset.id).find((u) => !skip.includes(u) && !u.startsWith('chip:'))", [GV_F, GV_STEP, R]);
     check(truthy(x), "gvnav: rings draw a fresh neighbour");
-    const tr = await pg.evaluate("() => [[...document.querySelectorAll('.gv-ring .gv-n.tr')].map((e) => e.dataset.id), [...document.querySelectorAll('.gv-ring .gv-sp.tr')].map((e) => e.dataset.e)]");
-    check(tr[0].includes(GV_STEP) && !tr[0].includes(R) && eq(tr[1], [GV_STEP]), `gvnav: rings mark the path ${pyrepr(tr)}`);
+    const tr = await pg.evaluate("() => [[...document.querySelectorAll('.gv-ring .gv-n.tr1')].map((e) => e.dataset.id), [...document.querySelectorAll('.gv-ring .gv-n.tr')].map((e) => e.dataset.id)]");
+    check(eq([...new Set(tr[0])], [GV_STEP]) && new Set(tr[1]).size <= 2 && !tr[1].includes(R), `gvnav: rings mark the last earlier foci ${pyrepr(tr)}`);
     await to(() => pg.dblclick(`.gv-ring [data-id='${x}']`), "rings double-click focuses", { focus: x, mode: "b", hops: 2 });
     await to(back, "Back 1 returns to the previous focus", { focus: R, mode: "b", hops: 2 });
     await to(back, "Back 2 restores the mode", { focus: R, mode: "a", hops: 2 });
@@ -6031,10 +6037,10 @@ async function g_gvnav(G) {
     const ncg = await pg.locator(".gv-col[data-ci='0'] .gv-cg").count();
     for (let i = 0; i < ncg; i++) {
       await gv_do(pg, () => pg.click(`.gv-col[data-ci='0'] .gv-cg >> nth=${i}`));
-      hit = await pg.evaluate("(u) => [...document.querySelectorAll('.gv-ci[data-pick]')].filter((e) => e.dataset.pick === u).map((e) => e.classList.contains('tr'))", GV_F);
+      hit = await pg.evaluate("(u) => [...document.querySelectorAll('.gv-ci[data-pick]')].filter((e) => e.dataset.pick === u).map((e) => e.classList.contains('tr1'))", GV_F);
       if (hit.length) break;
     }
-    check(eq(hit, [true]), `gvnav: columns mark the earlier focus ${pyrepr(hit)}`);
+    check(eq(hit, [true]), `gvnav: columns mark the last focus ${pyrepr(hit)}`);
     check(!errs.length, `gvnav: no page errors ${pyrepr(errs.slice(0, 3))}`);
   } finally {
     await ctx.close();

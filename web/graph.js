@@ -1,6 +1,7 @@
 (function () {
   const PAL = ['--accent', '--ic-pred', '--ic-prop', '--ic-ind', '--violet', '--ic-class', '--green', '--red'];
   const KMIN = 0.05, KMAX = 6, PAD = 36;
+  const TRA = [0.3, 1, 0.65], TRR = [0, 0.9, 0.4];
 
   function prepare(data, max) {
     const byId = new Map();
@@ -10,7 +11,7 @@
       const s = byId.get(e.s), t = byId.get(e.t);
       if (!s || !t) continue;
       s.deg++; t.deg++;
-      edges.push({ s, t, label: e.label || '', dash: !!e.dash, ghost: !!e.ghost, trail: !!e.trail });
+      edges.push({ s, t, label: e.label || '', dash: !!e.dash, ghost: !!e.ghost });
     }
     let nodes = [...byId.values()];
     const total = nodes.length;
@@ -250,7 +251,7 @@
       for (const pass of [0, 1]) {
         for (const e of G.edges) {
           const hot = focus && (e.s === focus || e.t === focus);
-          if (e.trail || (pass === 1) !== !!hot) continue;
+          if ((pass === 1) !== !!hot) continue;
           const x1 = sx(e.s), y1 = sy(e.s), x2 = sx(e.t), y2 = sy(e.t);
           if (Math.max(x1, x2) < 0 || Math.min(x1, x2) > W || Math.max(y1, y2) < 0 || Math.min(y1, y2) > H) continue;
           cx.globalAlpha = (focus && !hot ? 0.22 : 1) * (e.ghost ? 0.3 : 1) * Math.min(al(e.s), al(e.t));
@@ -270,19 +271,10 @@
         }
       }
       cx.globalAlpha = 1;
-      cx.strokeStyle = c.accent; cx.fillStyle = c.accent; cx.lineWidth = 2.4;
-      for (const e of G.edges) {
-        if (!e.trail) continue;
-        const x1 = sx(e.s), y1 = sy(e.s), x2 = sx(e.t), y2 = sy(e.t), dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy);
-        if (d < 1 || Math.max(x1, x2) < 0 || Math.min(x1, x2) > W || Math.max(y1, y2) < 0 || Math.min(y1, y2) > H) continue;
-        const ux = dx / d, uy = dy / d, ex = x2 - ux * (e.t.r + (e.t.big ? 8 : 5)), ey = y2 - uy * (e.t.r + (e.t.big ? 8 : 5));
-        cx.beginPath(); cx.moveTo(x1 + ux * (e.s.r + 4), y1 + uy * (e.s.r + 4)); cx.lineTo(ex, ey); cx.stroke();
-        if (d > 40) { cx.beginPath(); cx.moveTo(ex, ey); cx.lineTo(ex - ux * 9 - uy * 4.5, ey - uy * 9 + ux * 4.5); cx.lineTo(ex - ux * 9 + uy * 4.5, ey - uy * 9 - ux * 4.5); cx.closePath(); cx.fill(); }
-      }
       for (const p of G.nodes) {
         const x = sx(p), y = sy(p);
         if (!vis(x, y, 20)) continue;
-        cx.globalAlpha = (on(p) ? 1 : 0.3) * (p.ghost && !p.trail ? 0.3 : 1) * al(p);
+        cx.globalAlpha = (on(p) ? 1 : 0.3) * (p.ghost ? TRA[p.trail || 0] : 1) * al(p);
         const col = p.color ? c.vars[p.color] : p.lit ? c.lit : c.pal[p.g % c.pal.length];
         if (p.chip) { drawChip(p, x, y, c, col, cbox, nbox); continue; }
         cx.fillStyle = col;
@@ -293,9 +285,9 @@
         if (sh === 'square') { const r = p.r * 0.9; cx.roundRect ? cx.roundRect(x - r, y - r, r * 2, r * 2, 2) : cx.rect(x - r, y - r, r * 2, r * 2); }
         else if (sh === 'diamond') { const r = p.r * 1.15; cx.moveTo(x, y - r); cx.lineTo(x + r, y); cx.lineTo(x, y + r); cx.lineTo(x - r, y); cx.closePath(); }
         else cx.arc(x, y, sh === 'ring' ? p.r * 0.85 : p.r, 0, Math.PI * 2);
-        if (p.trail && !p.big) { cx.fillStyle = c.raised; cx.fill(); cx.strokeStyle = c.accent; cx.lineWidth = 2; cx.stroke(); }
-        else if (sh === 'ring') { cx.strokeStyle = col; cx.lineWidth = 2.5; cx.stroke(); } else { cx.fill(); cx.stroke(); }
+        if (sh === 'ring') { cx.strokeStyle = col; cx.lineWidth = 2.5; cx.stroke(); } else { cx.fill(); cx.stroke(); }
         if (p.big) { cx.strokeStyle = col; cx.lineWidth = 2; cx.beginPath(); cx.arc(x, y, p.r + 5, 0, Math.PI * 2); cx.stroke(); }
+        else if (p.trail) { cx.globalAlpha *= TRR[p.trail]; cx.strokeStyle = c.accent; cx.lineWidth = 2; cx.beginPath(); cx.arc(x, y, p.r + 4, 0, Math.PI * 2); cx.stroke(); cx.globalAlpha = (on(p) ? 1 : 0.3) * (p.ghost ? TRA[p.trail] : 1) * al(p); }
         if (p === S.sel || p === S.hover) { cx.strokeStyle = c.accent; cx.lineWidth = 2; cx.beginPath(); if (sh === 'square' || sh === 'diamond') { const r = p.r + 5; cx.roundRect ? cx.roundRect(x - r, y - r, r * 2, r * 2, 4) : cx.rect(x - r, y - r, r * 2, r * 2); } else cx.arc(x, y, (p.big ? p.r + 9 : p.r + 4), 0, Math.PI * 2); cx.stroke(); }
       }
       cx.globalAlpha = 1;
@@ -331,7 +323,7 @@
         if (p.chip) continue;
         if (crowd && !(p === focus || (near && near.has(p)))) continue;
         if (!on(p) && !opts.keepLabels) continue;
-        cx.globalAlpha = (on(p) ? 1 : 0.45) * (p.ghost && !p.trail ? 0.35 : 1) * al(p);
+        cx.globalAlpha = (on(p) ? 1 : 0.45) * (p.ghost ? TRA[p.trail || 0] : 1) * al(p);
         if (p.big) {
           cx.font = font(600, 14);
           let y = sy(p) + p.r + 20;
@@ -347,7 +339,7 @@
           continue;
         }
         const lt = p === focus ? p.label : fitw(p.label, 240);
-        if (label(lt, sx(p) + p.r + 6, sy(p), p === S.sel || p.trail ? c.text : opts.labelColor ? c.sub : c.text, 'left', p === focus)) {
+        if (label(lt, sx(p) + p.r + 6, sy(p), p === S.sel || p.trail === 1 ? c.text : opts.labelColor ? c.sub : c.text, 'left', p === focus)) {
           S.nodeLabels++;
           if (p.tag) { const w = cx.measureText(lt).width; cx.font = font(400, 10.5); label(fitw(p.tag, 140), sx(p) + p.r + 12 + w, sy(p), c.muted, 'left'); cx.font = font(500); }
         }
@@ -457,9 +449,9 @@
       view() { return { k: S.k, tx: S.tx, ty: S.ty, w: S.W, h: S.H }; },
       world() { return Object.fromEntries(G.nodes.filter((p) => !p.chip).map((p) => [p.id, [p.x, p.y]])); },
       nodes() { return G.nodes.filter((p) => !p.chip).map((p) => ({ id: p.id, label: p.label, tag: p.tag, color: p.color, shape: p.shape, lit: p.lit, r: p.big ? 9 : p.r, x: p.x, y: p.y, gen: p.gen })); },
-      edges() { return G.edges.filter((e) => !e.s.chip && !e.t.chip && !e.trail).map((e) => ({ s: e.s.id, t: e.t.id })); },
+      edges() { return G.edges.filter((e) => !e.s.chip && !e.t.chip).map((e) => ({ s: e.s.id, t: e.t.id })); },
       ghosts() { return G.nodes.filter((p) => p.ghost).map((p) => p.id); },
-      trail() { return { nodes: G.nodes.filter((p) => p.trail).map((p) => p.id), edges: G.edges.filter((e) => e.trail).map((e) => [e.s.id, e.t.id]) }; },
+      trail() { return G.nodes.filter((p) => p.trail).sort((a, b) => a.trail - b.trail).map((p) => [p.id, p.trail]); },
       anim: null,
       screen(id) { const p = G.nodes.find((q) => q.id === id); return p ? [sx(p), sy(p)] : null; },
       zoomBy(f) { zoomAt(S.W / 2, S.H / 2, S.k * f); },
