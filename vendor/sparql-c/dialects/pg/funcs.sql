@@ -620,6 +620,23 @@ exception when others then return null;
 end
 $$;
 
+create function sp_re_ok(p text, f text) returns text language plpgsql immutable parallel safe as $$
+declare r text;
+begin
+  r := sp_re(p, f);
+  if r is null then return null; end if;
+  perform '' ~ r;
+  return r;
+exception when others then return null;
+end
+$$;
+
+create function sp_ts_lex(v text, dt text) returns timestamptz language plpgsql immutable parallel safe as $$
+begin
+  return sp_ts(row(3, v, dt, '')::rt);
+end
+$$;
+
 create function sp_repl_xpath(r text) returns text language plpgsql immutable parallel safe as $$
 declare o text := ''; i integer := 1; c text; n text;
 begin
