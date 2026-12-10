@@ -11,6 +11,7 @@
 #include "yaml.h"
 
 #define CFG (x->app->cfg)
+#define HALF_MAX 65504.0
 
 typedef struct vc_ent {
   char *key, *vec;
@@ -51,8 +52,20 @@ static const char *index_name(quadra_ctx *x, const char *model) {
 }
 
 static void ensure_index(quadra_ctx *x, const char *model) {
-  X0(x, quadra_printf(A_, "create index if not exists %s on node_vec using hnsw (vec public.vector_cosine_ops) where model = %s", index_name(x, model), lit(x, model)));
+  X0(x, quadra_printf(A_, "create index if not exists %s on node_vec using hnsw (vec public.halfvec_cosine_ops) where model = %s", index_name(x, model), lit(x, model)));
   X(x, "insert into vec_model (model, dim, idx) values ($1, $2, $3) on conflict (model) do nothing", model, quadra_i(x, V(x)->dim), index_name(x, model));
+}
+
+#define PRUNE_SQL                                                                                                                                   \
+  "do $$ declare r record; begin "                                                                                                                  \
+  "for r in select m.model, m.idx from vec_model m where %s not exists (select 1 from node_vec v where v.model = m.model) loop "                 \
+  "execute format('drop index if exists %%I', r.idx); delete from vec_model where model = r.model; end loop; "                                       \
+  "for r in select i.indexrelid::regclass as ix from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = to_regclass('node_vec') " \
+  "and c.relname like 'node\\_vec\\_hnsw\\_%%' and c.relname not in (select idx from vec_model) loop execute 'drop index ' || r.ix; end loop; end $$"
+
+static void prune_indexes(quadra_ctx *x, const char *model) {
+  X0(x, quadra_printf(A_, PRUNE_SQL, model ? quadra_printf(A_, "m.model = %s and", lit(x, model)) : ""));
+  if (model && !strcmp(model, V(x)->model)) ensure_index(x, model);
 }
 
 static int http_embed(void *self, int task, const char *const *texts, int n, float *out, quadra_err *e) {
@@ -165,7 +178,7 @@ void quadra_vectors_start(quadra_ctx *x) {
   if (!v->on) return;
   app->fns = QUADRA_FN_SIMILAR "=quadra_similar";
   const char *m = quadra_printf(A_, "coalesce(nullif({model}, ''), %s)", lit(x, v->model));
-  const char *q = quadra_printf(A_, "quadra_vec(row({kind}, {arg}, '', '')::rt, %s)", m);
+  const char *q = quadra_printf(A_, "quadra_vec(row({kind}, {arg}, '', '')::rt, %s)::public.halfvec", m);
   const char *sc = "case when %s.d is not null then row(3, (1 - %s.d)::float8::text, 'http://www.w3.org/2001/XMLSchema#double', '')::rt end as sc";
   const char *pre = "(case when current_setting('quadra.knn_pre', true) <> '' then greatest(current_setting('quadra.knn_pre', true)::bigint, {k} * 300) end)";
   app->knn_sql = quadra_printf(&app->perm,
@@ -183,12 +196,13 @@ void quadra_vectors_start(quadra_ctx *x) {
                                pre, pre, pre, q, m, q, quadra_printf(A_, sc, "a", "a"), quadra_printf(A_, sc, "e", "e"), q, m, quadra_printf(A_, sc, "z", "z"), q, m);
   X0(x, "select pg_advisory_xact_lock(7275617762)");
   X0(x, "create extension if not exists vector with schema public");
+  X0(x, "do $$ begin if to_regtype('public.halfvec') is null then alter extension vector update; end if; end $$");
   X0(x, "create table if not exists vec_state (id integer primary key, model text not null, dim integer not null)");
   qj *cur = Q10(x, "select model, dim from vec_state where id = 1");
   if (cur && qj_gi(cur, "dim", 0) != v->dim)
     X0(x, "drop table if exists node_vec; drop table if exists vec_model; drop table if exists term_vec; drop table if exists text_vec; drop table if exists vec_graph");
   X0(x, quadra_printf(A_, "create table if not exists node_vec (term bigint not null, model text not null, h text not null, src smallint not null default 0, "
-                          "vec public.vector(%d) not null, primary key (term, model)); create table if not exists vec_model (model text primary key, dim integer not null, idx text not null)",
+                          "vec public.halfvec(%d) not null, primary key (term, model)); create table if not exists vec_model (model text primary key, dim integer not null, idx text not null)",
                       v->dim));
   if (Q10(x, "select 1 as x from information_schema.tables where table_schema = current_schema() and table_name = 'term_vec'")) {
     const char *old = qj_gs(cur, "model") ? qj_gs(cur, "model") : v->model;
@@ -196,6 +210,14 @@ void quadra_vectors_start(quadra_ctx *x) {
     X0(x, "drop table term_vec");
   }
   X0(x, "drop table if exists text_vec");
+  if (Q10(x, "select 1 as x from pg_attribute where attrelid = to_regclass('node_vec') and attname = 'vec' and atttypid = 'public.vector'::regtype")) {
+    double t = quadra_now_ms();
+    X0(x, quadra_printf(A_, "do $$ declare r record; begin for r in select i.indexrelid::regclass as ix from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam "
+                            "where i.indrelid = to_regclass('node_vec') and a.amname = 'hnsw' loop execute 'drop index ' || r.ix; end loop; end $$; "
+                            "alter table node_vec alter column vec type public.halfvec(%d) using vec::public.halfvec(%d)",
+                        v->dim, v->dim));
+    quadra_log(QUADRA_INFO, "embeddings: node_vec stored as halfvec in %.1fs", (quadra_now_ms() - t) / 1000);
+  }
   X0(x, "alter table node_vec add column if not exists imp bigint; create index if not exists node_vec_imp on node_vec (imp, term) where imp is not null");
   X0(x, "alter table node_vec add column if not exists th text");
   int fresh = !Q10(x, "select 1 as x from information_schema.tables where table_schema = current_schema() and table_name = 'vec_graph'");
@@ -228,13 +250,16 @@ void quadra_vectors_start(quadra_ctx *x) {
         "create trigger vg_trunc after truncate on quad_head for each statement execute function quadra_vg_quad_trg()");
   if (fresh) X0(x, "insert into vec_graph (model, g) select distinct v.model, q.g from node_vec v join quad_head q on q.s = v.term order by 1, 2 on conflict do nothing");
   X(x, "insert into vec_state (id, model, dim) values (1, $1, $2) on conflict (id) do update set model = excluded.model, dim = excluded.dim", v->model, quadra_i(x, v->dim));
+  prune_indexes(x, 0);
+  qj *mods = Q0(x, "select model from vec_model"), *mr;
+  QJ_EACH(i, mr, mods) ensure_index(x, qj_gs(mr, "model"));
   ensure_index(x, v->model);
   X0(x, "drop function if exists quadra_vec(rt)");
   X0(x, quadra_printf(A_,
                       "create or replace function quadra_qvec(m text, body text) returns public.vector language sql stable parallel safe as $$ "
                       "select nullif(current_setting('quadra.q_' || left(encode(sha256(convert_to(m || E'\\n' || body, 'UTF8')), 'hex'), 40), true), '')::public.vector $$; "
                       "create or replace function quadra_vec(r rt, m text) returns public.vector language sql stable as $$ "
-                      "select case when r.k in (1, 2) then (select v.vec from term t join node_vec v on v.term = t.id and v.model = m where t.h = sp_hash(r.k, r.v, r.dt, r.lang)) "
+                      "select case when r.k in (1, 2) then (select v.vec::public.vector from term t join node_vec v on v.term = t.id and v.model = m where t.h = sp_hash(r.k, r.v, r.dt, r.lang)) "
                       "when r.k = 3 then quadra_qvec(m, r.v) end $$; "
                       "create or replace function quadra_model(o rt) returns text language sql immutable as $$ "
                       "select case when o.v like 'model=_%%' then substr(o.v, 7) else %s end $$; "
@@ -595,7 +620,10 @@ static const char *query_vec(quadra_ctx *x, const char *model, const char *s) {
   if (a->n != v->dim) quadra_raise(x, 400, "query vector has %d numbers; model %s takes %d", a->n, model, v->dim);
   float *f = quadra_alloc(A_, sizeof *f * (size_t)a->n);
   int nz = 0;
-  for (int i = 0; i < a->n; i++) nz |= (f[i] = to_f4(qj_d(a->v[i]))) != 0;
+  for (int i = 0; i < a->n; i++) {
+    nz |= (f[i] = to_f4(qj_d(a->v[i]))) != 0;
+    if (!(fabsf(f[i]) <= HALF_MAX)) quadra_raise(x, 400, "query vector numbers must be within -65504 and 65504");
+  }
   if (!nz) quadra_raise(x, 400, "query vector is all zeros");
   return vec_lit(x, f, a->n);
 }
@@ -764,12 +792,12 @@ static void add_row(quadra_ctx *x, quadra_arena *a, const qj *r, long long row, 
   } else {
     int ok = qj_is(vec, QJ_ARR) && vec->n == v->dim;
     for (int k = 0; ok && k < vec->n; k++)
-      if (vec->v[k]->t != QJ_INT && vec->v[k]->t != QJ_NUM) ok = 0;
+      if ((vec->v[k]->t != QJ_INT && vec->v[k]->t != QJ_NUM) || !(fabs(qj_d(vec->v[k])) <= HALF_MAX)) ok = 0;
     if (!ok) {
       b = qj_obj(a);
       qj_set(b, "row", qj_int(a, row));
       qj_set(b, "node", qj_str(a, node));
-      qj_set(b, "error", qj_strf(a, "vector must be %d numbers", v->dim));
+      qj_set(b, "error", qj_strf(a, "vector must be %d numbers within -65504 and 65504", v->dim));
     } else {
       if (!t->good) quadra_copy_start(&t->cb);
       for (int k = 0; k < vec->n; k++) t->fv[k] = to_f4(qj_d(vec->v[k]));
@@ -902,8 +930,9 @@ qj *quadra_vectors_hashes(quadra_ctx *x, const char *model, const char *after, l
 }
 
 long long quadra_vectors_drop(quadra_ctx *x, const char *model, const qj *nodes) {
-  if (qj_len(nodes))
-    return qj_len(Q(x, "delete from node_vec v using term t where t.id = v.term and v.model = $1 and v.src = 1 and t.h = any(select sp_hash(1, x, '', '') from unnest($2::text[]) x) "
-                       "returning v.term", model, quadra_pg_array(A_, nodes)));
-  return qj_len(Q(x, "delete from node_vec where model = $1 and src = 1 returning term", model));
+  long long n = qj_len(nodes) ? qj_len(Q(x, "delete from node_vec v using term t where t.id = v.term and v.model = $1 and v.src = 1 and t.h = any(select sp_hash(1, x, '', '') from unnest($2::text[]) x) "
+                                            "returning v.term", model, quadra_pg_array(A_, nodes)))
+                              : qj_len(Q(x, "delete from node_vec where model = $1 and src = 1 returning term", model));
+  if (n) prune_indexes(x, model);
+  return n;
 }
