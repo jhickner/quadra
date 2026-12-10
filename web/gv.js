@@ -871,7 +871,7 @@ async function render() {
 const narrow = () => innerWidth < 820;
 
 function searchHtml(inline) {
-  return `<div class="gv-sbox${inline ? ' inline' : ''}"><label class="gv-search">${IC.search()}<input placeholder="Search nodes" autocomplete="off" spellcheck="false" aria-label="Search nodes" value="${esc(V.sq || '')}"><span class="wb-kbd mono">/</span></label><div class="gv-res${inline ? '' : ' drop'} hidden" role="listbox"></div></div>`;
+  return `<div class="gv-sbox${inline ? ' inline' : ''}"><label class="gv-search">${IC.search()}<i class="gv-spin"></i><input placeholder="Search nodes" autocomplete="off" spellcheck="false" aria-label="Search nodes" value="${esc(V.sq || '')}"><span class="wb-kbd mono">/</span></label><div class="gv-res${inline ? '' : ' drop'} hidden" role="listbox"></div></div>`;
 }
 
 function crumbs() {
@@ -946,14 +946,18 @@ function zoom(z) {
 function bindSearch(box) {
   const inp = box.querySelector('input');
   const res = box.querySelector('.gv-res');
-  let t = null, ctl = null;
+  const lab = box.querySelector('.gv-search');
+  let t = null, ctl = null, bt = null;
+  const idle = () => { clearTimeout(bt); lab.classList.remove('busy'); };
   const run = async (page, size, quiet) => {
     const s = inp.value.trim();
     V.sq = s;
     if (ctl) ctl.abort();
+    idle();
     if (!s) { ctl = null; delete res.dataset.pend; res.classList.add('hidden'); res.innerHTML = ''; return; }
     const mine = ctl = new AbortController();
     res.dataset.pend = '';
+    bt = setTimeout(() => { if (mine === ctl) lab.classList.add('busy'); }, 150);
     try {
       const r = await track(C.api('/api/search?' + new URLSearchParams({ q: s, size: String(size), page: String(page) }), { signal: mine.signal }));
       if (mine !== ctl) return;
@@ -970,6 +974,7 @@ function bindSearch(box) {
       if (mine !== ctl) return;
       res.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; res.classList.remove('hidden');
     }
+    if (mine === ctl) idle();
     if (mine !== ctl || t) return;
     delete res.dataset.pend;
     if (!quiet) done();

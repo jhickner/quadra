@@ -22,6 +22,8 @@
 .gv-search input { flex: 1 1 0%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: 13px/18px var(--sans); padding: 0; }
 .gv-search input::placeholder { color: var(--muted); }
 .gv-search .wb-kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+.gv-search > .gv-spin, .gv-search.busy > svg { display: none; }
+.gv-search.busy > .gv-spin { display: block; width: 14px; height: 14px; }
 .gv-res { display: flex; flex-direction: column; gap: 2px; }
 .gv-res.hidden { display: none; }
 .gv-res.drop { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 6px); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px var(--shadow); padding: 6px; max-height: 60vh; overflow: auto; }

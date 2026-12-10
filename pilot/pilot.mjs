@@ -8207,7 +8207,167 @@ async function cs_mcp(base, scen, term) {
   return out;
 }
 
-const VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts"];
+async function vb_wb(browser, V, w, h) {
+  const tag = `vbusy ${w}`;
+  const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+  ctx.setDefaultTimeout(8000);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-vec-reader", url: V.base }]);
+  await ctx.addInitScript("if (!sessionStorage.getItem('pilot-init')) { sessionStorage.setItem('pilot-init', '1'); localStorage.clear(); }");
+  const pg = await ctx.newPage();
+  const errs = [];
+  pg.on("pageerror", (e) => errs.push(e.message));
+  const cancels = [];
+  pg.on("request", (rq) => (rq.url().endsWith("/api/query/cancel") ? cancels.push(rq.postDataJSON()) : null));
+  let hold = new Hold();
+  await pg.route("**/api/query", (route, req) => (/quadra:/.test(req.postData() || "") ? hold.__call__(route) : route.continue()));
+  await pg.clock.install();
+  await wb_open(pg, V.base);
+  if (w < 1240) await pg.click("#wbswitch [data-to=vector]");
+  await pg.waitForFunction("() => document.querySelector('#wbmodel').textContent.length > 0");
+  await pg.clock.pauseAt((await pg.evaluate("Date.now()")) + 1000);
+  const st = () => pg.evaluate(`() => {
+    const r = document.querySelector('#wbvbusy'), b = r.getBoundingClientRect();
+    return { row: !r.classList.contains('hidden') && b.width > 0, txt: r.innerText, spin: r.querySelectorAll('.wb-spin').length, box: document.querySelector('#wbvbox').classList.contains('busy'),
+      boxspin: getComputedStyle(document.querySelector('#wbvbox > .wb-spin')).display !== 'none', aria: document.querySelector('#wbmatches').getAttribute('aria-busy'),
+      dim: document.querySelector('#wbmatches').classList.contains('loading'), right: b.right, over: document.documentElement.scrollWidth - innerWidth, vw: innerWidth };
+  }`);
+  const search = async (text) => {
+    hold = new Hold();
+    await pg.fill("#wbvq", text);
+    await pg.press("#wbvq", "Enter");
+    await wait_for(hold.hit.wait(), 8);
+  };
+
+  let s = await pseq(pg, "vector");
+  await search("power rail suspend");
+  let b = await st();
+  check(!b.row && !b.box && b.dim, `${tag}: a held vector search shows no busy row in the first 150 ms ${pyrepr(b)}`);
+  await pg.clock.runFor(200);
+  b = await st();
+  check(b.row && b.txt.includes("Searching") && b.txt.includes("Cancel") && b.spin === 1 && b.box && b.boxspin && b.aria === "true" && b.right <= b.vw && b.over <= 0,
+    `${tag}: a pending vector search shows Searching, elapsed time, Cancel and a busy search field ${pyrepr(b)}`);
+  const e0 = await elapsed(pg, "#wbvbusy .el");
+  await pg.clock.runFor(3000);
+  const e1 = await elapsed(pg, "#wbvbusy .el");
+  check(e0 < 0.5 && 2.85 <= e1 - e0 && e1 - e0 <= 3.15, `${tag}: vector search elapsed time follows the clock (${e0}→${e1})`);
+  await pg.screenshot({ path: path.join(V.dir, `vbusy-wb-${w}.png`) });
+  await hold.release();
+  await wait_p(pg, "vector", s);
+  b = await st();
+  const nm = await pg.locator("#wbmatches .wb-match").count();
+  check(!b.row && !b.box && !b.dim && b.aria === null && nm > 0, `${tag}: the result clears the busy state ${pyrepr(b)} ${nm}`);
+
+  s = await pseq(pg, "vector");
+  await search("fan noise");
+  await pg.clock.runFor(200);
+  b = await st();
+  check(b.row && b.box, `${tag}: the failing search shows busy while pending ${pyrepr(b)}`);
+  const rt = hold.routes.shift();
+  const body = rt.request().postDataJSON();
+  await rt.continue({ postData: JSON.stringify({ ...body, query: QV + 'SELECT ?t WHERE { ?t quadra:knn ("x" "bogus") }' }) });
+  await wait_p(pg, "vector", s);
+  b = await st();
+  const err = (await pg.locator("#wbmatches .wb-err").count()) ? await pg.innerText("#wbmatches .wb-err") : "";
+  check(!b.row && !b.box && !b.dim && err.includes("vector search options"), `${tag}: a server error replaces the busy state with its message ${pyrepr(err)} ${pyrepr(b)}`);
+  await pg.screenshot({ path: path.join(V.dir, `vbusy-wb-err-${w}.png`) });
+
+  s = await pseq(pg, "vector");
+  await search("usb drop memory");
+  await pg.clock.runFor(200);
+  const run = hold.routes[0].request().postDataJSON().run;
+  await pg.click("#wbvbusy [data-vcancel]");
+  await wait_p(pg, "vector", s);
+  b = await st();
+  check(!b.row && !b.box && (await pg.innerText("#wbvcount")) === "Cancelled" && run && cancels.some((c) => c && c.run === run),
+    `${tag}: Cancel stops the vector search and tells the server ${pyrepr(b)} ${run} ${pyrepr(cancels)}`);
+  await hold.release();
+
+  if (w < 1240) await pg.click("#wbswitch [data-to=query]");
+  const qst = () => pg.evaluate("() => ({ ms: document.querySelector('#wbms').textContent, dim: document.querySelector('#wbout').classList.contains('loading'), aria: document.querySelector('#wbout').getAttribute('aria-busy'), running: document.querySelector('#wbrun').classList.contains('running'), err: (document.querySelector('#wbout .wb-err') || {}).textContent || '' })");
+  hold = new Hold();
+  await pg.fill("#wbsrc", QV + 'SELECT ?t ?s WHERE { ?t quadra:knn ("power rail suspend" 5) BIND(quadra:similar(?t, "power rail suspend") AS ?s) } ORDER BY DESC(?s)');
+  s = await pseq(pg, "query");
+  await pg.click("#wbrun");
+  await wait_for(hold.hit.wait(), 8);
+  await pg.clock.runFor(200);
+  let qs = await qst();
+  const q0 = parseFloat(qs.ms);
+  await pg.clock.runFor(2000);
+  const q1 = await elapsed(pg, "#wbms");
+  check(qs.running && qs.dim && qs.aria === "true" && / s$/.test(qs.ms) && 1.85 <= q1 - q0 && q1 - q0 <= 2.15, `${tag}: a running vector query shows elapsed time in the results header (${q0}→${q1}) ${pyrepr(qs)}`);
+  await pg.screenshot({ path: path.join(V.dir, `vbusy-query-${w}.png`) });
+  await hold.release();
+  await wait_p(pg, "query", s);
+  qs = await qst();
+  check(!qs.running && !qs.dim && qs.aria === null && / ms$/.test(qs.ms) && (await wb_cells(pg)).length === 5, `${tag}: the query result clears the running state ${pyrepr(qs)}`);
+  hold = new Hold();
+  s = await pseq(pg, "query");
+  await pg.click("#wbrun");
+  await wait_for(hold.hit.wait(), 8);
+  await pg.clock.runFor(200);
+  const qr = hold.routes.shift();
+  await qr.continue({ postData: JSON.stringify({ ...qr.request().postDataJSON(), query: QV + 'SELECT ?t WHERE { ?t quadra:knn ("x" "bogus") }' }) });
+  await wait_p(pg, "query", s);
+  qs = await qst();
+  check(!qs.running && !qs.dim && qs.err.includes("vector search options"), `${tag}: a failing vector query shows the server error ${pyrepr(qs)}`);
+  check(!truthy(errs), `${tag}: no page errors ` + errs.slice(0, 3).join("; "));
+  await ctx.close();
+}
+
+async function vb_gv(browser, V) {
+  const tag = "vbusy graph";
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  ctx.setDefaultTimeout(8000);
+  await ctx.addCookies([{ name: "quadra_token", value: "dev-vec-reader", url: V.base }]);
+  const pg = await ctx.newPage();
+  const errs = [];
+  pg.on("pageerror", (e) => errs.push(e.message));
+  let hold = new Hold();
+  await pg.route("**/api/search?*", (route) => hold.__call__(route));
+  await pg.clock.install();
+  await pg.goto(V.base + "/graph?iri=" + quote(VEC + "ticket/T-3"));
+  await pg.waitForSelector(".gv-search input");
+  await pg.clock.pauseAt((await pg.evaluate("Date.now()")) + 1000);
+  const box = ".gv-sbox:visible";
+  const st = () => pg.evaluate(`() => { const l = [...document.querySelectorAll('.gv-search')].find((x) => x.offsetParent); return { busy: l.classList.contains('busy'), spin: getComputedStyle(l.querySelector('.gv-spin')).display !== 'none', res: l.parentElement.querySelector('.gv-res').innerText }; }`);
+  await pg.fill(`${box} .gv-search input`, "rail");
+  await pg.clock.runFor(130);
+  await wait_for(hold.hit.wait(), 8);
+  let b = await st();
+  check(!b.busy, `${tag}: no busy field in the first 150 ms ${pyrepr(b)}`);
+  await pg.clock.runFor(200);
+  b = await st();
+  check(b.busy && b.spin, `${tag}: a pending search shows a busy search field ${pyrepr(b)}`);
+  await pg.screenshot({ path: path.join(V.dir, "vbusy-graph.png") });
+  await hold.release();
+  await pg.waitForFunction(`() => { const l = [...document.querySelectorAll('.gv-search')].find((x) => x.offsetParent); return !l.classList.contains('busy') && l.parentElement.querySelectorAll('.gv-ri').length > 0; }`);
+  check(true, `${tag}: the result clears the busy field`);
+  hold = new Hold();
+  await pg.fill(`${box} .gv-search input`, "fan");
+  await pg.clock.runFor(130);
+  await wait_for(hold.hit.wait(), 8);
+  await pg.clock.runFor(200);
+  b = await st();
+  check(b.busy, `${tag}: the failing search shows busy while pending ${pyrepr(b)}`);
+  await hold.routes.shift().fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "search index unavailable" }) });
+  await pg.waitForFunction(`() => { const l = [...document.querySelectorAll('.gv-search')].find((x) => x.offsetParent); return !l.classList.contains('busy') && l.parentElement.querySelector('.gv-res .wb-err'); }`);
+  b = await st();
+  check(b.res.includes("search index unavailable"), `${tag}: a server error shows its message ${pyrepr(b)}`);
+  check(!truthy(errs), `${tag}: no page errors ` + errs.slice(0, 3).join("; "));
+  await ctx.close();
+}
+
+async function g_vbusy(V) {
+  const browser = await launch();
+  try {
+    const res = await Promise.allSettled([vb_wb(browser, V, 1440, 900), vb_wb(browser, V, 390, 844), vb_gv(browser, V)]);
+    for (const r of res) if (r.status === "rejected") check(false, `vbusy raised ${errmsg(r.reason)}`);
+  } finally {
+    await browser.close();
+  }
+}
+
+const VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts", "vbusy"];
 
 async function run_vec(groups, db, port) {
   const V = new Vec(db, port);
@@ -8215,7 +8375,7 @@ async function run_vec(groups, db, port) {
     let t = mono();
     await V.start();
     console.log(`vec setup ${(mono() - t).toFixed(1)}s, server ${V.base}`);
-    for (const [g, fn] of [["hnsw", g_hnsw], ["readonly", g_readonly], ["extvec", g_extvec], ["cuts", g_cuts]]) {
+    for (const [g, fn] of [["hnsw", g_hnsw], ["readonly", g_readonly], ["extvec", g_extvec], ["cuts", g_cuts], ["vbusy", g_vbusy]]) {
       if (!py_in(g, groups)) continue;
       t = mono();
       try {
