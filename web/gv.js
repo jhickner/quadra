@@ -22,6 +22,10 @@ const IC = {
   a: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.4" fill="currentColor"/><circle cx="3" cy="3.5" r="1.6" fill="currentColor"/><circle cx="13" cy="4" r="1.6" fill="currentColor"/><circle cx="12.5" cy="12.5" r="1.6" fill="currentColor"/><path d="M8 8L3 3.5M8 8L13 4M8 8l4.5 4.5" stroke="currentColor" stroke-width="1.1"/></svg>',
   b: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="1.5 1.5"/></svg>',
   c: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="6.3" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="11.1" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
+  prev: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M8.5 3L4.5 7l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  next: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5.5 3l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  clock: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M7 4v3.2l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
+  down: '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.8L5 6.3l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   arrow: '<svg width="22" height="8" viewBox="0 0 22 8" aria-hidden="true"><path d="M1 4h18M16 1l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>',
 };
 
@@ -498,12 +502,12 @@ function bindTop() {
       if (!V || !V.menu || V.menu.contains(e.target)) return;
       closeMenu();
     });
-    window.addEventListener('resize', () => { if (V && V.el.querySelector('.gv') && V.lastW !== innerWidth) { V.lastW = innerWidth; render(); } });
+    window.addEventListener('resize', () => { if (V && V.el.querySelector('.gv') && V.lastW !== innerWidth) { V.lastW = innerWidth; closeMenu(); render(); } });
   }
   V.lastW = innerWidth;
 }
 
-function closeMenu() { if (V && V.menu) { V.menu.remove(); V.menu = null; } }
+function closeMenu() { if (V && V.menu) { V.menu.remove(); V.menu = null; } if (V) $$('.gv-vis[aria-expanded=true]').forEach((b) => b.setAttribute('aria-expanded', 'false')); }
 
 async function versionMenu(anchor) {
   if (V.menu) return closeMenu();
@@ -572,9 +576,104 @@ function syncUrl(push) {
   const S = V.S;
   if (!S.focus) return;
   const url = '/graph?' + new URLSearchParams(Object.assign({ iri: S.focus, mode: S.mode, hops: String(S.hops) }, ver() ? { v: ver() } : {}));
-  const st = { gv: { trail: S.trail.slice() } };
-  if (push && location.pathname + location.search !== url) history.pushState(st, '', url);
-  else history.replaceState(Object.assign({}, history.state, st), '', url);
+  let L = vlog();
+  const k0 = curK(), i = k0 ? L.log.findIndex((e) => e.k === k0) : -1;
+  if (push && location.pathname + location.search !== url) {
+    const k = vkey();
+    history.pushState({ gv: { trail: S.trail.slice(), k } }, '', url);
+    L = vlog();
+    L.log.push(vent(k, L.log.some((e) => e.k === k0) ? L.log.find((e) => e.k === k0).seg : ++L.seg));
+    return vput(L);
+  }
+  const k = k0 || vkey();
+  if (i >= 0) Object.assign(L.log[i], vent(k, L.log[i].seg));
+  else L.log.push(vent(k, ++L.seg));
+  vput(L);
+  history.replaceState(Object.assign({}, history.state, { gv: { trail: S.trail.slice(), k } }), '', url);
+}
+const LOGK = 'quadra.gvlog';
+function vlog() { try { const L = JSON.parse(sessionStorage.getItem(LOGK) || 'null'); if (L && Array.isArray(L.log)) return L; } catch (_) {} return { log: [], seg: 0 }; }
+function vput(L) { if (L.log.length > 2000) L.log = L.log.slice(-2000); try { sessionStorage.setItem(LOGK, JSON.stringify(L)); } catch (_) {} }
+function curK() { return (history.state && history.state.gv && history.state.gv.k) || null; }
+function vkey() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function vent(k, seg) { const S = V.S; return { k, seg, iri: S.focus, mode: S.mode, hops: S.hops, v: ver(), n: (V.names && V.names[S.focus]) || '' }; }
+function vcut() {
+  const k = curK();
+  if (!k) return;
+  const L = vlog(), i = L.log.findIndex((e) => e.k === k);
+  if (i < 0) return;
+  const s = L.log[i].seg, nl = L.log.filter((e, j) => j <= i || e.seg !== s);
+  if (nl.length !== L.log.length) { L.log = nl; vput(L); }
+}
+if (!history.__gvcut) {
+  const hp = history.pushState;
+  history.pushState = function (...a) { vcut(); return hp.apply(this, a); };
+  history.__gvcut = true;
+}
+function navPos() {
+  const L = vlog(), k = curK(), i = k ? L.log.findIndex((e) => e.k === k) : -1;
+  const seg = i >= 0 ? L.log.filter((e) => e.seg === L.log[i].seg) : [];
+  return { L, i, seg, j: i >= 0 ? seg.indexOf(L.log[i]) : -1 };
+}
+function vname(e) { return e.n || (V.names && V.names[e.iri]) || local(qname(e.iri)); }
+function navHtml() {
+  const P = navPos();
+  return `<div class="gv-nav"><div class="gv-nbg"><button type="button" class="gv-nb" data-nav="-1" aria-label="Back"${P.j > 0 ? '' : ' disabled'}>${IC.prev}</button><button type="button" class="gv-nb" data-nav="1" aria-label="Forward"${P.j >= 0 && P.j < P.seg.length - 1 ? '' : ' disabled'}>${IC.next}</button></div><button type="button" class="gv-vis" aria-label="Visited" aria-haspopup="listbox" aria-expanded="false"${P.L.log.length ? '' : ' disabled'}>${IC.clock}${IC.down}</button></div>`;
+}
+function visMenu(anchor) {
+  const open = V.menu && V.menu.classList.contains('vis');
+  closeMenu();
+  if (open) return;
+  const P = navPos(), k = curK(), all = P.L.log.slice().reverse();
+  const cs = P.i >= 0 ? P.L.log[P.i].seg : null;
+  const MN = Object.fromEntries(MODES);
+  const m = document.createElement('div');
+  m.className = 'wb-menu vis';
+  m.innerHTML = `<label class="gv-vf">${IC.search(12)}<input placeholder="Filter" aria-label="Filter visited" autocomplete="off" spellcheck="false"></label><div class="wb-ml" role="listbox" aria-label="Visited"></div><div class="gv-vft"><span class="mono"></span><button type="button" data-more>More</button></div>`;
+  document.body.appendChild(m);
+  V.menu = m;
+  anchor.setAttribute('aria-expanded', 'true');
+  const inp = m.querySelector('input'), list = m.querySelector('.wb-ml'), ft = m.querySelector('.gv-vft span'), more = m.querySelector('[data-more]');
+  let lim = 50;
+  const off = (e) => (e.seg === cs ? P.seg.indexOf(e) - P.j : null);
+  const meta = (e) => [MN[e.mode] || '', e.mode === 'c' ? '' : e.hops === 1 ? '1 hop' : e.hops + ' hops', e.v ? 'v' + e.v : ''].filter(Boolean).join(' · ');
+  const draw = () => {
+    const q = inp.value.trim().toLowerCase();
+    const rows = q ? all.filter((e) => vname(e).toLowerCase().includes(q) || e.iri.toLowerCase().includes(q)) : all;
+    const sh = rows.slice(0, lim);
+    list.innerHTML = sh.map((e) => { const o = off(e); return `<button type="button" role="option" data-vk="${esc(e.k)}" class="${e.k === k ? 'on' : ''}" aria-selected="${e.k === k}" title="${esc(e.iri)}"><span class="gv-vo mono">${o === null ? '' : o === 0 ? '<i></i>' : (o > 0 ? '+' : '-') + Math.abs(o)}</span><span class="t mono">${esc(vname(e))}</span><span class="wb-ms">${esc(meta(e))}</span></button>`; }).join('');
+    ft.textContent = (sh.length ? `1–${n(sh.length)}` : '0') + ` of ${n(rows.length)}`;
+    more.hidden = sh.length >= rows.length;
+  };
+  draw();
+  const r = anchor.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = r.bottom + 6 + 'px';
+  m.style.maxHeight = Math.max(160, innerHeight - r.bottom - 14) + 'px';
+  inp.addEventListener('input', () => { lim = 50; draw(); list.scrollTop = 0; });
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const b = list.querySelector('[data-vk]'); if (b) b.click(); } });
+  m.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (e.target.closest('[data-more]')) { lim += 50; draw(); return; }
+    const b = e.target.closest('[data-vk]');
+    if (!b) return;
+    closeMenu();
+    jump(b.dataset.vk);
+  });
+  if (!matchMedia('(pointer: coarse)').matches) inp.focus();
+}
+function jump(k) {
+  const P = navPos();
+  const t = P.seg.findIndex((e) => e.k === k);
+  if (t >= 0 && P.j >= 0) { if (t !== P.j) history.go(t - P.j); return; }
+  const e = P.L.log.find((x) => x.k === k);
+  if (!e) return;
+  const w = wbState();
+  if ((w.ver || null) !== (e.v || null)) { w.ver = e.v || null; writeJ(WBKEY, w); V.cache.clear(); $('#gvat').textContent = '@ ' + (w.ver ? 'v' + w.ver : 'v' + C.head); }
+  V.S.mode = e.mode;
+  V.S.hops = e.hops;
+  modeTabs();
+  setFocus(e.iri);
 }
 function select(u) {
   V.S.sel = u;
@@ -645,6 +744,8 @@ function sheetPad() {
 
 function done() {
   sheetPad();
+  const k = curK(), nm = V.S.focus && V.names && V.names[V.S.focus];
+  if (k && nm) { const L = vlog(), e = L.log.find((x) => x.k === k); if (e && e.iri === V.S.focus && e.n !== nm) { e.n = nm; vput(L); } }
   V.seq++;
   window.__gv = snapshot();
   C.ready('gv');
@@ -740,9 +841,9 @@ function layoutHtml() {
   const nw = narrow();
   if (S.mode === 'a') {
     return `<div class="gv-a">
-      ${nw ? `<div class="gv-ntop">${searchHtml(false)}<div class="gv-fchips" id="gvfchips"></div></div>` : `<aside class="gv-rail wb-panel"><div class="gv-rs">${searchHtml(true)}</div><div class="gv-rf" id="gvrail"></div></aside>`}
+      ${nw ? `<div class="gv-ntop"><div class="gv-nrow">${navHtml()}${searchHtml(false)}</div><div class="gv-fchips" id="gvfchips"></div></div>` : `<aside class="gv-rail wb-panel"><div class="gv-rs">${searchHtml(true)}</div><div class="gv-rf" id="gvrail"></div></aside>`}
       <section class="gv-canvas${nw ? '' : ' wb-panel'}">
-        ${nw ? '' : `<div class="gv-ch">${crumbs()}<div class="gv-chr"><span class="gv-cnt mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div></div>`}
+        ${nw ? '' : `<div class="gv-ch"><div class="gv-chl">${navHtml()}${crumbs()}</div><div class="gv-chr"><span class="gv-cnt mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div></div>`}
         <div class="gv-stage" id="gvstage">${nw ? '<span class="gv-cnt float mono" id="gvcnt"></span><div class="gv-zoom v"><button data-z="in" aria-label="Zoom in">+</button><button data-z="out" aria-label="Zoom out">−</button></div>' : ''}</div>
       </section>
       ${nw ? '' : rzHtml('p')}<aside class="gv-panel${nw ? ' gv-sht' : ' wb-panel'}" id="gvpanel" hidden></aside>
@@ -752,14 +853,14 @@ function layoutHtml() {
   if (S.mode === 'b') {
     return `<div class="gv-b${nw ? '' : ' wb-panel'}">
       <div class="gv-stage" id="gvstage">${nw ? '<span class="gv-cnt float mono" id="gvcnt"></span>' : ''}</div>
-      <div class="gv-card gv-bs">${searchHtml(false)}${nw ? '' : crumbs()}<div class="gv-hops" id="gvhops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on' : ''}"><span>${h === 1 ? '1 hop' : nw ? h : h + ' hops'}</span><b class="mono" data-hn="${h}">${hopText(h)}</b></button>`).join('')}</div></div>
+      <div class="gv-card gv-bs">${nw ? `<div class="gv-nrow">${navHtml()}${searchHtml(false)}</div>` : `${searchHtml(false)}<div class="gv-nrow">${navHtml()}${crumbs()}</div>`}<div class="gv-hops" id="gvhops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on' : ''}"><span>${h === 1 ? '1 hop' : nw ? h : h + ' hops'}</span><b class="mono" data-hn="${h}">${hopText(h)}</b></button>`).join('')}</div></div>
       <div class="gv-card gv-sectors${nw ? ' gv-sht' : ''}" id="gvrail"></div>
       ${nw ? '<aside class="gv-card gv-panel gv-sht" id="gvpanel" hidden></aside>' : `<div class="gv-pw">${rzHtml('p')}<aside class="gv-card gv-panel" id="gvpanel" hidden></aside></div>`}
       ${nw ? '' : '<div class="gv-card gv-zbar"><span class="mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div>'}
     </div>`;
   }
   return `<div class="gv-c">
-    <div class="gv-strip">${nw ? '' : searchHtml(false)}<div class="gv-path" id="gvpath"></div>${nw ? '' : '<div class="gv-sa"><button class="gv-btn" id="gvsave" type="button">Save path</button><button class="gv-btn" id="gvsparql" type="button">As SPARQL</button></div>'}</div>
+    <div class="gv-strip">${navHtml()}${nw ? '' : searchHtml(false)}<div class="gv-path" id="gvpath"></div>${nw ? '' : '<div class="gv-sa"><button class="gv-btn" id="gvsave" type="button">Save path</button><button class="gv-btn" id="gvsparql" type="button">As SPARQL</button></div>'}</div>
     <div class="gv-cbody">
       <section class="gv-cols${nw ? '' : ' wb-panel'}" id="gvcols"></section>
       ${nw ? '' : rzHtml('p')}<aside class="gv-panel${nw ? ' hidden' : ' wb-panel'}" id="gvpanel" hidden></aside>
@@ -773,6 +874,8 @@ function bindLayout() {
   if (box) bindSearch(box);
   $$('.gv-zoom [data-z]').forEach((b) => b.addEventListener('click', () => zoom(b.dataset.z)));
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => setFocus(b.dataset.go, false, V.S.trail.slice(0, +b.dataset.gi))));
+  $$('[data-nav]').forEach((b) => b.addEventListener('click', () => history.go(+b.dataset.nav)));
+  $$('.gv-vis').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); visMenu(b); }));
   const hops = $('#gvhops');
   if (hops) hops.addEventListener('click', (e) => { const b = e.target.closest('[data-hop]'); if (b) setHops(+b.dataset.hop); });
   const sv = $('#gvsave'), sq = $('#gvsparql');

@@ -4692,6 +4692,9 @@ async def g_gview(G):
         await browser.close()
 
 
+GVV_ROWS_JS = "() => [...document.querySelectorAll('.wb-menu.vis [data-vk]')].map((b) => [b.querySelector('.gv-vo').textContent || (b.querySelector('.gv-vo i') ? '' : '?'), b.querySelector('.t').textContent, b.classList.contains('on')])"
+GVV_LIST_JS = "() => { const l = document.querySelector('.wb-menu.vis .wb-ml'), r = [...l.querySelectorAll('[data-vk]')]; const mo = document.querySelector('.wb-menu.vis [data-more]'); return { n: r.length, foot: document.querySelector('.gv-vft span').textContent, scroll: l.scrollHeight > l.clientHeight + 4, more: !mo.hidden, first: r[0] && r[0].querySelector('.gv-vo').textContent, last: r.length ? r[r.length - 1].querySelector('.t').textContent : '' }; }"
+GVV_SEED_JS = "(us) => { const L = JSON.parse(sessionStorage.getItem('quadra.gvlog')); const old = Array.from({ length: 300 }, (_, i) => ({ k: 'seed' + i, seg: 9000, iri: us[i % 3], mode: 'b', hops: 2, v: null, n: 'Visited ' + String(i).padStart(4, '0') })); L.log = old.concat(L.log); sessionStorage.setItem('quadra.gvlog', JSON.stringify(L)); }"
 GVN_JS = "(a) => (" + GV_IDLE + ")() && Object.entries(a).every(([k, v]) => window.__gv[k] === v)"
 
 
@@ -4763,6 +4766,47 @@ async def g_gvnav(G):
             await pg.wait_for_function("(t) => document.querySelector('#gvat').textContent === t", arg=at0)
             await pg.wait_for_function(GV_IDLE)
             check("v" not in qs(pg.url) and (await gv_st(pg))["focus"] == R, f"gvnav: Back restores the version {pg.url}")
+            rows = lambda: pg.evaluate(GVV_ROWS_JS)
+            await pg.click(".gv-vis")
+            await pg.wait_for_selector(".wb-menu.vis [data-vk]")
+            vr = await rows()
+            check([r[0] for r in vr] == ["+1", "", "-1", "-2"] and [r[2] for r in vr] == [False, True, False, False], f"gvnav: Visited lists the trail newest first with offsets {vr}")
+            check(await pg.get_attribute(".gv-vis", "aria-expanded") == "true", "gvnav: Visited button shows open")
+            await to(lambda: pg.click(".wb-menu.vis [data-vk] >> nth=3"), "Visited jumps back two", focus=GV_F, mode="a", hops=1)
+            check(await pg.locator(".wb-menu.vis").count() == 0, "gvnav: Visited closes after a pick")
+            check(await pg.is_disabled(".gv-nb[data-nav='-1']") and not await pg.is_disabled(".gv-nb[data-nav='1']"), "gvnav: Back disabled at the start of the trail")
+            await to(lambda: pg.click(".gv-nb[data-nav='1']"), "Forward button", focus=GV_STEP, mode="a")
+            await to(lambda: pg.click(".gv-nb[data-nav='-1']"), "Back button", focus=GV_F, mode="a")
+            await pg.evaluate(GVV_SEED_JS, [GV_F, GV_STEP, R])
+            await pg.click(".gv-vis")
+            await pg.wait_for_selector(".wb-menu.vis [data-vk]")
+            vl = await pg.evaluate(GVV_LIST_JS)
+            check(vl["n"] == 50 and vl["foot"] == "1–50 of 304" and vl["scroll"] and vl["more"], f"gvnav: a long trail pages 50 at a time and scrolls {vl}")
+            check(vl["first"] == "+3" and vl["last"].startswith("Visited 02"), f"gvnav: newest entries first {vl}")
+            await pg.click(".wb-menu.vis [data-more]")
+            vl = await pg.evaluate(GVV_LIST_JS)
+            check(vl["n"] == 100 and vl["foot"] == "1–100 of 304", f"gvnav: More adds a page {vl}")
+            await pg.fill(".wb-menu.vis input", "visited 01")
+            vl = await pg.evaluate(GVV_LIST_JS)
+            check(vl["foot"] == "1–50 of 100" and vl["last"].startswith("Visited 01"), f"gvnav: Filter narrows the trail {vl}")
+            await to(lambda: pg.click(".wb-menu.vis [data-vk] >> nth=0"), "Visited reopens an older trail entry", focus=GV_STEP, mode="b", hops=2)
+            await to(back, "Back after an older trail entry", focus=GV_F, mode="a", hops=1)
+            await pg.set_viewport_size({"width": 390, "height": 844})
+            await pg.wait_for_function("() => innerWidth === 390 && document.querySelector('.gv-ntop .gv-vis')")
+            await pg.wait_for_function(GV_IDLE)
+            await pg.click(".gv-vis")
+            await pg.wait_for_selector(".wb-menu.vis [data-vk]")
+            fit = await pg.evaluate("() => { const b = document.querySelector('.wb-menu.vis').getBoundingClientRect(); return [b.left >= 0 && b.right <= innerWidth && b.bottom <= innerHeight, document.documentElement.scrollWidth <= innerWidth]; }")
+            check(all(fit), f"gvnav: Visited fits at 390px {fit}")
+            await pg.keyboard.press("Escape")
+            for m in ("b", "c"):
+                await to(lambda: pg.click(f".gv-modes [data-mode={m}]"), f"mode {m} at 390px", mode=m)
+                check(await pg.is_visible(".gv-vis") and await pg.is_visible(".gv-nb[data-nav='-1']"), f"gvnav: history controls in mode {m} at 390px")
+            await pg.set_viewport_size({"width": 1440, "height": 900})
+            await pg.wait_for_function("() => innerWidth === 1440")
+            for m in ("b", "a"):
+                await to(lambda: pg.click(f".gv-modes [data-mode={m}]"), f"mode {m} at 1440px", mode=m)
+                check(await pg.is_visible(".gv-vis"), f"gvnav: history controls in mode {m} at 1440px")
             check(not errs, f"gvnav: no page errors {errs[:3]}")
         finally:
             await ctx.close()
