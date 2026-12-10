@@ -929,7 +929,7 @@ const SEEDS = { pilot: [FIXTURE_CONFIG, "pilot/fixture"], dgs_fw: ["examples/two
 const TEAM_GROUPS = ["ontology", "graphs", "catalog", "federate", "teamui", "wb", "teammcp", "pin", "deploy", "vector"];
 const BULK_GROUPS = ["bulk", "stream"];
 const QUERY_GROUPS = ["qvalid", "qacl", "qfilter"];
-const QPERF_GROUPS = ["qperf"];
+const QPERF_GROUPS = ["qperf", "qjoin"];
 
 function walk(d) {
   const out = [];
@@ -8491,7 +8491,7 @@ async function qp_seed_sync(db, schema) {
     await c.execute("select setval('quad_seq', (select max(id) from quad_head))");
     await c.execute("select setval('version_seq', %(v)s)", a);
     await c.execute("delete from pred_stats");
-    await c.execute("insert into pred_stats (p, part_group, n, ns, no) select p, 0, count(*), count(distinct s), count(distinct o) from quad_head group by p");
+    await c.execute("insert into pred_stats (p, part_group, n, ns, no, nd) select p, 0, count(*), count(distinct s), count(distinct o), 0 from quad_head group by p");
     for (const tb of ["term", "graph", "graph_meta", "quad_head", "quad_hist", "pred_stats", "version"]) await c.execute(`analyze ${tb}`);
     return [(await c.one("select count(*) from graph_meta where starts_with(iri, 'urn:x:g/')"))[0], lib];
   });
@@ -8575,6 +8575,64 @@ async function g_qperf(Q) {
   }
 }
 
+async function g_qjoin(Q) {
+  const T = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", L = "http://www.w3.org/2000/01/rdf-schema#label";
+  const S = `${QP_KB}T-777/i1`, ST = (g, j) => `${QP_KB}status/S${(g + j) % 8}`;
+  const fwd = `SELECT ?s ?st WHERE { ?s <${L}> "Ticket 777 item 1" . ?s a <${QP_KB}Ticket> . ?s <${QP_KB}status> ?st }`;
+  const rev = `SELECT ?s ?st WHERE { ?s a <${QP_KB}Ticket> . ?s <${QP_KB}status> ?st . ?s <${L}> "Ticket 777 item 1" }`;
+  const want = [[S, ST(777, 1)]];
+  const probe = async (db, q, tag) => {
+    const sql = splitlines((await Q.sql(q)).trim()).at(-1) ?? "";
+    const plan = (await db.one("explain (format json) " + sql))[0][0]["Plan"];
+    const scans = [...qp_plan_nodes(plan)].filter((x) => x["Relation Name"] === "quad_head").map((x) => `${x["Node Type"]}:${x["Index Name"] ?? ""}`);
+    const t = [];
+    for (const _ of range(3)) t.push((await db.one("explain (analyze, format json) " + sql))[0][0]["Execution Time"]);
+    check(scans.length >= 3 && scans.every((x) => /^Index (Only )?Scan:quad_head_(spo|pos)$/.test(x)) && Math.min(...t) < 5,
+      `qjoin: ${tag} probes quad_head by index for every pattern in ${Math.min(...t).toFixed(2)} ms ${pyrepr(scans)}`);
+    return sql;
+  };
+  await with_db(Q.db, { autocommit: true }, async (db) => {
+    await db.execute(`set search_path = ${Q.schema}, ${Q.lib}`);
+    await db.execute("set join_collapse_limit = 1");
+    const sql = await probe(db, rev, "a star written selective-last");
+    check(/from quad_head q\d+ cross join quad_head q\d+ cross join quad_head q\d+ where/.test(sql) && !sql.includes("select distinct x.") && !/select distinct q/.test(sql),
+      `qjoin: patterns without duplicate triples join quad_head directly ${sql.slice(-400)}`);
+  });
+  let [st, a] = await Q.sel(fwd), [, b] = await Q.sel(rev);
+  check(st === 200 && eq(a, want) && eq(b, want), `qjoin: both pattern orders answer the same row ${pyrepr(a)} ${pyrepr(b)}`);
+  const f = path.join(Q.dir, "dup.nt");
+  write(f, `<${S}> <${T}> <${QP_KB}Ticket> .\n<${S}> <${QP_KB}status> <${ST(777, 1)}> .\n`);
+  const ld = await Q.cli("load", f, "--graph", "urn:x:g/T-778");
+  check(ld.returncode === 0, `qjoin: load a copy of two triples into a second graph ${ld.stdout.slice(-200)} ${ld.stderr.slice(-200)}`);
+  await with_db(Q.db, { autocommit: true }, async (db) => {
+    await db.execute(`set search_path = ${Q.schema}, ${Q.lib}`);
+    await db.execute("set join_collapse_limit = 1");
+    const nd = Object.fromEntries(await db.all("select t.lex, ps.nd from pred_stats ps join term t on t.id = ps.p"));
+    check(String(nd[T]) === "1" && String(nd[L]) === "0", `qjoin: pred_stats counts the copied triples ${pyrepr(nd)}`);
+    const sql = await probe(db, rev, "a star with copied triples");
+    check(sql.includes("lateral (select distinct x.s, x.p, x.o from quad_head x where x.g in (select id from sp_acl) and x.s = q"),
+      `qjoin: a pattern with copied triples dedupes per probe ${sql.slice(-500)}`);
+  });
+  [, a] = await Q.sel(fwd);
+  [, b] = await Q.sel(rev);
+  check(eq(a, want) && eq(b, want), `qjoin: a triple in two graphs answers once ${pyrepr(a)} ${pyrepr(b)}`);
+  let n2 = 0;
+  for (let g = 1; g <= QP_G + 1; g++) for (let j = 0; j < QP_NS; j++) n2 += (g + j) % 8 === 2 ? 1 : 0;
+  const K = QP_KB, cases = [
+    ["COUNT over a join", `SELECT (COUNT(*) AS ?n) WHERE { ?s a <${K}Ticket> . ?s <${K}status> <${K}status/S2> }`, [[String(n2)]]],
+    ["OPTIONAL group", `SELECT ?s ?t WHERE { ?s <${L}> "Ticket 777 item 1" OPTIONAL { ?s a ?t . ?s <${K}status> ?x } }`, [[S, K + "Ticket"]]],
+    ["MINUS group", `SELECT ?s WHERE { VALUES ?l { "Ticket 777 item 0" "Ticket 777 item 1" "Ticket 777 item 2" } ?s <${L}> ?l MINUS { ?s a <${K}Ticket> . ?s <${K}status> <${ST(777, 1)}> } }`,
+      [[`${K}T-777/i0`], [`${K}T-777/i2`]]],
+    ["subquery with LIMIT", `SELECT ?s ?t WHERE { { SELECT ?s ?t WHERE { ?s <${L}> "Ticket 777 item 1" . ?s a ?t } LIMIT 5 } }`, [[S, K + "Ticket"]]],
+    ["GROUP BY", `SELECT ?t (COUNT(?s) AS ?n) WHERE { ?s <${L}> ?l . ?s a ?t . ?s <${K}status> <${ST(777, 1)}> FILTER(STRSTARTS(?l, "Ticket 777 ")) } GROUP BY ?t`, [[K + "Ticket", "1"]]],
+    ["two FROM graphs", `SELECT ?t ?x FROM <urn:x:g/T-777> FROM <urn:x:g/T-778> WHERE { <${S}> a ?t . <${S}> <${K}status> ?x }`, [[K + "Ticket", ST(777, 1)]]],
+  ];
+  for (const [tag, q, w] of cases) {
+    const [s2, r] = await Q.sel(q);
+    check(s2 === 200 && eq(r, w), `qjoin: ${tag} sees each triple once ${s2} ${pyrepr(r).slice(0, 300)}`);
+  }
+}
+
 async function run_qperf(groups, db, port) {
   const Q = new Query(db, port, "pilot_qperf", "qperf", srv_config);
 
@@ -8585,13 +8643,16 @@ async function run_qperf(groups, db, port) {
     let t = mono();
     await Q.start({}, seed);
     console.log(`qperf setup ${(mono() - t).toFixed(1)}s, server ${Q.base}`);
-    t = mono();
-    try {
-      await g_qperf(Q);
-    } catch (e) {
-      check(false, `group qperf raised ${errmsg(e)}`);
+    for (const [g, fn] of [["qperf", g_qperf], ["qjoin", g_qjoin]]) {
+      if (!groups.includes(g)) continue;
+      t = mono();
+      try {
+        await fn(Q);
+      } catch (e) {
+        check(false, `group ${g} raised ${errmsg(e)}`);
+      }
+      console.log(`group ${g} ${(mono() - t).toFixed(1)}s`);
     }
-    console.log(`group qperf ${(mono() - t).toFixed(1)}s`);
   } finally {
     await Q.close();
   }
@@ -10388,7 +10449,8 @@ options:
   if (vgroups.length) runners.push(guard("vec", run_vec(vgroups, a.db, a.port + 300)));
   const qgroups = groups.filter((g) => QUERY_GROUPS.includes(g));
   if (qgroups.length) runners.push(guard("query", run_query(qgroups, a.db, a.port + 400)));
-  if (groups.includes("qperf")) runners.push(guard("qperf", run_qperf(["qperf"], a.db, a.port + 1100)));
+  const qpg = groups.filter((g) => QPERF_GROUPS.includes(g));
+  if (qpg.length) runners.push(guard("qperf", run_qperf(qpg, a.db, a.port + 1100)));
   const agroups = groups.filter((g) => AUTH_GROUPS.includes(g));
   if (agroups.length) runners.push(guard("auth", run_auth(agroups, a.db, a.port + 700)));
   const ggroups = groups.filter((g) => GV_GROUPS.includes(g));

@@ -38,7 +38,7 @@ int quadra_plan_compile(quadra_conn *c, const void *qv, const quadra_query_opts 
   spg_opts so;
   spg_opts_init(&so);
   so.as_of = o->as_of;
-  so.fixed_order = 1;
+  so.fixed_order = 0;
   so.base = o->base && *o->base ? o->base : 0;
   so.union_default = o->union_default;
   so.allow_sql = o->allow_sql;

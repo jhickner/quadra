@@ -169,10 +169,30 @@ static const char *dedupe(spm_quad *m, long long pid) {
   return m->as_of < 0 && m->host->pdup && !m->host->pdup(m->host->ctx, pid) ? "" : "distinct ";
 }
 
-static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, long long pid) {
+static void dflt_in(spm_quad *m, spc_sb *b, const char *col) {
+  if (m->dflt_rel) {
+    spc_sb_appendf(b, "%s in " ACL_IN, col);
+    return;
+  }
+  spc_sb_appendf(b, "%s in (", col);
+  idlist(b, m->dflt, m->ndflt);
+  spc_sb_appendall(b, ")");
+  acl_cond(m, b, col);
+}
+
+static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, long long pid, int flat) {
   spm_quad *m = Q(c);
   char *src = spm_quad_scan_src(c, m);
   if (!src) return 0;
+  if (!g && flat && (m->dflt_rel || m->ndflt > 1)) {
+    char col[32];
+    snprintf(col, sizeof col, "%s.g", q);
+    spc_sb_appendf(from, "%s %s", src, q);
+    spc_sb_appendall(where, " and ");
+    dflt_in(m, where, col);
+    spc_free(src);
+    return 1;
+  }
   if (!g) {
     if (m->dflt_rel) {
       spc_sb_appendf(from, "(select %sx.s, x.p, x.o, 0::bigint as g from %s x where x.g in " ACL_IN ") %s", dedupe(m, pid), src, q);
@@ -280,7 +300,7 @@ static void sqlstr(spc_sb *b, const char *s) {
   spc_sb_appendall(b, "'");
 }
 
-static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, long long pid);
+static int scan(spc *c, const sp_node *g, const char *q, spc_sb *from, spc_sb *where, long long *gid, long long pid, int flat);
 
 static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
   for (const char *p = kn->tpl; *p;) {
@@ -304,7 +324,7 @@ static void knn_sql(spc *c, spc_sb *b, const knn_t *kn, const sp_node *g) {
       char q[24];
       snprintf(q, sizeof q, "kv%d", ++c->al);
       spc_sb_appendall(where, "true");
-      scan(c, g, q, from, where, &gid, -1);
+      scan(c, g, q, from, where, &gid, -1, 0);
       char *fs = spc_fin(c, from), *ws = spc_fin(c, where);
       spc_sb_appendf(b, "exists (select 1 from %s where %s and %s.s = %.*s offset 0)", fs ? fs : "", ws ? ws : "false", q, (int)(e - p - 5), p + 5);
       spc_free(fs);
@@ -432,17 +452,42 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
   static const char *const pos[3] = {"s", "p", "o"};
   char gfirst[32] = {0};
   long long gid = -3;
+  spm_quad *m = Q(c);
+  int multi = !g && (m->dflt_rel || m->ndflt > 1);
+  double est = 1;
   for (int i = 0; i < nt && !c->rc; i++) {
     const sp_node *t = n->kids[ord[i]];
     char q[24];
     snprintf(q, sizeof q, "q%d", ++c->al);
     if (i) spc_sb_appendall(from, " cross join ");
     const knn_t *kt = kn && kn[ord[i]].tpl ? &kn[ord[i]] : 0;
+    long long pid = t->kids[1]->type == SP_N_IRI ? lookup(c, t->kids[1]) : -1;
+    int mode = 0;
+    if (multi && !kt) {
+      double rows = 0, ns = 1, no = 1, full, per;
+      if (!(t->kids[1]->type == SP_N_IRI && pid < 0)) m->host->pstat(m->host->ctx, pid, &rows, &ns, &no);
+      int kc[3], kb[3];
+      for (int k = 0; k < 3; k += 2) {
+        const sp_node *x = t->kids[k];
+        int v = x->type == SP_N_VAR || x->type == SP_N_BNODE ? spc_var_id(c, x) : -1;
+        kc[k] = v < 0;
+        kb[k] = kc[k] || (v < cap && first[v]);
+      }
+      full = rows / (kc[0] && ns > 1 ? ns : 1) / (kc[2] && no > 1 ? no : 1);
+      per = rows / (kb[0] && ns > 1 ? ns : 1) / (kb[2] && no > 1 ? no : 1);
+      mode = !*dedupe(m, pid) ? 1 : i && est * per < full ? 2 : 0;
+      est = i ? est * per : per;
+      if (est < 1) est = 1;
+    }
+    spc_sb *lw = 0;
     if (kt) {
       spc_sb_appendall(from, "(");
       knn_sql(c, from, kt, g);
       spc_sb_appendf(from, ") %s", q);
-    } else if (!scan(c, g, q, from, where, &gid, t->kids[1]->type == SP_N_IRI ? lookup(c, t->kids[1]) : -1)) break;
+    } else if (mode == 2) {
+      lw = spc_sb_new();
+      dflt_in(m, lw, "x.g");
+    } else if (!scan(c, g, q, from, where, &gid, pid, mode == 1)) break;
     if (g && !kt) {
       if (!gfirst[0]) snprintf(gfirst, sizeof gfirst, "%s.g", q);
       else spc_sb_appendf(where, " and %s.g = %s", q, gfirst);
@@ -469,13 +514,22 @@ static spc_rel *bgp(spc *c, const sp_node *n, const sp_node *g, knn_t *kn) {
           spc_rel_add(c, r, v, 0);
           const char *in[2] = {first[v], 0};
           spc_corr(c, where, v, in, 0);
+        } else if (lw && strncmp(first[v], col, strlen(q) + 1)) {
+          spc_sb_appendf(lw, " and x.%s = %s", pos[k], first[v]);
         } else {
           spc_sb_appendf(where, " and %s = %s", col, first[v]);
         }
       } else {
         long long id = lookup(c, x);
-        spc_sb_appendf(where, " and %s = %lld", col, id);
+        if (lw) spc_sb_appendf(lw, " and x.%s = %lld", pos[k], id);
+        else spc_sb_appendf(where, " and %s = %lld", col, id);
       }
+    }
+    if (lw) {
+      char *ls = spc_fin(c, lw), *src = spm_quad_scan_src(c, m);
+      spc_sb_appendf(from, "lateral (select distinct x.s, x.p, x.o from %s x where %s) %s", src ? src : "quad_head", ls ? ls : "false", q);
+      spc_free(ls);
+      spc_free(src);
     }
   }
   spc_sb *b = spc_sb_new();
@@ -524,7 +578,7 @@ static void pair_src(spc *c, spc_sb *b, const char *cols, const char *pcond, con
   spc_sb *from = spc_sb_new(), *where = spc_sb_new();
   long long gid = -3;
   spc_sb_appendall(where, "true");
-  scan(c, g, "x", from, where, &gid, pid);
+  scan(c, g, "x", from, where, &gid, pid, 0);
   if (pcond) spc_sb_appendf(where, " and %s", pcond);
   if (ss) spc_sb_appendf(where, " and x.s = %lld", lookup(c, ss));
   if (so) spc_sb_appendf(where, " and x.o = %lld", lookup(c, so));

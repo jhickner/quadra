@@ -184,9 +184,20 @@ void pgc_init(pgc *c, PGconn *db) {
 
 static int pstat(pgc *c, long long p, double *n, double *ns, double *no) {
   if (!c->ps_loaded) {
-    PGresult *r = dbq(c, "select coalesce(sum(n), 0) from pred_stats");
+    PGresult *r = dbq(c, "select p, sum(n), max(ns), max(no) from pred_stats group by p");
     if (!r) return 0;
-    c->ps_total = atof(PQgetvalue(r, 0, 0));
+    c->nps = c->cps = PQntuples(r);
+    c->ps_p = realloc(c->ps_p, sizeof *c->ps_p * (size_t)(c->cps + 1));
+    c->ps_n = realloc(c->ps_n, sizeof *c->ps_n * (size_t)(c->cps + 1));
+    c->ps_s = realloc(c->ps_s, sizeof *c->ps_s * (size_t)(c->cps + 1));
+    c->ps_o = realloc(c->ps_o, sizeof *c->ps_o * (size_t)(c->cps + 1));
+    c->ps_total = 0;
+    for (int i = 0; i < c->nps; i++) {
+      c->ps_p[i] = atoll(PQgetvalue(r, i, 0));
+      c->ps_total += c->ps_n[i] = atof(PQgetvalue(r, i, 1));
+      c->ps_s[i] = atof(PQgetvalue(r, i, 2));
+      c->ps_o[i] = atof(PQgetvalue(r, i, 3));
+    }
     PQclear(r);
     c->ps_loaded = 1;
   }
@@ -200,21 +211,7 @@ static int pstat(pgc *c, long long p, double *n, double *ns, double *no) {
       *n = c->ps_n[i], *ns = c->ps_s[i], *no = c->ps_o[i];
       return 1;
     }
-  PGresult *r = dbq(c, pfmt(c, "select coalesce(sum(n), 0), coalesce(max(ns), 1), coalesce(max(no), 1) from pred_stats where p = %lld", p));
-  if (!r) return 0;
-  if (c->nps == c->cps) {
-    c->cps = c->cps ? c->cps * 2 : 16;
-    c->ps_p = realloc(c->ps_p, sizeof *c->ps_p * (size_t)c->cps);
-    c->ps_n = realloc(c->ps_n, sizeof *c->ps_n * (size_t)c->cps);
-    c->ps_s = realloc(c->ps_s, sizeof *c->ps_s * (size_t)c->cps);
-    c->ps_o = realloc(c->ps_o, sizeof *c->ps_o * (size_t)c->cps);
-  }
-  c->ps_p[c->nps] = p;
-  *n = c->ps_n[c->nps] = atof(PQgetvalue(r, 0, 0));
-  *ns = c->ps_s[c->nps] = atof(PQgetvalue(r, 0, 1));
-  *no = c->ps_o[c->nps] = atof(PQgetvalue(r, 0, 2));
-  c->nps++;
-  PQclear(r);
+  *n = 0, *ns = *no = 1;
   return 1;
 }
 
