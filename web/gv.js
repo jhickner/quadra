@@ -26,6 +26,7 @@ const IC = {
   next: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5.5 3l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   clock: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M7 4v3.2l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
   down: '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.8L5 6.3l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  x: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
   arrow: '<svg width="22" height="8" viewBox="0 0 22 8" aria-hidden="true"><path d="M1 4h18M16 1l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>',
 };
 
@@ -112,7 +113,7 @@ function swatch(u, cls) {
   return `<i class="gv-sw ${l.shape}${cls ? ' ' + cls : ''}" style="--c:var(${l.color})"></i>`;
 }
 
-const DEF = { mode: 'a', focus: null, sel: null, hops: 1, dir: 'both', pred: {}, cls: {}, gr: {}, trail: [], exp: [], more: {}, cols: [], hidden: [], sort: 'deg' };
+const DEF = { mode: 'a', focus: null, sel: null, hops: 1, dir: 'both', pred: {}, cls: {}, clsAll: true, gr: {}, trail: [], exp: [], more: {}, cols: [], hidden: [], sort: 'deg' };
 function loadS() { return Object.assign({}, DEF, readJ(KEY) || {}); }
 function save() { writeJ(KEY, V.S); }
 
@@ -126,7 +127,7 @@ function put(k, fn) {
   }
   return V.cache.get(k);
 }
-function memo(key, fn) { return put(key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.gr]), fn); }
+function memo(key, fn) { return put(key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.clsAll, V.S.gr]), fn); }
 function memo0(key, fn) { return put(key + '|' + (ver() || ''), fn); }
 function newGen() {
   const old = V.ac;
@@ -152,7 +153,16 @@ function busyUi() {
 
 const offCls = () => Object.keys(V.S.cls).filter((k) => V.S.cls[k] === false);
 const offGr = () => Object.keys(V.S.gr).filter((k) => V.S.gr[k] === false);
-const filtered = () => offCls().length > 0 || offGr().length > 0;
+const onCls = () => Object.keys(V.S.cls).filter((k) => V.S.cls[k] === true);
+const clsQ = () => V.S.clsAll === false ? { cls_on: onCls(), cls_inv: 1 } : { cls_off: offCls() };
+const filtered = () => V.S.clsAll === false || offCls().length > 0 || offGr().length > 0;
+function clsOn(u) { const S = V.S; return S.clsAll === false ? S.cls[u] === true : S.cls[u] !== false; }
+function toggleCls(u) {
+  const S = V.S, on = clsOn(u);
+  if (S.clsAll === false) { if (on) delete S.cls[u]; else S.cls[u] = true; } else if (on) S.cls[u] = false; else delete S.cls[u];
+  save(); render();
+}
+function allCls(on) { V.S.cls = {}; V.S.clsAll = on; save(); render(); }
 
 function gq(path, params, signal) {
   const u = new URLSearchParams();
@@ -214,7 +224,7 @@ function nb(u, g, off, size, opt = {}) {
   const sort = g.n > BIG ? 'name' : (opt.sort || 'deg');
   const ex = opt.excl || [];
   return memo(`nb ${u} ${g.key} ${off} ${size} ${sort} ${text} ${ex.join(' ')}`, async () => {
-    const r = await gq('nb', { iri: u, p: g.p, dir: g.dir, off, size, sort, text, ex, cls_off: offCls(), gr_off: offGr() });
+    const r = await gq('nb', { iri: u, p: g.p, dir: g.dir, off, size, sort, text, ex, ...clsQ(), gr_off: offGr() });
     const rows = (r.rows || []).map((row) => rowNode(row.x, row.cls, { deg: row.deg != null ? +row.deg : null, key: g.key, pq: g.pq, dir: g.dir }));
     return { rows, total: filtered() || text ? r.total : g.n, sort };
   });
@@ -224,7 +234,7 @@ function nb2(u, limit, ex) {
   const off = Object.entries(V.S.pred).filter(([, v]) => v === 'off').map(([k]) => k.slice(k.indexOf(' ') + 1));
   const d = V.S.dir;
   return memo(`nb2 ${u} ${limit} ${d} ${off.join(' ')} ${(ex || []).join(' ')}`, async () => {
-    const r = await gq('nb', { iri: u, dir: d, size: limit, ex: ex || [], pred_off: off, cls_off: offCls(), gr_off: offGr() });
+    const r = await gq('nb', { iri: u, dir: d, size: limit, ex: ex || [], pred_off: off, ...clsQ(), gr_off: offGr() });
     return (r.rows || []).map((row) => rowNode(row.x, row.cls, { key: row.dir + ' ' + row.p.iri, pq: row.p.qname || qname(row.p.iri), dir: row.dir }));
   });
 }
@@ -496,7 +506,7 @@ function bindTop() {
       const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
       if (e.altKey && !typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); if (e.key === 'ArrowLeft') history.back(); else history.forward(); return; }
       if (e.key === 'Enter' && !typing && !e.altKey && !(e.target.closest && e.target.closest('button, a, [data-rz]'))) { const u = V.S.sel; if (u && u !== V.S.focus && !u.startsWith('chip:')) { e.preventDefault(); setFocus(u); return; } }
-      if (e.key === 'Escape') { closeMenu(); const r = V.el.querySelector('.gv-res.drop'); if (r) r.classList.add('hidden'); }
+      if (e.key === 'Escape') { closeMenu(); if (V.tp && V.tp.open) tpToggle(false); const r = V.el.querySelector('.gv-res.drop'); if (r) r.classList.add('hidden'); }
     });
     document.addEventListener('click', (e) => {
       if (!V || !V.menu || V.menu.contains(e.target)) return;
@@ -754,7 +764,7 @@ function snapshot() {
   const S = V.S;
   const m = V.model;
   return {
-    mode: S.mode, focus: S.focus, sel: S.sel, hops: S.hops, dir: S.dir, pred: Object.assign({}, S.pred), cls: Object.assign({}, S.cls), gr: Object.assign({}, S.gr), exp: S.exp.slice(), cols: S.cols.map((c) => Object.assign({}, c)),
+    mode: S.mode, focus: S.focus, sel: S.sel, hops: S.hops, dir: S.dir, pred: Object.assign({}, S.pred), cls: Object.assign({}, S.cls), clsAll: S.clsAll !== false, gr: Object.assign({}, S.gr), exp: S.exp.slice(), cols: S.cols.map((c) => Object.assign({}, c)),
     drawn: m ? [...m.nodes.keys()] : [], groups: m ? m.groups.map((g) => ({ key: g.key, pq: g.pq, n: g.n, state: g.state, shown: g.nodes ? g.nodes.length : 0, rest: g.rest })) : [],
     seq: V.seq,
   };
@@ -777,6 +787,7 @@ async function render() {
     else if (S.mode === 'b') { $('#gvstage').querySelectorAll('svg').forEach((x) => x.remove()); $('#gvstage').insertAdjacentHTML('afterbegin', '<svg class="gv-ring"><g class="vp"><circle class="gv-r2" r="310"/><circle class="gv-r1" r="190"/></g></svg>'); V.ring = ringPan($('#gvstage').querySelector('svg'), 400); countText(); }
     else { $('#gvcols').innerHTML = ''; }
     if (S.mode !== 'c') drawRail(V.model);
+    drawLegend(E);
     $$('[data-hn]').forEach((x) => { x.textContent = '0'; });
     if (V.spend) V.spend.then(done); else done();
     return;
@@ -791,12 +802,14 @@ async function render() {
       body.innerHTML = layoutHtml();
       bindLayout();
       drawCols(cols);
+      drawLegend(cols[0] && cols[0].f);
     } else {
       const m = await model();
       if (my !== V.rseq) return;
       V.model = m;
       body.innerHTML = layoutHtml();
       bindLayout();
+      drawLegend(m.f);
       if (S.mode === 'a') drawA(m); else drawB(m);
       drawRail(m);
     }
@@ -856,7 +869,7 @@ function layoutHtml() {
       <div class="gv-card gv-bs">${nw ? `<div class="gv-nrow">${navHtml()}${searchHtml(false)}</div>` : `${searchHtml(false)}<div class="gv-nrow">${navHtml()}${crumbs()}</div>`}<div class="gv-hops" id="gvhops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on' : ''}"><span>${h === 1 ? '1 hop' : nw ? h : h + ' hops'}</span><b class="mono" data-hn="${h}">${hopText(h)}</b></button>`).join('')}</div></div>
       <div class="gv-card gv-sectors${nw ? ' gv-sht' : ''}" id="gvrail"></div>
       ${nw ? '<aside class="gv-card gv-panel gv-sht" id="gvpanel" hidden></aside>' : `<div class="gv-pw">${rzHtml('p')}<aside class="gv-card gv-panel" id="gvpanel" hidden></aside></div>`}
-      ${nw ? '' : '<div class="gv-card gv-zbar"><span class="mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div>'}
+      ${nw ? '' : '<div class="gv-bbar"><div class="gv-card gv-zbar"><span class="mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div></div>'}
     </div>`;
   }
   return `<div class="gv-c">
@@ -947,10 +960,9 @@ function railSections(m) {
   const vis = g.filter((x) => x.state !== 'off').length;
   const hopsHtml = `<div class="gv-hrow"><span class="gv-lab">Hops</span><div class="gv-seg mono" data-seg="hops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on acc' : ''}">${h}</button>`).join('')}</div><div class="gv-seg" data-seg="dir">${[['out', 'Out'], ['in', 'In'], ['both', 'Both']].map(([k, l]) => `<button data-dir="${k}" class="${S.dir === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
   const predHtml = `<div class="gv-sec"><div class="gv-sh"><span>Predicates</span><span class="mono">${n(g.length)}</span></div>${g.map((x) => `<button class="gv-row ${x.state}" data-pred="${esc(x.key)}" aria-pressed="${x.state === 'show'}" title="${esc(x.dir + ' ' + x.pq)}"><i class="gv-box${x.state === 'show' ? ' on' : ''}"></i><span class="nm mono">${x.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${brk(x.pq)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
-  const clsHtml = `<div class="gv-sec"><div class="gv-sh"><span>Classes</span><span class="mono">${n(f.classes.length)}</span></div>${f.classes.map((c) => `<button class="gv-row${S.cls[c.iri] === false ? ' off' : ''}" data-cls="${esc(c.iri)}" aria-pressed="${S.cls[c.iri] !== false}">${swatch(c.iri)}<span class="nm">${esc(c.name)}</span><span class="n mono">${n(c.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
   const on = f.graphs.filter((x) => S.gr[x.iri] !== false).length;
   const grHtml = `<div class="gv-sec"><div class="gv-sh"><span>Named graphs</span><span class="mono">${n(f.graphs.length)} of <span data-gtot>${n(V.graphs.length)}</span></span></div>${f.graphs.map((x) => `<button class="gv-row${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}"><i class="gv-box${S.gr[x.iri] !== false ? ' on' : ''}"></i><span class="nm mono">${esc(x.key)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
-  return { hopsHtml, predHtml, clsHtml, grHtml, vis, on };
+  return { hopsHtml, predHtml, grHtml, vis, on };
 }
 
 function bindFilters(el) {
@@ -968,8 +980,6 @@ function bindFilters(el) {
       else S.pred[g.key] = st === 'show' ? (g.n > DENSE ? 'count' : 'off') : 'show';
       save(); render(); return;
     }
-    const c = e.target.closest('[data-cls]');
-    if (c) { if (S.cls[c.dataset.cls] === false) delete S.cls[c.dataset.cls]; else S.cls[c.dataset.cls] = false; save(); render(); return; }
     const g = e.target.closest('[data-gr]');
     if (g) { if (S.gr[g.dataset.gr] === false) delete S.gr[g.dataset.gr]; else S.gr[g.dataset.gr] = false; save(); render(); return; }
     const st = e.target.closest('[data-state]');
@@ -990,10 +1000,9 @@ function drawRail(m) {
   const host = $('#gvrail');
   const R = railSections(m);
   if (S.mode === 'a') {
-    if (!narrow()) { host.innerHTML = R.hopsHtml + R.predHtml + R.clsHtml + R.grHtml; bindFilters(host); return; }
+    if (!narrow()) { host.innerHTML = R.hopsHtml + R.predHtml + R.grHtml; bindFilters(host); return; }
     const fc = $('#gvfchips');
-    const cOn = m.f.classes.filter((c) => S.cls[c.iri] !== false).length;
-    fc.innerHTML = `<button class="gv-fc acc" data-sheet="hops">${S.hops} hop${S.hops > 1 ? 's' : ''}</button><button class="gv-fc" data-sheet="pred">Predicates <b class="mono">${R.vis}/${m.groups.length}</b></button><button class="gv-fc" data-sheet="cls">Classes <b class="mono">${cOn}/${m.f.classes.length}</b></button><button class="gv-fc" data-sheet="gr">Graphs <b class="mono">${R.on}</b></button>`;
+    fc.innerHTML = `<button class="gv-fc acc" data-sheet="hops">${S.hops} hop${S.hops > 1 ? 's' : ''}</button><button class="gv-fc" data-sheet="pred">Predicates <b class="mono">${R.vis}/${m.groups.length}</b></button><button class="gv-fc" data-sheet="gr">Graphs <b class="mono">${R.on}</b></button>`;
     fc.addEventListener('click', (e) => { const b = e.target.closest('[data-sheet]'); if (b) openSheet(b.dataset.sheet); });
     if (V.sheet) openSheet(V.sheet);
     return;
@@ -1010,6 +1019,162 @@ function drawRail(m) {
   const hd = host.querySelector('[data-handle]');
   host.classList.toggle('min', narrow() && V.secMin !== false);
   if (hd) hd.addEventListener('click', () => { V.secMin = !host.classList.contains('min'); host.classList.toggle('min', V.secMin); sheetPad(); });
+}
+
+const LEGMAX = 40;
+const tpSize = () => narrow() ? 10 : 14;
+function tpS() {
+  if (!V.tp) V.tp = { open: false, text: '', sort: 'count', page: 0, res: null, resK: '', all: null, allV: null, cache: new Map(), view: [] };
+  const T = V.tp;
+  if (T.allV !== (ver() || '')) { T.all = null; T.allV = ver() || ''; }
+  return T;
+}
+const tpKey = () => { const T = tpS(); return [ver() || '', T.text, T.sort, T.page, tpSize()].join('|'); };
+function tpFetch(text, sort, page) {
+  const T = tpS(), size = tpSize(), k = [ver() || '', text, sort, page, size].join('|');
+  if (!T.cache.has(k)) {
+    const q = { text, sort, off: String(page * size), size: String(size) };
+    if (ver()) q.version = String(ver());
+    const p = C.api('/api/graph/classes?' + new URLSearchParams(q));
+    p.catch(() => T.cache.delete(k));
+    T.cache.set(k, p);
+  }
+  return T.cache.get(k);
+}
+
+function drawLegend(f) {
+  const host = $('.gv-canvas') || $('.gv-bbar') || $('.gv-b') || $('.gv-cbody');
+  if (!host) return;
+  const T = tpS(), nw = narrow();
+  const cl = (f && f.classes) || [];
+  T.view = cl;
+  const on = cl.filter((c) => clsOn(c.iri)).length;
+  const rest = Math.max(0, cl.length - LEGMAX);
+  const chips = cl.slice(0, LEGMAX).map((c) => { const o = clsOn(c.iri); return `<button class="gv-lc${o ? '' : ' off'}" data-tcls="${esc(c.iri)}" aria-pressed="${o}" title="${esc(c.name)}">${swatch(c.iri)}<span class="nm mono">${esc(c.name)}</span><span class="n mono">${n(c.n)}</span></button>`; }).join('');
+  const el = document.createElement('div');
+  el.className = 'gv-leg';
+  el.id = 'gvleg';
+  el.innerHTML = nw
+    ? `<button class="gv-lega" data-topen aria-expanded="${T.open}">Types <b class="mono">${on}/${cl.length}</b></button><div class="gv-legc">${chips}${rest ? `<button class="gv-legm mono" data-topen data-more="${rest}">+${n(rest)}</button>` : ''}</div>`
+    : `<span class="gv-legl">Types</span><div class="gv-legc">${chips}<button class="gv-legm mono" data-topen data-more="${rest}" hidden>+${n(rest)}</button></div><button class="gv-lega" data-topen aria-expanded="${T.open}">All types <b class="mono" data-tall>${T.all == null ? '' : n(T.all)}</b></button>`;
+  if (host.classList.contains('gv-bbar')) host.prepend(el); else host.appendChild(el);
+  el.addEventListener('click', (e) => {
+    const c = e.target.closest('[data-tcls]');
+    if (c) { toggleCls(c.dataset.tcls); return; }
+    if (e.target.closest('[data-topen]')) { e.stopPropagation(); tpToggle(!T.open || !!e.target.closest('.gv-legm')); }
+  });
+  if (!nw) { legFit(el); new ResizeObserver(() => { if (el.isConnected) legFit(el); }).observe(el); }
+  if (T.all == null) {
+    el.dataset.pend = '';
+    const v0 = T.allV;
+    tpFetch('', 'count', 0).then((r) => { if (T.allV === v0) T.all = r.all; }, () => {}).then(() => {
+      delete el.dataset.pend;
+      if (!el.isConnected) return;
+      const b = el.querySelector('[data-tall]');
+      if (b && T.all != null) { b.textContent = n(T.all); legFit(el); }
+      const tp = $('#gvtp');
+      if (tp) tpFill(tp);
+      done();
+    });
+  }
+  tpDraw();
+}
+
+function legFit(el) {
+  const box = el.querySelector('.gv-legc'), more = box && box.querySelector('.gv-legm');
+  if (!more || narrow()) return;
+  const cs = [...box.querySelectorAll('.gv-lc')], rest = +more.dataset.more || 0;
+  cs.forEach((c) => { c.hidden = false; });
+  more.hidden = !rest;
+  const over = () => box.scrollWidth > box.clientWidth + 1;
+  let hid = 0;
+  if (over()) { more.hidden = false; for (let i = cs.length - 1; i >= 0 && over(); i--) { cs[i].hidden = true; hid++; } }
+  more.textContent = '+' + n(rest + hid);
+  more.hidden = rest + hid === 0;
+  if (V.tp && V.tp.open) { const tp = $('#gvtp'); if (tp) tpPos(tp); }
+}
+
+function tpToggle(open) {
+  const T = tpS();
+  T.open = open;
+  $$('#gvleg .gv-lega').forEach((b) => b.setAttribute('aria-expanded', String(open)));
+  tpDraw();
+  if (open) { const i = $('#gvtp [data-tfilter]'); if (i && !narrow()) i.focus({ preventScroll: true }); }
+  done();
+}
+
+function tpDraw() {
+  const old = $('#gvtp');
+  if (old) old.remove();
+  const T = tpS(), body = $('#gvbody');
+  if (!T.open || !body) return;
+  const el = document.createElement('div');
+  el.className = 'gv-tp';
+  el.id = 'gvtp';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', 'All types');
+  el.innerHTML = `<div class="gv-tph"><span class="gv-tpt">${narrow() ? 'Types' : 'All types'}</span><label class="gv-tpf">${IC.search(12)}<input placeholder="Filter types" value="${esc(T.text)}" autocomplete="off" spellcheck="false" aria-label="Filter types" data-tfilter></label><div class="gv-seg">${[['count', 'Count'], ['name', 'A–Z']].map(([k, l]) => `<button data-ts="${k}" class="${T.sort === k ? 'on' : ''}">${l}</button>`).join('')}</div><button class="gv-tpx" data-tclose aria-label="Close">${IC.x}</button></div>`
+    + `<div class="gv-tps"><span class="mono" data-tsum></span><span class="gv-dsp"></span><button class="gv-tpa" data-tall-on>Show all</button><span class="gv-tpd">·</span><button class="gv-tpa" data-tall-off>Hide all</button></div>`
+    + `<div class="gv-tpl" data-tl></div><div class="gv-tpft"><span class="mono" data-tft></span><span class="gv-pgs"><button class="wb-pg step" data-tpg="-1" aria-label="Previous page">‹</button><button class="wb-pg step" data-tpg="1" aria-label="Next page">›</button></span></div>`;
+  body.appendChild(el);
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const c = e.target.closest('[data-tcls]');
+    if (c) { toggleCls(c.dataset.tcls); return; }
+    const s = e.target.closest('[data-ts]');
+    if (s) { T.sort = s.dataset.ts; T.page = 0; el.querySelectorAll('[data-ts]').forEach((b) => b.classList.toggle('on', b === s)); tpLoad(el); return; }
+    const pg = e.target.closest('[data-tpg]');
+    if (pg && !pg.disabled) { T.page = Math.max(0, T.page + +pg.dataset.tpg); tpLoad(el); return; }
+    if (e.target.closest('[data-tclose]')) { tpToggle(false); return; }
+    if (e.target.closest('[data-tall-on]')) { allCls(true); return; }
+    if (e.target.closest('[data-tall-off]')) allCls(false);
+  });
+  const inp = el.querySelector('[data-tfilter]');
+  let t = null;
+  inp.addEventListener('input', () => { clearTimeout(t); el.dataset.pend = ''; t = setTimeout(() => { T.text = inp.value.trim(); T.page = 0; tpLoad(el); }, 150); });
+  tpFill(el);
+  tpPos(el);
+  if (T.resK !== tpKey()) tpLoad(el);
+}
+
+function tpPos(el) {
+  const leg = $('#gvleg'), body = $('#gvbody');
+  if (narrow() || !leg || !body) { el.style.right = el.style.bottom = el.style.width = el.style.maxHeight = ''; return; }
+  const br = body.getBoundingClientRect(), lr = leg.getBoundingClientRect();
+  el.style.right = Math.max(8, br.right - lr.right) + 'px';
+  el.style.bottom = Math.round(br.bottom - lr.top + 8) + 'px';
+  el.style.width = Math.min(580, Math.round(lr.right - br.left - 8)) + 'px';
+  el.style.maxHeight = Math.max(200, Math.round(lr.top - br.top - 16)) + 'px';
+}
+
+function tpFill(el) {
+  const T = tpS(), r = T.resK === tpKey() ? T.res : null;
+  const view = T.view || [], on = view.filter((c) => clsOn(c.iri)).length;
+  const all = r ? r.all : T.all;
+  el.querySelector('[data-tsum]').textContent = `${n(on)} of ${n(view.length)} in view shown` + (all != null && !narrow() ? ` · ${n(Math.max(0, all - view.length))} not in view` : '');
+  const list = el.querySelector('[data-tl]');
+  if (r && r.err) list.innerHTML = `<div class="wb-err mono">${esc(r.err)}</div>`;
+  else if (r) list.innerHTML = r.rows.map((x) => { const c = x.c, o = clsOn(c.iri); return `<button class="gv-tr${o ? '' : ' off'}" data-tcls="${esc(c.iri)}" aria-pressed="${o}" title="${esc(c.qname || c.iri)}"><i class="gv-box${o ? ' on' : ''}"></i>${swatch(c.iri)}<span class="nm mono">${esc(nameOf(c))}</span><span class="n mono">${n(x.n)}</span></button>`; }).join('') || '<div class="wb-none">0</div>';
+  const size = tpSize(), tot = r && !r.err ? r.total : 0, a = tot ? T.page * size + 1 : 0, b = r && !r.err ? T.page * size + r.rows.length : 0;
+  el.querySelector('[data-tft]').textContent = r ? `${a ? n(a) + '–' + n(b) : 0} of ${n(tot)}` : '';
+  el.querySelector('[data-tpg="-1"]').disabled = T.page <= 0;
+  el.querySelector('[data-tpg="1"]').disabled = !r || b >= tot;
+}
+
+function tpLoad(el) {
+  const T = tpS(), k = tpKey();
+  el.dataset.pend = '';
+  tpFetch(T.text, T.sort, T.page).catch((e) => ({ err: e.message || String(e), rows: [], total: 0 })).then((r) => {
+    if (tpKey() !== k) return;
+    if (!r.err && T.page > 0 && T.page * tpSize() >= r.total) { T.page = Math.max(0, Math.ceil(r.total / tpSize()) - 1); tpLoad(el); return; }
+    T.res = r;
+    T.resK = k;
+    if (!r.err && r.all != null) T.all = r.all;
+    if (!el.isConnected) return;
+    delete el.dataset.pend;
+    tpFill(el);
+    done();
+  });
 }
 
 function gmenu(anchor, grs) {
@@ -1030,7 +1195,7 @@ function openSheet(k) {
   if (!sh || !V.model) return;
   V.sheet = k;
   const R = railSections(V.model);
-  const body = { hops: R.hopsHtml, pred: R.predHtml, cls: R.clsHtml, gr: R.grHtml }[k];
+  const body = { hops: R.hopsHtml, pred: R.predHtml, gr: R.grHtml }[k];
   sh.innerHTML = `<div class="gv-shh"><button class="gv-handle" data-close aria-label="Close"></button></div><div class="gv-shb">${body}</div>`;
   sh.classList.remove('hidden');
   sh.querySelector('[data-close]').addEventListener('click', () => { V.sheet = null; sh.classList.add('hidden'); done(); });
@@ -1176,7 +1341,9 @@ function ringAvail(svg) {
   const p = side('#gvpanel');
   if (p && p[0] > W / 2 && p[0] - 8 - l >= W * 0.45) r = p[0] - 8;
   if (r - l < W * 0.4) { l = 0; r = W; }
-  return { av: Math.max(120, Math.min(r - l, H - 40)), cx: (l + r) / 2, cy: H / 2 + 10 };
+  const lg = document.querySelector('#gvleg'), lb = lg && lg.getBoundingClientRect();
+  const hb = lb && lb.width ? Math.max(H * 0.6, Math.min(H, lb.top - sb.top - 4)) : H;
+  return { av: Math.max(120, Math.min(r - l, hb - 40)), cx: (l + r) / 2, cy: hb / 2 + 10 };
 }
 
 function drawB(m) {

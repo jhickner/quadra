@@ -4012,13 +4012,13 @@ def gv_data(d):
     return files
 
 
-GV_GROUPS = ["gview", "gvnav"]
+GV_GROUPS = ["gview", "gvnav", "gvtype"]
 GV_SIZES = [(1440, 900), (1024, 768), (390, 844)]
 GV_F = GV_M + "feature-a"
 GV_STEP = GV_C + "clk_ramp_step"
 GV_HOOD = {"in https://example.org/fw/affects": GV_TICKETS, "out http://www.w3.org/2000/01/rdf-schema#seeAlso": 41,
            "out https://example.org/fw/implementedBy": len(GV_FNS), "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1}
-GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
+GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend], #gvleg[data-pend], #gvtp[data-pend]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))"
 GV_K = lambda d, p: f"{d} {p}"
 
 
@@ -4142,7 +4142,7 @@ async def gv_select(pg, mode, iri):
         await gv_do(pg, lambda: pg.click(f".gv-ci[data-pick='{iri}']"))
 
 
-GV_FIT_JS = """() => { const r = document.documentElement; const over = [...document.querySelectorAll('.gv *')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && (b.right > innerWidth + 1 || b.left < -1) && !e.closest('.gv-cols, .gv-path, .gv-fchips, .gv-stage, .gv-res'); }).map((e) => typeof e.className === 'string' ? e.className : e.tagName).slice(0, 5); return { sw: r.scrollWidth, w: innerWidth, over }; }"""
+GV_FIT_JS = """() => { const r = document.documentElement; const over = [...document.querySelectorAll('.gv *')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && (b.right > innerWidth + 1 || b.left < -1) && !e.closest('.gv-cols, .gv-path, .gv-fchips, .gv-stage, .gv-res, .gv-legc'); }).map((e) => typeof e.className === 'string' ? e.className : e.tagName).slice(0, 5); return { sw: r.scrollWidth, w: innerWidth, over }; }"""
 
 
 async def g_gv_mode(browser, G, mode, theme, w, h, step_edges):
@@ -4345,7 +4345,7 @@ async def g_gv_flow(browser, G):
         await gv_do(pg, lambda: pg.click("#gvrail [data-hop='2']"))
         st = await gv_st(pg)
         check(st["hops"] == 2 and len(st["drawn"]) > n1, f"gview flow: 2 hops adds second-hop nodes {n1} -> {len(st['drawn'])}")
-        await gv_do(pg, lambda: pg.click(f"#gvrail [data-cls='{GV_FW}Function']"))
+        await gv_do(pg, lambda: pg.click(f"#gvleg [data-tcls='{GV_FW}Function']"))
         st = await gv_st(pg)
         fns = [u for u in st["drawn"] if u.startswith(GV_C)]
         check(st["cls"].get(GV_FW + "Function") is False and not fns, f"gview flow: turning a class off hides its nodes {fns[:3]}")
@@ -4361,7 +4361,7 @@ async def g_gv_flow(browser, G):
         s2 = await gv_st(pg)
         check(s2["mode"] == "c" and s2["cls"] == st["cls"] and s2["focus"] == GV_F, f"gview flow: mode and filters persist across reload {s2['mode']} {s2['cls']}")
         await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=a]"))
-        await gv_do(pg, lambda: pg.click(f"#gvrail [data-cls='{GV_FW}Function']"))
+        await gv_do(pg, lambda: pg.click(f"#gvleg [data-tcls='{GV_FW}Function']"))
         await gv_do(pg, lambda: pg.click("#gvrail [data-dir='both']"))
         await gv_do(pg, lambda: pg.click("#gvrail [data-hop='1']"))
         st = await gv_st(pg)
@@ -4519,7 +4519,7 @@ async def g_gv_empty(browser, G, w, h):
                 check(hops == ["0", "0", "0"], f"{tag}: hop chips read 0 {hops}")
             if m == "a" and w >= 820:
                 sh = await pg.eval_on_selector_all("#gvrail .gv-sh", "els => els.map((e) => [...e.children].map((c) => c.textContent.trim()).join(' '))")
-                check(sh[0] == "Predicates 0" and sh[1] == "Classes 0" and sh[2].startswith("Named graphs 0 of"), f"{tag}: rail sections count 0 {sh}")
+                check(sh[0] == "Predicates 0" and sh[1].startswith("Named graphs 0 of"), f"{tag}: rail sections count 0 {sh}")
             if await pg.locator(".gv-search input").count():
                 await gv_do(pg, lambda: pg.fill(".gv-search input", "clk"))
                 check("0 matches" in await pg.inner_text(".gv-res"), f"{tag} {m}: search finds 0 matches")
@@ -4813,6 +4813,152 @@ async def g_gvnav(G):
             await browser.close()
 
 
+GVT_LEG_JS = "() => { const l = document.querySelector('#gvleg'); if (!l) return null; const cs = [...l.querySelectorAll('.gv-lc')]; const m = l.querySelector('.gv-legm'); return { chips: cs.map((c) => [c.dataset.tcls, c.getAttribute('aria-pressed') === 'true', +c.querySelector('.n').textContent.replace(/,/g, ''), !c.hidden]), more: m && !m.hidden ? +m.textContent.replace(/[^0-9]/g, '') : 0, all: (l.querySelector('[data-tall]') || {}).textContent || '', btn: l.querySelector('.gv-lega').textContent.trim(), fits: l.querySelector('.gv-legc').scrollWidth <= l.querySelector('.gv-legc').clientWidth + 1 || innerWidth < 820, rect: l.getBoundingClientRect().toJSON() }; }"
+GVT_TP_JS = "() => { const t = document.querySelector('#gvtp'); if (!t) return null; return { rows: [...t.querySelectorAll('.gv-tr')].map((r) => [r.dataset.tcls, r.getAttribute('aria-pressed') === 'true', +r.querySelector('.n').textContent.replace(/,/g, '')]), sum: t.querySelector('[data-tsum]').textContent, foot: t.querySelector('[data-tft]').textContent, next: !t.querySelector('[data-tpg=\"1\"]').disabled, prev: !t.querySelector('[data-tpg=\"-1\"]').disabled, rect: t.getBoundingClientRect().toJSON(), vw: innerWidth, vh: innerHeight }; }"
+GVT_HIT_JS = "(sels) => { const l = document.querySelector('#gvleg').getBoundingClientRect(); return sels.map((s) => { const e = document.querySelector(s); if (!e) return false; const b = e.getBoundingClientRect(); return b.width > 0 && !(b.right <= l.left || l.right <= b.left || b.bottom <= l.top || l.bottom <= b.top); }); }"
+
+
+async def g_gvtype(G):
+    from playwright.async_api import async_playwright
+    d = os.path.join(SHOTS, "gvtype")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    FN = GV_FW + "Function"
+    full = []
+    off = 0
+    while True:
+        r = await j(await G.c.get("/api/graph/classes", params={"size": 4, "off": off}))
+        full += r.get("rows", [])
+        off += 4
+        if off >= r.get("total", 0) or not r.get("rows"):
+            break
+    allc = r.get("all", -1)
+    check(len(full) == allc == r.get("total") and allc >= 10, f"gvtype: classes API pages through every class {len(full)} {allc}")
+    ns = [x["n"] for x in full]
+    check(ns == sorted(ns, reverse=True), f"gvtype: classes API sorts by count {ns}")
+    want = {}
+    for c in [x["c"]["iri"] for x in full]:
+        want[c] = await G.count(f"SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ ?s a <{c}> }}")
+    got = {x["c"]["iri"]: x["n"] for x in full}
+    check(got == want, f"gvtype: classes API counts match SPARQL {[(k, got[k], want[k]) for k in got if got[k] != want.get(k)][:4]}")
+    r = await j(await G.c.get("/api/graph/classes", params={"sort": "name", "size": 500}))
+    nm = [(x["c"].get("label") or x["c"]["qname"].split(":")[-1]).lower() for x in r["rows"]]
+    check(nm == sorted(nm), f"gvtype: classes API sorts by name {nm}")
+    r = await j(await G.c.get("/api/graph/classes", params={"text": "FUNC"}))
+    check([x["c"]["iri"] for x in r["rows"]] == [FN] and r["total"] == 1 and r["all"] == allc, f"gvtype: classes API filters by text {r}")
+    r = await j(await G.c.get("/api/graph/nb", params={"iri": GV_F, "p": GV_FW + "implementedBy", "dir": "out", "cls_inv": 1, "cls_on": GV_FW + "Module", "size": 50}))
+    check(r.get("total") == 0, f"gvtype: nb with cls_inv keeps only the listed classes {r.get('total')}")
+    r = await j(await G.c.get("/api/graph/nb", params={"iri": GV_F, "p": GV_FW + "implementedBy", "dir": "out", "cls_inv": 1, "cls_on": FN, "size": 50}))
+    check(r.get("total") == len(GV_FNS), f"gvtype: nb with cls_inv shows a listed class {r.get('total')}")
+    node = await j(await G.c.get("/api/graph/node", params={"iri": GV_F}))
+    view = {x["c"]["iri"]: x["n"] for x in node["classes"]}
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        ctx, pg, errs = await gv_ctx(browser, G.base, 1440, 900, "dark")
+        try:
+            leg = lambda: pg.evaluate(GVT_LEG_JS)
+            tp = lambda: pg.evaluate(GVT_TP_JS)
+            fns = lambda st: [u for u in st["drawn"] if u.startswith(GV_C)]
+            await gv_open(pg, G.base, "/graph?" + urllib.parse.urlencode({"iri": GV_F, "mode": "a"}))
+            L = await leg()
+            check({c[0]: c[2] for c in L["chips"]} == view and all(c[1] for c in L["chips"]), f"gvtype: legend lists the types in view with counts {L['chips']} {view}")
+            check(L["all"] == f"{allc:,}" and L["fits"], f"gvtype: All types shows the class total {L['all']}")
+            check(await pg.locator("#gvrail [data-cls]").count() == 0, "gvtype: the rail has no Classes list")
+            st0 = await gv_st(pg)
+            check(fns(st0), "gvtype: functions drawn before the filter")
+            await gv_do(pg, lambda: pg.click(f"#gvleg [data-tcls='{FN}']"))
+            st = await gv_st(pg)
+            L = await leg()
+            check(not fns(st) and st["cls"].get(FN) is False, f"gvtype: a legend chip hides its type on Canvas {fns(st)[:3]}")
+            check([c for c in L["chips"] if c[0] == FN][0][1] is False and await pg.locator(f"#gvleg .gv-lc.off[data-tcls='{FN}']").count() == 1, "gvtype: the hidden chip stays in the legend, off")
+            await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=b]"))
+            st = await gv_st(pg)
+            ring = await pg.eval_on_selector_all(".gv-ring [data-id]", "els => els.map((e) => e.dataset.id)")
+            check(not fns(st) and not [u for u in ring if u.startswith(GV_C)] and len(ring) > 1, f"gvtype: Rings drops the hidden type {[u for u in ring if u.startswith(GV_C)][:3]}")
+            hit = await pg.evaluate(GVT_HIT_JS, ["#gvrail", ".gv-zbar", ".gv-bs"])
+            check(not any(hit), f"gvtype: Rings legend clears the sectors, zoom and search cards {hit}")
+            await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=c]"))
+            await gv_do(pg, lambda: pg.click(f".gv-col [data-key='out {GV_FW}implementedBy']"))
+            pk = await pg.evaluate(GV_PICKS_JS)
+            check(pk and pk["picks"] == [] and pk["head"] == 0, f"gvtype: Columns drops the hidden type {pk}")
+            check(await pg.is_visible("#gvleg"), "gvtype: Columns shows the legend")
+            ft = await pg.evaluate("() => { const l = document.querySelector('#gvleg').getBoundingClientRect(); return [...document.querySelectorAll('.gv-colf')].every((f) => f.getBoundingClientRect().bottom <= l.top); }")
+            check(ft, "gvtype: Columns pagers sit above the legend")
+            await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=a]"))
+            await gv_do(pg, lambda: pg.click("#gvleg .gv-lega"))
+            T = await tp()
+            n0 = min(14, allc)
+            check(T and len(T["rows"]) == n0 and T["foot"] == f"1–{n0} of {allc}" and T["next"] == (allc > 14) and not T["prev"], f"gvtype: All types opens a paged list {T and (len(T['rows']), T['foot'], T['next'])}")
+            check(T["rect"]["left"] >= 0 and T["rect"]["right"] <= T["vw"] and T["rect"]["top"] >= 0 and T["rect"]["bottom"] <= L["rect"]["top"], f"gvtype: the panel opens above the legend inside the window {T['rect']}")
+            check([x[2] for x in T["rows"]] == ns[:n0] and dict((x[0], x[1]) for x in T["rows"]).get(FN, False) is False, f"gvtype: panel rows follow the count order and show Function off {T['rows'][:4]}")
+            vis_on = sum(1 for k in view if k != FN)
+            check(T["sum"] == f"{vis_on} of {len(view)} in view shown · {allc - len(view)} not in view", f"gvtype: panel summary counts {T['sum']}")
+            if allc > 14:
+                await gv_do(pg, lambda: pg.click("#gvtp [data-tpg='1']"))
+                T = await tp()
+                check(T["foot"] == f"15–{min(28, allc)} of {allc}" and T["prev"], f"gvtype: Next pages the list {T['foot']}")
+            await gv_do(pg, lambda: pg.click("#gvtp [data-ts=name]"))
+            T = await tp()
+            nmt = [x[0] for x in T["rows"]]
+            check(nmt == [x["c"]["iri"] for x in r0["rows"]][:len(nmt)] if (r0 := await j(await G.c.get("/api/graph/classes", params={"sort": "name", "size": 14}))) else False, f"gvtype: A–Z sorts the panel by name {nmt[:4]}")
+            await gv_do(pg, lambda: pg.fill("#gvtp [data-tfilter]", "func"))
+            T = await tp()
+            check([x[0] for x in T["rows"]] == [FN] and T["foot"] == "1–1 of 1", f"gvtype: the filter narrows the panel {T['rows']} {T['foot']}")
+            await gv_do(pg, lambda: pg.click(f"#gvtp [data-tcls='{FN}']"))
+            st = await gv_st(pg)
+            T = await tp()
+            check(fns(st) and FN not in st["cls"] and T and T["rows"][0][1], f"gvtype: a panel row turns the type back on and the panel stays open {T and T['rows']}")
+            await gv_do(pg, lambda: pg.click("#gvtp [data-tall-off]"))
+            st = await gv_st(pg)
+            L = await leg()
+            check(st["clsAll"] is False and st["drawn"] == [GV_F] and not any(c[1] for c in L["chips"]), f"gvtype: Hide all empties the neighbourhood {st['drawn'][:4]}")
+            await gv_do(pg, lambda: pg.click(f"#gvtp [data-tcls='{FN}']"))
+            st = await gv_st(pg)
+            others = [u for u in st["drawn"] if u != GV_F and not u.startswith(GV_C)]
+            check(fns(st) and not others, f"gvtype: after Hide all a single type comes back alone {others[:3]}")
+            await pg.reload()
+            await gv_wait(pg, 0)
+            st = await gv_st(pg)
+            check(st["clsAll"] is False and fns(st) and not [u for u in st["drawn"] if u != GV_F and not u.startswith(GV_C)], "gvtype: the filter survives a reload")
+            await gv_do(pg, lambda: pg.click("#gvleg .gv-lega"))
+            await gv_do(pg, lambda: pg.click("#gvtp [data-tall-on]"))
+            st = await gv_st(pg)
+            check(st["clsAll"] is True and st["cls"] == {} and sorted(st["drawn"]) == sorted(st0["drawn"]), f"gvtype: Show all restores every type {len(st['drawn'])} {len(st0['drawn'])}")
+            await pg.screenshot(path=os.path.join(d, "canvas-panel-1440.png"))
+            await gv_do(pg, lambda: pg.keyboard.press("Escape"))
+            check(await pg.locator("#gvtp").count() == 0, "gvtype: Escape closes the panel")
+            await pg.set_viewport_size({"width": 1024, "height": 768})
+            await pg.wait_for_function("() => innerWidth === 1024")
+            await gv_do(pg, lambda: pg.click(".gv-modes [data-mode=b]"))
+            L = await leg()
+            shown = sum(1 for c in L["chips"] if c[3])
+            check(L["fits"] and shown + L["more"] == len(view) and L["more"] > 0, f"gvtype: a narrow legend folds the rest into +N {shown} + {L['more']} of {len(view)}")
+            await gv_do(pg, lambda: pg.click("#gvleg .gv-legm"))
+            T = await tp()
+            check(T and T["rect"]["left"] >= 0 and T["rect"]["right"] <= T["vw"], f"gvtype: +N opens the panel inside the window {T and T['rect']}")
+            await pg.screenshot(path=os.path.join(d, "rings-1024.png"))
+            await gv_do(pg, lambda: pg.click("#gvtp [data-tclose]"))
+            await pg.set_viewport_size({"width": 390, "height": 844})
+            await pg.wait_for_function("() => innerWidth === 390")
+            for m in ("a", "b", "c"):
+                await gv_do(pg, lambda: pg.click(f".gv-modes [data-mode={m}]"))
+                L = await leg()
+                check(L and L["btn"] == f"Types {len(view)}/{len(view)}" and L["rect"]["left"] >= 0 and L["rect"]["right"] <= 390 and L["rect"]["bottom"] <= 844, f"gvtype: phone legend in mode {m} {L and (L['btn'], L['rect'])}")
+                fit = await pg.evaluate(GV_FIT_JS)
+                check(fit["sw"] <= fit["w"] and not fit["over"], f"gvtype: phone mode {m} has no overflow {fit}")
+            await gv_do(pg, lambda: pg.click("#gvleg .gv-lega"))
+            T = await tp()
+            check(T and T["rect"]["left"] == 0 and abs(T["rect"]["right"] - 390) < 1 and len(T["rows"]) == min(10, allc), f"gvtype: phone panel is a full-width sheet {T and (T['rect'], len(T['rows']))}")
+            await pg.screenshot(path=os.path.join(d, "phone-sheet.png"))
+            await gv_do(pg, lambda: pg.click("#gvtp [data-tclose]"))
+            check(await pg.locator("#gvtp").count() == 0, "gvtype: phone sheet closes")
+            check(not errs, f"gvtype: no page errors {errs[:3]}")
+        finally:
+            await ctx.close()
+            await browser.close()
+
+
 async def run_gview(groups, db, port):
     G = GView(db, port)
     try:
@@ -4821,7 +4967,7 @@ async def run_gview(groups, db, port):
         print(f"gview setup {time.monotonic() - t:.1f}s, server {G.base}, empty {G.ebase}", flush=True)
         for g in groups:
             t = time.monotonic()
-            await {"gview": g_gview, "gvnav": g_gvnav}[g](G)
+            await {"gview": g_gview, "gvnav": g_gvnav, "gvtype": g_gvtype}[g](G)
             print(f"group {g} {time.monotonic() - t:.1f}s", flush=True)
     finally:
         await G.close()
