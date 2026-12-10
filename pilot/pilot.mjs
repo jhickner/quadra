@@ -7452,6 +7452,7 @@ async function g_cutscale(db) {
     await run(["createdb", "-h", u.hostname, "-p", String(u.port), "-U", u.username || "onto", "onto_cutscale"], { check: true });
   }
   const seeded = (await have()) !== stamp;
+  MODE.cs_seeded = seeded;
   let validity = null;
   let t;
   let r;
@@ -9749,7 +9750,7 @@ options:
   if (groups.includes("cutscale")) {
     await solo("cutscale", () => g_cutscale(a.db));
     drop("cutscale");
-    if (!groups.length) return summary(mono() - t0, a.budget);
+    if (!groups.length) return summary(mono() - t0, a.budget + (MODE.cs_seeded ? 240 : 0));
   }
   process.env.PGGSSENCMODE ??= "disable";
   process.env.ONTO_ENGINES ??= "2";
@@ -9897,7 +9898,7 @@ options:
     for (const n of reports.slice(0, 3)) console.log(read(path.join(sdir, n)).slice(-2000));
   }
   const dt = mono() - t0;
-  const budget = a.budget + (seeded ? 60 : 0) + (MODE.ts_seeded ? 240 : 0) + (MODE.san ? 150 : 0) + (embed_task ? 20 : 0);
+  const budget = a.budget + (seeded ? 60 : 0) + (MODE.ts_seeded || MODE.cs_seeded ? 240 : 0) + (MODE.san ? 150 : 0) + (embed_task ? 20 : 0);
   console.log(`${PASSES[0]} passed, ${FAILS.length} failed, ${dt.toFixed(1)}s (budget ${budget.toFixed(0)}s)`);
   if (dt > budget) {
     console.log("FAIL over budget");
