@@ -308,6 +308,47 @@ create index if not exists graph_meta_iri on graph_meta (iri);
 create index if not exists graph_meta_keys on graph_meta using gin (keys);
 create or replace function quadra_hidden_gids(text[]) returns bigint[] language sql stable set enable_seqscan = off as $$ select coalesce(array_agg(gid), '{}') from graph_meta where keys && $1 $$;
 
+create table if not exists quadra_mclass (id smallint primary key, marking text not null unique);
+insert into quadra_mclass values (0, '') on conflict do nothing;
+create table if not exists quadra_gprefix (prefix text primary key, marking text not null);
+alter table graph add column if not exists mc smallint not null default -2;
+create index if not exists graph_vis on graph (id) include (mc);
+create index if not exists graph_mc on graph (mc, id);
+create or replace function quadra_gmc(bigint) returns smallint language sql stable set search_path from current as $$
+  select case when $1 = 0 then 0::smallint else coalesce(
+    (select coalesce(c.id, -1::smallint) from graph_meta m left join quadra_mclass c on c.marking = m.marking where m.gid = $1),
+    (select coalesce(c.id, -1::smallint) from term t join quadra_gprefix p on starts_with(t.lex, p.prefix) left join quadra_mclass c on c.marking = p.marking
+      where t.id = $1 and t.kind = 1 order by length(p.prefix) desc limit 1),
+    -1::smallint) end
+$$;
+create or replace function quadra_gmc_trg() returns trigger language plpgsql set search_path from current as $$
+begin
+  new.mc := quadra_gmc(new.id);
+  return new;
+end $$;
+drop trigger if exists graph_mc_ins on graph;
+create trigger graph_mc_ins before insert on graph for each row execute function quadra_gmc_trg();
+create or replace function quadra_meta_mc_trg() returns trigger language plpgsql set search_path from current as $$
+begin
+  if tg_op = 'INSERT' then
+    update graph g set mc = quadra_gmc(g.id) from (select distinct gid from nm) z where g.id = z.gid and g.mc <> quadra_gmc(g.id);
+  elsif tg_op = 'DELETE' then
+    update graph g set mc = quadra_gmc(g.id) from (select distinct gid from om) z where g.id = z.gid and g.mc <> quadra_gmc(g.id);
+  else
+    update graph g set mc = quadra_gmc(g.id) from (select gid from nm union select gid from om) z where g.id = z.gid and g.mc <> quadra_gmc(g.id);
+  end if;
+  return null;
+end $$;
+drop trigger if exists graph_meta_mc_ins on graph_meta;
+create trigger graph_meta_mc_ins after insert on graph_meta referencing new table as nm for each statement execute function quadra_meta_mc_trg();
+drop trigger if exists graph_meta_mc_upd on graph_meta;
+create trigger graph_meta_mc_upd after update on graph_meta referencing new table as nm old table as om for each statement execute function quadra_meta_mc_trg();
+drop trigger if exists graph_meta_mc_del on graph_meta;
+create trigger graph_meta_mc_del after delete on graph_meta referencing old table as om for each statement execute function quadra_meta_mc_trg();
+create or replace function quadra_mc_refresh() returns bigint language sql set search_path from current as $$
+  with u as (update graph g set mc = quadra_gmc(g.id) where g.mc <> quadra_gmc(g.id) returning 1) select count(*) from u
+$$;
+
 create table if not exists import_version (version bigint primary key);
 create index if not exists quad_head_added on quad_head (added_in);
 create index if not exists quad_hist_added on quad_hist (added_in);

@@ -748,7 +748,14 @@ qj *quadra_readable_gids(quadra_ctx *x, const qj *person) {
   if (x->gids && x->gids_who && !strcmp(x->gids_who, who)) return x->gids;
   if (person) {
     quadra_sync_graph_meta(x);
-    QJ_EACH(k, i, quadra_q(x, quadra_vis_sql(x, person), 0, 0)) qj_push(ids, qj_int(A_, qj_gi(i, "id", 0)));
+    const char *s = quadra_vis_ids(x, person);
+    for (const char *p = s + 1; *p && *p != '}';) {
+      char *e;
+      long long v = strtoll(p, &e, 10);
+      if (e == p) break;
+      qj_push(ids, qj_int(A_, v));
+      p = *e == ',' ? e + 1 : e;
+    }
     x->gids = ids;
     x->gids_who = who;
     return ids;
@@ -767,7 +774,7 @@ const char *quadra_vis_in(quadra_ctx *x, const qj *person) {
   if (x->vis_in && x->vis_in_who && !strcmp(x->vis_in_who, who)) return x->vis_in;
   quadra_sync_graphs(x);
   quadra_sync_graph_meta(x);
-  x->vis_in = quadra_printf(A_, "(%s)", quadra_vis_sql(x, person));
+  x->vis_in = quadra_printf(A_, "(%s)", quadra_vis_sql(x, person, quadra_wr(x), 0));
   x->vis_in_who = who;
   return x->vis_in;
 }
