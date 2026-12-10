@@ -1,7 +1,9 @@
 #include "federate.h"
 
 #include <ctype.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "http.h"
@@ -185,6 +187,41 @@ static const char *values_block(quadra_arena *a, qj *head, qj *rows) {
   return quadra_buf_take(&b, a);
 }
 
+typedef struct {
+  const char *ep, *query, *token;
+  int timeout_ms;
+  char *block, *fail;
+  long long rows;
+} call;
+
+static void *run_call(void *arg) {
+  call *c = arg;
+  quadra_arena a = {0};
+  const char *form = quadra_printf(&a, "query=%s", quadra_urlenc(&a, c->query));
+  qj *h = qj_obj(&a);
+  qj_set(h, "Accept", qj_str(&a, "application/sparql-results+json"));
+  if (c->token && *c->token) qj_set(h, "Authorization", qj_strf(&a, "Bearer %s", c->token));
+  quadra_http_resp r;
+  quadra_err he = {0};
+  const char *fail = 0;
+  qj *js = 0;
+  if (quadra_http_request(&a, "POST", c->ep, h, form, strlen(form), "application/x-www-form-urlencoded", c->timeout_ms, &r, &he)) fail = quadra_printf(&a, "SERVICE <%s>: %s", c->ep, he.msg);
+  else if (r.status >= 400) {
+    qj *ej = qj_parse(&a, r.body, r.len, &he);
+    const char *m = qj_gs(ej, "error") ? qj_gs(ej, "error") : r.body;
+    fail = quadra_printf(&a, "SERVICE <%s>: %.300s", c->ep, m ? m : "");
+  } else if (!(js = qj_parse(&a, r.body, r.len, &he))) fail = quadra_printf(&a, "SERVICE <%s>: JSONDecodeError: %s", c->ep, he.msg);
+  if (fail) c->fail = strdup(fail);
+  else {
+    qj *head = qj_path(js, "head.vars"), *rows = qj_path(js, "results.bindings");
+    c->rows = qj_len(rows);
+    c->block = strdup(values_block(&a, head, rows));
+  }
+  if ((fail && !c->fail) || (!fail && !c->block)) abort();
+  quadra_arena_reset(&a);
+  return 0;
+}
+
 const char *quadra_federate(quadra_arena *a, const char *text, const qj *allowed, const char *token, int timeout_ms, qj **used, quadra_err *e) {
   svc s[64];
   int n = find_services(a, text, s, 64, e);
@@ -193,54 +230,63 @@ const char *quadra_federate(quadra_arena *a, const char *text, const qj *allowed
   if (!n) return text;
   size_t pe = prologue_end(text);
   const char *pro = quadra_strndup(a, text, pe);
+  call *c = quadra_zalloc(a, sizeof *c * (size_t)n);
+  const char *stop = 0;
+  int at = n, ncall = 0;
+  for (int i = 0; i < n && at == n; i++) {
+    const char *ep = s[i].ep;
+    quadra_err pe2 = {0};
+    if (s[i].pname && !(ep = expand_pname(a, pro, ep, &pe2))) stop = quadra_strdup(a, pe2.msg), at = i;
+    else if (!qj_get(allowed, ep)) {
+      if (!s[i].silent) stop = quadra_printf(a, "SERVICE <%s> is not a catalog endpoint", ep), at = i;
+    } else {
+      c[i] = (call){ep, quadra_printf(a, "%sSELECT * WHERE {%s}", pro, s[i].body), token, timeout_ms, 0, 0, 0};
+      ncall++;
+    }
+  }
+  pthread_t th[64];
+  int started[64] = {0};
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 4 << 20);
+  for (int i = 0, k = 0; i < n; i++) {
+    if (!c[i].ep) continue;
+    if (++k < ncall && !pthread_create(&th[i], &attr, run_call, &c[i])) started[i] = 1;
+    else run_call(&c[i]);
+  }
+  pthread_attr_destroy(&attr);
+  for (int i = 0; i < n; i++)
+    if (started[i]) pthread_join(th[i], 0);
   quadra_buf out = {0};
   size_t last = 0;
-  for (int i = 0; i < n; i++) {
-    const char *ep = s[i].ep;
-    if (s[i].pname && !(ep = expand_pname(a, pro, ep, e))) goto bad;
+  const char *fail = 0;
+  for (int i = 0; i < n && !fail; i++) {
+    if (i == at) {
+      fail = stop;
+      break;
+    }
     quadra_buf_putn(&out, text + last, s[i].start - last);
     last = s[i].end;
-    if (!qj_get(allowed, ep)) {
-      if (s[i].silent) {
-        quadra_buf_put(&out, "{}");
-        continue;
-      }
-      quadra_fail(e, 400, "SERVICE <%s> is not a catalog endpoint", ep);
-      goto bad;
+    if (!c[i].ep || c[i].fail) {
+      if (c[i].fail && !s[i].silent) fail = quadra_strdup(a, c[i].fail);
+      else quadra_buf_put(&out, "{}");
+      continue;
     }
-    const char *q = quadra_printf(a, "%sSELECT * WHERE {%s}", pro, s[i].body);
-    const char *form = quadra_printf(a, "query=%s", quadra_urlenc(a, q));
-    qj *h = qj_obj(a);
-    qj_set(h, "Accept", qj_str(a, "application/sparql-results+json"));
-    if (token && *token) qj_set(h, "Authorization", qj_strf(a, "Bearer %s", token));
-    quadra_http_resp r;
-    quadra_err he = {0};
-    const char *fail = 0;
-    qj *js = 0;
-    if (quadra_http_request(a, "POST", ep, h, form, strlen(form), "application/x-www-form-urlencoded", timeout_ms, &r, &he)) fail = quadra_printf(a, "SERVICE <%s>: %s", ep, he.msg);
-    else if (r.status >= 400) {
-      qj *ej = qj_parse(a, r.body, r.len, &he);
-      const char *m = qj_gs(ej, "error") ? qj_gs(ej, "error") : r.body;
-      fail = quadra_printf(a, "SERVICE <%s>: %.300s", ep, m ? m : "");
-    } else if (!(js = qj_parse(a, r.body, r.len, &he))) fail = quadra_printf(a, "SERVICE <%s>: JSONDecodeError: %s", ep, he.msg);
-    if (fail) {
-      if (s[i].silent) {
-        quadra_buf_put(&out, "{}");
-        continue;
-      }
-      quadra_fail(e, 400, "%s", fail);
-      goto bad;
-    }
-    qj *head = qj_path(js, "head.vars"), *rows = qj_path(js, "results.bindings");
     qj *u = qj_obj(a);
-    qj_set(u, "endpoint", qj_str(a, ep));
-    qj_set(u, "rows", qj_int(a, qj_len(rows)));
+    qj_set(u, "endpoint", qj_str(a, c[i].ep));
+    qj_set(u, "rows", qj_int(a, c[i].rows));
     qj_push(*used, u);
-    quadra_buf_printf(&out, "{ %s }", values_block(a, head, rows));
+    quadra_buf_printf(&out, "{ %s }", c[i].block);
+  }
+  for (int i = 0; i < n; i++) {
+    free(c[i].block);
+    free(c[i].fail);
+  }
+  if (fail) {
+    quadra_buf_free(&out);
+    quadra_fail(e, 400, "%s", fail);
+    return 0;
   }
   quadra_buf_put(&out, text + last);
   return quadra_buf_take(&out, a);
-bad:
-  quadra_buf_free(&out);
-  return 0;
 }

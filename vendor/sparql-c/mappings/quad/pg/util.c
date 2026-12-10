@@ -153,56 +153,75 @@ static char *tkey(int k, const char *v, const char *dt, const char *lang) {
   return r;
 }
 
-static long long tc_get(pgc *c, const char *key) {
-  if (!c->ctc) return -1;
-  for (unsigned long long i = tkey_hash(key) & (unsigned long long)(c->ctc - 1);; i = (i + 1) & (unsigned long long)(c->ctc - 1)) {
-    if (!c->tc[i].key) return -1;
-    if (!strcmp(c->tc[i].key, key)) return c->tc[i].id;
+static long long tc_get(const tcache *t, const char *key) {
+  if (!t->cap) return -1;
+  for (unsigned long long i = tkey_hash(key) & (unsigned long long)(t->cap - 1);; i = (i + 1) & (unsigned long long)(t->cap - 1)) {
+    if (!t->t[i].key) return -1;
+    if (!strcmp(t->t[i].key, key)) return t->t[i].id;
   }
 }
 
-static void tc_free(pgc *c) {
-  for (int i = 0; i < c->ctc; i++) free(c->tc[i].key);
-  free(c->tc);
-  c->tc = 0;
-  c->ntc = c->ctc = 0;
+static void tc_free(tcache *t) {
+  for (int i = 0; i < t->cap; i++) free(t->t[i].key);
+  free(t->t);
+  memset(t, 0, sizeof *t);
 }
 
-static void tc_put(pgc *c, char *key, long long id) {
-  if (c->ntc >= 65536) tc_free(c);
-  if (2 * (c->ntc + 1) > c->ctc) {
-    int cap = c->ctc ? c->ctc * 2 : 256;
+static void tc_put(tcache *c, char *key, long long id) {
+  if (2 * (c->n + 1) > c->cap) {
+    int cap = c->cap ? c->cap * 2 : 256;
     tcent *t = xrealloc(0, sizeof *t * (size_t)cap);
     memset(t, 0, sizeof *t * (size_t)cap);
-    for (int i = 0; i < c->ctc; i++)
-      if (c->tc[i].key) {
-        unsigned long long j = tkey_hash(c->tc[i].key) & (unsigned long long)(cap - 1);
+    for (int i = 0; i < c->cap; i++)
+      if (c->t[i].key) {
+        unsigned long long j = tkey_hash(c->t[i].key) & (unsigned long long)(cap - 1);
         while (t[j].key) j = (j + 1) & (unsigned long long)(cap - 1);
-        t[j] = c->tc[i];
+        t[j] = c->t[i];
       }
-    free(c->tc);
-    c->tc = t;
-    c->ctc = cap;
+    free(c->t);
+    c->t = t;
+    c->cap = cap;
   }
-  unsigned long long j = tkey_hash(key) & (unsigned long long)(c->ctc - 1);
-  while (c->tc[j].key) j = (j + 1) & (unsigned long long)(c->ctc - 1);
-  c->tc[j] = (tcent){key, id};
-  c->ntc++;
+  unsigned long long j = tkey_hash(key) & (unsigned long long)(c->cap - 1);
+  while (c->t[j].key) j = (j + 1) & (unsigned long long)(c->cap - 1);
+  c->t[j] = (tcent){key, id};
+  c->n++;
+}
+
+static void tc_keep(pgc *c, char *key, long long id) {
+  if (c->tc.n >= 65536) tc_free(&c->tc);
+  tc_put(&c->tc, key, id);
+}
+
+static const cterm *const_get(const pgc *c, int k, const char *v, const char *dt, const char *lang) {
+  for (int i = 0; i < c->nconst; i++) {
+    const cterm *t = &c->consts[i];
+    if (t->k == k && !strcmp(t->v, v) && !strcmp(t->dt, dt) && !strcmp(t->lang, lang)) return t;
+  }
+  return 0;
 }
 
 long long term_lookup(pgc *c, int k, const char *v, const char *dt, const char *lang, int intern) {
   dt = dt ? dt : "";
   lang = lang ? lang : "";
-  for (int i = 0; i < c->nconst; i++) {
-    cterm *t = &c->consts[i];
-    if (t->k == k && !strcmp(t->v, v) && !strcmp(t->dt, dt) && !strcmp(t->lang, lang))
-      return t->id;
-  }
+  const cterm *ct = const_get(c, k, v, dt, lang);
+  if (ct) return ct->id;
   char *key = tkey(k, v, dt, lang);
-  long long id = tc_get(c, key);
+  long long id = tc_get(&c->cc, key);
+  if (id < 0) id = tc_get(&c->tc, key);
   if (id >= 0) {
     free(key);
     return id;
+  }
+  if (c->pf.n && (id = tc_get(&c->pf, key)) != -1) {
+    if (!intern) {
+      free(key);
+      return -1;
+    }
+    if (id >= 0) {
+      tc_put(&c->cc, key, id);
+      return id;
+    }
   }
   char ks[8];
   snprintf(ks, sizeof ks, "%d", k);
@@ -218,17 +237,121 @@ long long term_lookup(pgc *c, int k, const char *v, const char *dt, const char *
   id = PQntuples(r) && !PQgetisnull(r, 0, 0) ? atoll(PQgetvalue(r, 0, 0)) : -1;
   PQclear(r);
   if (id >= 0 && !intern) {
-    tc_put(c, key, id);
+    tc_keep(c, key, id);
     return id;
   }
-  free(key);
-  if (id < 0) return id;
-  if (c->nconst == c->cconst) {
-    c->cconst = c->cconst ? c->cconst * 2 : 32;
-    c->consts = xrealloc(c->consts, sizeof *c->consts * (size_t)c->cconst);
+  if (id < 0) {
+    free(key);
+    return id;
   }
-  c->consts[c->nconst++] = (cterm){k, pdup(c, v), pdup(c, dt), pdup(c, lang), id};
+  tc_put(&c->cc, key, id);
   return id;
+}
+
+typedef struct {
+  char **key;
+  int *k, *intern;
+  const char **v, **dt, **lang;
+  int n, cap;
+  tcache seen;
+} pflist;
+
+static void pf_add(pgc *c, pflist *l, const sp_node *n, int intern) {
+  int k;
+  const char *dt, *lang;
+  if (!n->s || !spd_pg_lit(n, &k, &dt, &lang) || const_get(c, k, n->s, dt, lang)) return;
+  char *key = tkey(k, n->s, dt, lang);
+  long long at;
+  if (tc_get(&c->cc, key) >= 0 || tc_get(&c->tc, key) >= 0) {
+    free(key);
+    return;
+  }
+  if ((at = tc_get(&l->seen, key)) >= 0) {
+    l->intern[at] |= intern;
+    free(key);
+    return;
+  }
+  if (l->n == l->cap) {
+    l->cap = l->cap ? l->cap * 2 : 64;
+    l->key = xrealloc(l->key, sizeof *l->key * (size_t)l->cap);
+    l->k = xrealloc(l->k, sizeof *l->k * (size_t)l->cap);
+    l->intern = xrealloc(l->intern, sizeof *l->intern * (size_t)l->cap);
+    l->v = xrealloc(l->v, sizeof *l->v * (size_t)l->cap);
+    l->dt = xrealloc(l->dt, sizeof *l->dt * (size_t)l->cap);
+    l->lang = xrealloc(l->lang, sizeof *l->lang * (size_t)l->cap);
+  }
+  l->key[l->n] = key, l->k[l->n] = k, l->intern[l->n] = intern, l->v[l->n] = n->s, l->dt[l->n] = dt, l->lang[l->n] = lang;
+  tc_put(&l->seen, key, l->n++);
+}
+
+static void pf_walk(pgc *c, pflist *l, const sp_node *n, int depth) {
+  if (!n || depth > 400) return;
+  if (n->type == SP_A_TABLE) {
+    for (int j = 1; j < n->nkids; j++)
+      for (int i = 0; n->kids[j] && i < n->kids[j]->nkids; i++)
+        if (n->kids[j]->kids[i]) pf_add(c, l, n->kids[j]->kids[i], 1);
+    return;
+  }
+  if (n->type == SP_N_IRI || n->type == SP_N_LIT) pf_add(c, l, n, 0);
+  if (n->sub) pf_walk(c, l, n->sub->algebra, depth + 1);
+  for (int i = 0; i < n->nkids; i++) pf_walk(c, l, n->kids[i], depth + 1);
+}
+
+static void arr_put(buf *b, int i, const char *s) {
+  bput(b, i ? ",\"" : "{\"");
+  for (; *s; s++) {
+    if (*s == '"' || *s == '\\') bputc(b, '\\');
+    bputc(b, *s);
+  }
+  bputc(b, '"');
+}
+
+void term_prefetch_end(pgc *c) { tc_free(&c->pf); }
+
+int term_prefetch(pgc *c, const sp_node *root) {
+  pflist l;
+  memset(&l, 0, sizeof l);
+  pf_walk(c, &l, root, 0);
+  int ok = 1;
+  if (l.n >= 2) {
+    buf a[5] = {{0}};
+    for (int i = 0; i < l.n; i++) {
+      bprintf(&a[0], "%c%d", i ? ',' : '{', l.k[i]);
+      arr_put(&a[1], i, l.v[i]);
+      arr_put(&a[2], i, l.dt[i]);
+      arr_put(&a[3], i, l.lang[i]);
+      bprintf(&a[4], "%c%c", i ? ',' : '{', l.intern[i] ? 't' : 'f');
+    }
+    for (int i = 0; i < 5; i++) bputc(&a[i], '}');
+    const char *vals[5] = {a[0].p, a[1].p, a[2].p, a[3].p, a[4].p};
+    PGresult *r = dbqp(c,
+                       "select x.id, case when x.id is null and x.i then sp_intern(row(x.k, x.v, x.dt, x.lang)::rt) end from (select u.*, "
+                       "(select t.id from term t where t.h = sp_hash(u.k, u.v, u.dt, u.lang)) id from unnest($1::int2[], $2::text[], $3::text[], $4::text[], $5::bool[]) "
+                       "u(k, v, dt, lang, i) offset 0) x",
+                       5, vals);
+    for (int i = 0; i < 5; i++) bfree(&a[i]);
+    if (!r) ok = 0;
+    for (int i = 0; ok && i < l.n && i < PQntuples(r); i++) {
+      if (!PQgetisnull(r, i, 0)) {
+        tc_keep(c, l.key[i], atoll(PQgetvalue(r, i, 0)));
+        l.key[i] = 0;
+        continue;
+      }
+      long long id = PQgetisnull(r, i, 1) ? -3 : atoll(PQgetvalue(r, i, 1));
+      tc_put(&c->pf, l.key[i], id < 0 ? -3 : id);
+      l.key[i] = 0;
+    }
+    if (r) PQclear(r);
+  }
+  for (int i = 0; i < l.n; i++) free(l.key[i]);
+  free(l.key);
+  free(l.k);
+  free(l.intern);
+  free(l.v);
+  free(l.dt);
+  free(l.lang);
+  free(l.seen.t);
+  return ok;
 }
 
 static long long h_lookup(void *ctx, int k, const char *v, const char *dt, const char *lang);
@@ -340,6 +463,8 @@ void pgc_clear(pgc *c) {
   free(c->consts);
   c->consts = 0;
   c->nconst = c->cconst = 0;
+  tc_free(&c->cc);
+  tc_free(&c->pf);
   spm_quad_clear(&c->q);
   c->q.as_of = -1;
   c->q.fixed_order = 0;
@@ -365,7 +490,7 @@ void pgc_flush(pgc *c) {
   c->pd_p = 0;
   c->pd_f = 0;
   c->npd = c->pd_loaded = c->pd_any = 0;
-  tc_free(c);
+  tc_free(&c->tc);
 }
 
 void pgc_reset(pgc *c) {

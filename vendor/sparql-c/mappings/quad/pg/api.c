@@ -310,6 +310,7 @@ int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
       goto done;
     }
   }
+  if (!term_prefetch(c, q->algebra)) goto done;
   if (spc_plan_query(&k, q, &p)) {
     pgc_spc_err(c, &k);
     goto done;
@@ -385,6 +386,7 @@ int spg_compile(spg *g, const sp_query *q, const spg_opts *o, spg_plan *out) {
     }
   ok = 1;
 done:
+  term_prefetch_end(c);
   c->q.ds_set = 0;
   c->q.dflt_rel = 0;
   spc_plan_free(&p);

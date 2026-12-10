@@ -705,12 +705,85 @@ static int wait_fd(int fd, int events, int ms) {
   return r > 0 ? 0 : -1;
 }
 
-int quadra_http_request(quadra_arena *a, const char *method, const char *url, const qj *headers, const char *body, size_t blen, const char *ctype, int timeout_ms,
-                        quadra_http_resp *out, quadra_err *e) {
-  memset(out, 0, sizeof *out);
-  char *host, *port, *path;
-  int tls;
-  if (parse_url(a, url, &host, &port, &path, &tls)) return quadra_fail(e, 400, "unsupported URL %s (http:// or https:// only)", url);
+typedef struct kconn {
+  char key[300];
+  int fd;
+  quadra_tls *t;
+  double last;
+  struct kconn *next;
+} kconn;
+
+static pthread_mutex_t kmu = PTHREAD_MUTEX_INITIALIZER;
+static kconn *kpool;
+static int nkpool;
+
+static kconn *kc_take(const char *key) {
+  kconn *got = 0, *dead = 0;
+  double now = quadra_now_ms();
+  pthread_mutex_lock(&kmu);
+  for (kconn **pp = &kpool; *pp;) {
+    kconn *k = *pp;
+    if (now - k->last > 20000) {
+      *pp = k->next;
+      nkpool--;
+      k->next = dead;
+      dead = k;
+      continue;
+    }
+    if (!got && !strcmp(k->key, key)) {
+      *pp = k->next;
+      nkpool--;
+      got = k;
+      continue;
+    }
+    pp = &k->next;
+  }
+  pthread_mutex_unlock(&kmu);
+  while (dead) {
+    kconn *n = dead->next;
+    quadra_tls_close(dead->t);
+    sock_close(dead->fd);
+    free(dead);
+    dead = n;
+  }
+  if (got) {
+    struct pollfd p = {got->fd, POLLIN, 0};
+    char c;
+    int bad = poll(&p, 1, 0) > 0 && (!got->t || (p.revents & (POLLHUP | POLLERR)) || recv(got->fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) <= 0);
+    if (bad) {
+      quadra_tls_close(got->t);
+      sock_close(got->fd);
+      free(got);
+      got = 0;
+    }
+  }
+  return got;
+}
+
+static void kc_give(const char *key, int fd, quadra_tls *t) {
+  kconn *k = calloc(1, sizeof *k);
+  int kept = 0;
+  if (k) {
+    snprintf(k->key, sizeof k->key, "%s", key);
+    k->fd = fd;
+    k->t = t;
+    k->last = quadra_now_ms();
+    pthread_mutex_lock(&kmu);
+    if (nkpool < 64) {
+      k->next = kpool;
+      kpool = k;
+      nkpool++;
+      kept = 1;
+    }
+    pthread_mutex_unlock(&kmu);
+  }
+  if (kept) return;
+  free(k);
+  quadra_tls_close(t);
+  sock_close(fd);
+}
+
+static int open_conn(const char *host, const char *port, int tls, int timeout_ms, int *fdp, quadra_tls **tp, quadra_err *e) {
   struct addrinfo hints = {0}, *ai = 0;
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -738,13 +811,141 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
   int one = 1;
   setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
+  int nd = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, SOCKOPT(&nd), sizeof nd);
   quadra_tls *t = 0;
   if (tls && !(t = quadra_tls_open(fd, host, timeout_ms, e))) {
     sock_close(fd);
     return -1;
   }
+  *fdp = fd;
+  *tp = t;
+  return 0;
+}
+
+static int chunked_end(const char *b, size_t n, size_t *end) {
+  size_t i = 0;
+  for (;;) {
+    const char *nl = memchr(b + i, '\n', n - i);
+    if (!nl) return 0;
+    char *x;
+    long long sz = strtoll(b + i, &x, 16);
+    i = (size_t)(nl - b) + 1;
+    if (sz <= 0) {
+      for (;;) {
+        const char *l = memchr(b + i, '\n', n - i);
+        if (!l) return 0;
+        size_t len = (size_t)(l - (b + i));
+        i = (size_t)(l - b) + 1;
+        if (len == 0 || (len == 1 && b[i - 2] == '\r')) {
+          *end = i;
+          return 1;
+        }
+      }
+    }
+    if (i + (size_t)sz + 2 > n) return 0;
+    i += (size_t)sz + 2;
+  }
+}
+
+static int frame_of(const char *hd, size_t hn, const char *method, long long *clen, int *chunked, int *keep) {
+  int st = 0, minor = 0;
+  sscanf(hd, "HTTP/1.%d %d", &minor, &st);
+  *clen = -1;
+  *chunked = 0;
+  *keep = minor >= 1;
+  for (const char *l = hd; l && l < hd + hn;) {
+    const char *nl = memchr(l, '\n', (size_t)(hd + hn - l));
+    size_t len = nl ? (size_t)(nl - l) : (size_t)(hd + hn - l);
+    if (len > 15 && !strncasecmp(l, "content-length:", 15)) *clen = atoll(l + 15);
+    else if (len > 18 && !strncasecmp(l, "transfer-encoding:", 18)) {
+      char tmp[128];
+      snprintf(tmp, sizeof tmp, "%.*s", (int)(len - 18 < 127 ? len - 18 : 127), l + 18);
+      if (quadra_strcasestr(tmp, "chunked")) *chunked = 1;
+    } else if (len > 11 && !strncasecmp(l, "connection:", 11)) {
+      char tmp[128];
+      snprintf(tmp, sizeof tmp, "%.*s", (int)(len - 11 < 127 ? len - 11 : 127), l + 11);
+      if (quadra_strcasestr(tmp, "close")) *keep = 0;
+      else if (quadra_strcasestr(tmp, "keep-alive")) *keep = 1;
+    }
+    l = nl ? nl + 1 : 0;
+  }
+  if (!strcmp(method, "HEAD") || st == 204 || st == 304 || (st >= 100 && st < 200)) {
+    *clen = 0;
+    *chunked = 0;
+  }
+  if (!*chunked && *clen < 0) *keep = 0;
+  return st;
+}
+
+static int exchange(int fd, quadra_tls *t, const quadra_buf *req, const char *method, int timeout_ms, quadra_buf *resp, size_t *hlen, size_t *blen, int *keep, int *got) {
+  size_t off = 0;
+  *got = 0;
+  while (off < req->n) {
+    if (t) {
+      long k = quadra_tls_send(t, req->p + off, req->n - off);
+      if (k < 0) return k == -2 ? 2 : 1;
+      off += (size_t)k;
+      continue;
+    }
+    if (wait_fd(fd, POLLOUT, timeout_ms)) return 1;
+    ssize_t k = send(fd, req->p + off, req->n - off, MSG_NOSIGNAL);
+    if (k < 0 && errno != EAGAIN && errno != EINTR) return 1;
+    if (k > 0) off += (size_t)k;
+  }
+  int he = -1, chunked = 0;
+  long long clen = -1;
+  for (;;) {
+    if (he < 0 && resp->n && (he = header_end(resp->p, resp->n)) >= 0) {
+      frame_of(resp->p, (size_t)he, method, &clen, &chunked, keep);
+      *hlen = (size_t)he;
+    }
+    if (he >= 0) {
+      size_t have = resp->n - (size_t)he, end;
+      if (chunked && chunked_end(resp->p + he, have, &end)) {
+        *blen = end;
+        return 0;
+      }
+      if (!chunked && clen >= 0 && have >= (size_t)clen) {
+        *blen = (size_t)clen;
+        return 0;
+      }
+    }
+    char tmp[65536];
+    long k;
+    if (t) {
+      k = quadra_tls_recv(t, tmp, sizeof tmp);
+      if (k < 0) return k == -2 ? 2 : 1;
+    } else {
+      if (wait_fd(fd, POLLIN, timeout_ms)) return 2;
+      k = (long)recv(fd, tmp, sizeof tmp, 0);
+      if (k < 0) {
+        if (errno == EAGAIN || errno == EINTR) continue;
+        return 1;
+      }
+    }
+    if (k == 0) {
+      *keep = 0;
+      if (he < 0) return 1;
+      *blen = resp->n - (size_t)he;
+      if (!chunked && clen >= 0 && *blen > (size_t)clen) *blen = (size_t)clen;
+      return 0;
+    }
+    *got = 1;
+    quadra_buf_putn(resp, tmp, (size_t)k);
+  }
+}
+
+int quadra_http_request(quadra_arena *a, const char *method, const char *url, const qj *headers, const char *body, size_t blen, const char *ctype, int timeout_ms,
+                        quadra_http_resp *out, quadra_err *e) {
+  memset(out, 0, sizeof *out);
+  char *host, *port, *path;
+  int tls;
+  if (parse_url(a, url, &host, &port, &path, &tls)) return quadra_fail(e, 400, "unsupported URL %s (http:// or https:// only)", url);
+  char key[300];
+  snprintf(key, sizeof key, "%d|%s|%s", tls, host, port);
   quadra_buf req = {0};
-  quadra_buf_printf(&req, "%s %s HTTP/1.1\r\nHost: %s:%s\r\nConnection: close\r\nAccept-Encoding: identity\r\n", method, path, host, port);
+  quadra_buf_printf(&req, "%s %s HTTP/1.1\r\nHost: %s:%s\r\nAccept-Encoding: identity\r\n", method, path, host, port);
   for (int i = 0; headers && i < headers->n; i++)
     if (qj_s(headers->v[i])) quadra_buf_printf(&req, "%s: %s\r\n", headers->k[i], qj_s(headers->v[i]));
   if (body) {
@@ -753,62 +954,37 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
   }
   quadra_buf_put(&req, "\r\n");
   if (body) quadra_buf_putn(&req, body, blen);
-  size_t off = 0;
-  int bad = 0;
-  while (off < req.n && !bad) {
-    if (t) {
-      long k = quadra_tls_send(t, req.p + off, req.n - off);
-      if (k < 0) bad = k == -2 ? 2 : 1;
-      else off += (size_t)k;
-      continue;
+  quadra_buf resp = {0};
+  size_t hl = 0, bl = 0;
+  int bad = 0, keep = 0;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    int fd = -1, got = 0;
+    quadra_tls *t = 0;
+    kconn *k = attempt ? 0 : kc_take(key);
+    if (k) {
+      fd = k->fd;
+      t = k->t;
+      free(k);
+      quadra_tls_set_timeout(t, timeout_ms);
+    } else if (open_conn(host, port, tls, timeout_ms, &fd, &t, e)) {
+      quadra_buf_free(&req);
+      return -1;
     }
-    if (wait_fd(fd, POLLOUT, timeout_ms)) {
-      bad = 1;
-      break;
+    resp.n = 0;
+    bad = exchange(fd, t, &req, method, timeout_ms, &resp, &hl, &bl, &keep, &got);
+    if (!bad && keep) kc_give(key, fd, t);
+    else {
+      quadra_tls_close(t);
+      sock_close(fd);
     }
-    ssize_t k = send(fd, req.p + off, req.n - off, MSG_NOSIGNAL);
-    if (k < 0 && errno != EAGAIN && errno != EINTR) bad = 1;
-    else if (k > 0) off += (size_t)k;
+    if (bad != 1 || !k || got) break;
   }
   quadra_buf_free(&req);
-  quadra_buf resp = {0};
-  while (!bad) {
-    char tmp[65536];
-    if (t) {
-      long k = quadra_tls_recv(t, tmp, sizeof tmp);
-      if (k == 0) break;
-      if (k < 0) {
-        bad = k == -2 ? 2 : 1;
-        break;
-      }
-      quadra_buf_putn(&resp, tmp, (size_t)k);
-      continue;
-    }
-    if (wait_fd(fd, POLLIN, timeout_ms)) {
-      bad = 2;
-      break;
-    }
-    ssize_t k = recv(fd, tmp, sizeof tmp, 0);
-    if (k == 0) break;
-    if (k < 0) {
-      if (errno == EAGAIN || errno == EINTR) continue;
-      bad = 1;
-      break;
-    }
-    quadra_buf_putn(&resp, tmp, (size_t)k);
-  }
-  quadra_tls_close(t);
-  sock_close(fd);
   if (bad) {
     quadra_buf_free(&resp);
     return quadra_fail(e, 503, bad == 2 ? "ReadTimeout: %s" : "ConnectError: %s", url);
   }
-  int he = resp.p ? header_end(resp.p, resp.n) : -1;
-  if (he < 0) {
-    quadra_buf_free(&resp);
-    return quadra_fail(e, 503, "RemoteProtocolError: %s", url);
-  }
-  char *hd = quadra_strndup(a, resp.p, (size_t)he);
+  char *hd = quadra_strndup(a, resp.p, hl);
   int st = 0;
   sscanf(hd, "HTTP/%*s %d", &st);
   out->status = st;
@@ -822,8 +998,8 @@ int quadra_http_request(quadra_arena *a, const char *method, const char *url, co
     }
     if (!strncasecmp(l, "transfer-encoding:", 18) && quadra_strcasestr(l, "chunked")) chunked = 1;
   }
-  const char *b = resp.p + he;
-  size_t bn = resp.n - (size_t)he;
+  const char *b = resp.p + hl;
+  size_t bn = bl;
   if (chunked) {
     quadra_buf d = {0};
     size_t i = 0;
