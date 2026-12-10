@@ -1,3 +1,4 @@
+select pg_advisory_xact_lock(7275617762);
 create extension if not exists pg_trgm with schema public;
 
 create table if not exists cs (
