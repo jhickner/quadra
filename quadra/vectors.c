@@ -163,16 +163,20 @@ void quadra_vectors_start(quadra_ctx *x) {
   const char *m = quadra_printf(A_, "coalesce(nullif({model}, ''), %s)", lit(x, v->model));
   const char *q = quadra_printf(A_, "quadra_vec(row({kind}, {arg}, '', '')::rt, %s)", m);
   const char *sc = "case when %s.d is not null then row(3, (1 - %s.d)::float8::text, 'http://www.w3.org/2001/XMLSchema#double', '')::rt end as sc";
+  const char *pre = "(case when current_setting('quadra.knn_pre', true) <> '' then greatest(current_setting('quadra.knn_pre', true)::bigint, {k} * 300) end)";
   app->knn_sql = quadra_printf(&app->perm,
-                               "with a as materialized (select v.term as s, v.vec operator(public.<=>) (select %s) as d from node_vec v where v.model = %s and not {exact} "
-                               "and coalesce(current_setting('quadra.knn_vis', true), '') = '' and {vis(v.term)} "
+                               "with p as materialized (select n.s from {nodes} n where %s is not null limit coalesce(%s, 0) + 1), "
+                               "f as materialized (select (select count(*) from p) <= coalesce(%s, -1) as y), "
+                               "a as materialized (select v.term as s, v.vec operator(public.<=>) (select %s) as d from node_vec v where v.model = %s and not {exact} "
+                               "and not (select y from f) and {vis(v.term)} "
                                "order by v.vec operator(public.<=>) %s limit {k}) "
                                "select a.s, %s from a where (select count(*) from a) >= {k} "
+                               "union all (select e.s, %s from (select c.s, w.d from (select distinct p.s from p) c cross join lateral "
+                               "(select (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v where v.term = c.s and v.model = %s) w) e "
+                               "where (select y from f) order by e.d limit {k}) "
                                "union all (select z.s, %s from (select v.term as s, (v.vec operator(public.<=>) (select %s)) + 0 as d from node_vec v "
-                               "where v.model = %s and (coalesce(current_setting('quadra.knn_vis', true), '') = '' or v.term in (select q.s from quad_head q "
-                               "where q.g = any(nullif(current_setting('quadra.knn_vis', true), '')::bigint[]))) "
-                               "order by d offset 0) z where (select count(*) from a) < {k} and {vis(z.s)} order by z.d limit {k})",
-                               q, m, q, quadra_printf(A_, sc, "a", "a"), quadra_printf(A_, sc, "z", "z"), q, m);
+                               "where v.model = %s order by d offset 0) z where not (select y from f) and (select count(*) from a) < {k} and {vis(z.s)} order by z.d limit {k})",
+                               pre, pre, pre, q, m, q, quadra_printf(A_, sc, "a", "a"), quadra_printf(A_, sc, "e", "e"), q, m, quadra_printf(A_, sc, "z", "z"), q, m);
   X0(x, "select pg_advisory_xact_lock(7275617762)");
   X0(x, "create extension if not exists vector with schema public");
   X0(x, "create table if not exists vec_state (id integer primary key, model text not null, dim integer not null)");
@@ -627,15 +631,10 @@ qj *quadra_vectors_settings(quadra_ctx *x, const char *text, const qj *person) {
       qj_push(out, p);
     }
     if (person && (x->vis_asof || qj_len(x->vis_hide))) {
-      const char *gl = quadra_pg_int_array(A_, quadra_readable_gids(x, person));
-      qj *r = Q1(x, quadra_printf(A_, "select count(*) as n from (select 1 from quad_head q where q.g = any($1::bigint[]) "
-                                      "and exists (select 1 from node_vec v where v.term = q.s) limit %lld) z", v->exact_below), gl);
-      if (qj_gi(r, "n", 0) < v->exact_below) {
-        p = qj_arr(A_);
-        qj_push(p, qj_str(A_, "quadra.knn_vis"));
-        qj_push(p, qj_str(A_, gl));
-        qj_push(out, p);
-      }
+      p = qj_arr(A_);
+      qj_push(p, qj_str(A_, "quadra.knn_pre"));
+      qj_push(p, qj_str(A_, quadra_i(x, v->exact_below)));
+      qj_push(out, p);
     }
   }
   return out;
