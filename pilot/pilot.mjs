@@ -8463,6 +8463,31 @@ async function g_qfilter(Q) {
     const [fast, slow] = await both(fn, arg, lit);
     check(eq(fast, slow) && (want === null || eq(fast, want)), `qfilter: ${fn}(${arg}, "${lit}") matches the generic path ${pyrepr(fast)} ${pyrepr(slow)} want ${want === null ? "None" : pyrepr(want)}`);
   }
+  const SZ = `<${COMP}size>`;
+  const nat = [[`FILTER(REGEX(?l, "rail", "i"))`, "sp_f_regex", / ~ sp_re_ok\('rail', 'i'\)/], [`FILTER(CONTAINS(LCASE(?l), "register"))`, "sp_f_lcase", /lex ilike '%register%'/],
+    [`FILTER(LCASE(?l) = "fan curve ✓")`, "sp_eq(", /lower\(\w+\.lex\) = 'fan curve ✓'/], [`FILTER(CONTAINS(?l, "register"))`, "sp_f_contains", /lex like '%register%'/],
+    [`. ?s ${SZ} ?z FILTER(?z > 40)`, "sp_cmp(", /\.num > '40'::numeric/], [`. ?s ${SZ} ?z FILTER(?z < "2024-01-01T00:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime>)`, "sp_cmp((case", /\.ts < sp_ts_lex\(/]];
+  for (const [w, gone, want] of nat) {
+    sql = await Q.sql(`SELECT ?s WHERE { ?s <${QL}> ?l ${w} }`);
+    check(!sql.includes(gone) && want.test(sql), `qfilter: ${w} compiles to native SQL on the joined term row ${sql.slice(-400)}`);
+  }
+  const same = async (pre, expr) => {
+    const fast = await Q.labels(undefined, undefined, undefined, `${pre} FILTER(${expr})`);
+    const slow = await Q.labels(undefined, undefined, undefined, `${pre.replaceAll("?z", "?z0")} BIND(IF(true, ?l, ?l) AS ?l2) BIND(IF(true, ?z0, ?z0) AS ?z2) FILTER(${expr.replaceAll("?l", "?l2").replaceAll("?z", "?z2")})`);
+    return [fast, slow];
+  };
+  const xs = "^^<http://www.w3.org/2001/XMLSchema#";
+  const ncases = [["", `REGEX(?l, "rail", "i")`, ["Q-1", "Q-2", "Q-5", "Q-7", "Q-9"]], ["", `REGEX(?l, "^Rail s")`, ["Q-1", "Q-2"]], ["", `REGEX(?l, "(")`, []],
+    ["", `REGEX(?l, "rail", "z")`, []], ["", `!REGEX(?l, "(")`, []], ["", `CONTAINS(LCASE(?l), "register")`, ["Q-10", "Q-9"]], ["", `STRSTARTS(UCASE(?l), "RAIL S")`, ["Q-1", "Q-2"]],
+    ["", `LCASE(?l) = "rail sequencing"`, []], ["", `LCASE(?l) != "rail sequencing"`, null], ["", `LCASE(?l) = "fan curve ✓"`, ["Q-3"]], ["", `UCASE(?l) = "RAIL FEATURE SPEC"`, ["Q-7"]],
+    ["", `?l = "Rail feature spec"`, ["Q-7"]], ["", `?l != "Rail feature spec"`, null], ["", `?l < "S"`, null], ["", `STR(?l) >= "Rail s"`, null], ["", `?l IN ("Rail feature spec", "Fan curve ✓")`, ["Q-3", "Q-7"]],
+    [`. ?s ${SZ} ?z`, `?z > 40`, ["Q-3"]], [`. ?s ${SZ} ?z`, `?z = 42.0`, ["Q-3"]], [`. ?s ${SZ} ?z`, `?z = "42"${xs}double>`, ["Q-3"]], [`. ?s ${SZ} ?z`, `?z != "NaN"${xs}double>`, null],
+    [`. ?s ${SZ} ?z`, `?z < "abc"`, []], [`. ?s ${SZ} ?z`, `?z != "abc"`, ["Q-3"]], [`. ?s ${SZ} ?z`, `?z < "2024-01-01"${xs}date>`, []], [`. ?s ${SZ} ?z`, `!(?z = "2024-01-01"${xs}date>)`, ["Q-3"]],
+    ["", `?l != "2024-01-01T00:00:00Z"${xs}dateTime>`, null], ["", `?l > "2024-01-01T00:00:00"${xs}dateTime>`, []]];
+  for (const [pre, expr, want] of ncases) {
+    const [f, sl] = await same(pre, expr);
+    check(Array.isArray(f) && eq(f, sl) && (want === null || eq(f, want)), `qfilter: ${expr} matches the generic path ${pyrepr(f)} ${pyrepr(sl)} want ${want === null ? "None" : pyrepr(want)}`);
+  }
   const fast = await Q.labels(undefined, undefined, undefined, `FILTER(STRSTARTS(?l, "Rail"@en))`);
   check(eq(fast, ["Q-2"]), `qfilter: a language-tagged argument takes the generic path ${pyrepr(fast)}`);
   const [, n1] = await Q.sel(`SELECT ?o WHERE { <${COMP}Q-3> ?p ?o FILTER(!CONTAINS(STR(?o), "zz")) }`);
@@ -8575,10 +8600,10 @@ function* qp_plan_nodes(n) {
   for (const k of n.Plans ?? []) yield* qp_plan_nodes(k);
 }
 
-async function qp_migrated(Q) {
+async function qp_migrated(Q, re = /quad indexes migrated (\d+)ms/) {
   const log = path.join(SHOTS, `server-${Q.name}.log`);
   for (let w = 0.02, t = mono(); mono() - t < 30; w = Math.min(w * 2, 1)) {
-    const m = read(log).match(/quad indexes migrated (\d+)ms/);
+    const m = read(log).match(re);
     if (m) return parseInt(m[1], 10);
     await asleep(w);
   }
@@ -8596,6 +8621,34 @@ async function g_qperf(Q) {
     const tg = await db.all(`select attname, attstattarget from pg_attribute where attrelid = '${Q.schema}.quad_head'::regclass and attname in ('p', 'o') order by 1`);
     check(eq(st, [["quad_head_po", "{d,m}", true], ["quad_head_sp", "{d,m}", true]]) && eq(tg, [["o", 1000], ["p", 1000]]),
       `qperf: quad_head carries analysed (p,o) and (s,p) statistics and a raised target on p and o ${pyrepr(st)} ${pyrepr(tg)}`);
+  });
+  const tg = await qp_migrated(Q, /term trigram index built (\d+)ms/);
+  const L0 = "http://www.w3.org/2000/01/rdf-schema#label", m0 = Math.floor(QP_G / 2);
+  await with_db(Q.db, { autocommit: true }, async (db) => {
+    const ix = await db.all("select indexdef from pg_indexes where schemaname = %s and indexname = 'term_lex_trgm'", [Q.schema]);
+    check(tg !== null && ix.length === 1 && /USING gin \(lex (public\.)?gin_trgm_ops\) WHERE \(kind = 3\)/.test(ix[0][0]),
+      `qperf: startup builds a trigram index on literal lexical forms after the quad index migration (${tg}ms) ${pyrepr(ix)}`);
+    await db.execute(`set search_path = ${Q.schema}, ${Q.lib}`);
+    await db.execute("analyze term");
+    const fq = {
+      contains: [`FILTER(CONTAINS(?l, "Ticket ${m0} item"))`, 3], regex: [`FILTER(REGEX(?l, "ticket ${m0} item [01]$", "i"))`, 2],
+      lcase: [`FILTER(LCASE(?l) = "ticket ${m0} item 0")`, 1], lcontains: [`FILTER(CONTAINS(LCASE(?l), "ticket ${m0} item 2"))`, 1],
+    };
+    for (const [k, [f, nrow]] of Object.entries(fq)) {
+      const sql = splitlines((await Q.sql(`SELECT ?s WHERE { ?s <${L0}> ?l ${f} }`)).trim()).at(-1);
+      const times = [];
+      let ixs = [];
+      for (const _ of range(3)) {
+        const ex = (await db.one("explain (analyze, format json) " + sql))[0][0];
+        times.push(ex["Execution Time"]);
+        ixs = [...qp_plan_nodes(ex["Plan"])].filter((x) => x["Index Name"] === "term_lex_trgm").map((x) => x["Node Type"]);
+      }
+      const best = Math.min(...times);
+      const [, fast] = await Q.sel(`SELECT ?s WHERE { ?s <${L0}> ?l ${f} }`);
+      const [, slow] = await Q.sel(`SELECT ?s WHERE { ?s <${L0}> ?l BIND(IF(true, ?l, ?l) AS ?l2) ${f.replaceAll("?l", "?l2")} }`);
+      check(ixs.length > 0 && best < 50 && fast.length === nrow && eq(fast, slow),
+        `qperf: ${k} filter over ${(QP_G * QP_NS).toLocaleString("en-US")} labels reads the trigram index in ${best.toFixed(1)} ms and matches the generic path ${pyrepr(ixs)} ${fast.length} ${slow.length}`);
+    }
   });
   const n = Q.seeded;
   check(n === QP_G, `qperf: ${QP_G.toLocaleString("en-US")} prefix graphs carry a validity row, one does not ${n}`);

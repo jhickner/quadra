@@ -575,6 +575,9 @@ static int start_reader(quadra_ctx *x) {
 
 static const char *const QIX[][2] = {{"quad_head_spog", "s, p, o, g"}, {"quad_head_posg", "p, o, s, g"}, {"quad_head_ospg", "o, s, p, g"}};
 static const char *const QIX_OLD[] = {"quad_head_spo", "quad_head_pos", "quad_head_osp"};
+static const char QIX_GO[] = "select (to_regclass('quad_head_spo') is not null or to_regclass('quad_head_pos') is not null "
+                             "or to_regclass('quad_head_osp') is not null or (select count(*) from pg_index where indisvalid and indexrelid in "
+                             "(to_regclass('quad_head_spog'), to_regclass('quad_head_posg'), to_regclass('quad_head_ospg'))) < 3) as go";
 
 static void *qix_loop(void *arg) {
   quadra_app *app = arg;
@@ -591,18 +594,27 @@ static void *qix_loop(void *arg) {
     if (!stop) app->qix.cancel = cn;
     pthread_mutex_unlock(&app->mu);
     if (stop) quadra_raise(x, 503, "stopping");
-    for (int i = 0; i < 3; i++) {
-      qj *r = Q1(x, "select indisvalid as ok from pg_index where indexrelid = to_regclass($1)", QIX[i][0]);
-      if (r && qj_gb(r, "ok")) continue;
-      if (r) X0(x, quadra_printf(A_, "drop index concurrently %s", QIX[i][0]));
-      double t1 = quadra_now_ms();
-      X0(x, quadra_printf(A_, "create index concurrently %s on quad_head (%s)", QIX[i][0], QIX[i][1]));
-      quadra_log(QUADRA_INFO, "quad index %s built %.0fms", QIX[i][0], quadra_now_ms() - t1);
+    if (qj_gb(Q10(x, QIX_GO), "go")) {
+      for (int i = 0; i < 3; i++) {
+        qj *r = Q1(x, "select indisvalid as ok from pg_index where indexrelid = to_regclass($1)", QIX[i][0]);
+        if (r && qj_gb(r, "ok")) continue;
+        if (r) X0(x, quadra_printf(A_, "drop index concurrently %s", QIX[i][0]));
+        double t1 = quadra_now_ms();
+        X0(x, quadra_printf(A_, "create index concurrently %s on quad_head (%s)", QIX[i][0], QIX[i][1]));
+        quadra_log(QUADRA_INFO, "quad index %s built %.0fms", QIX[i][0], quadra_now_ms() - t1);
+      }
+      for (int i = 0; i < 3; i++) X0(x, quadra_printf(A_, "drop index concurrently if exists %s", QIX_OLD[i]));
+      double t2 = quadra_now_ms();
+      X0(x, "vacuum (analyze) quad_head");
+      quadra_log(QUADRA_INFO, "quad indexes migrated %.0fms, vacuum %.0fms", quadra_now_ms() - t0, quadra_now_ms() - t2);
     }
-    for (int i = 0; i < 3; i++) X0(x, quadra_printf(A_, "drop index concurrently if exists %s", QIX_OLD[i]));
-    double t2 = quadra_now_ms();
-    X0(x, "vacuum (analyze) quad_head");
-    quadra_log(QUADRA_INFO, "quad indexes migrated %.0fms, vacuum %.0fms", quadra_now_ms() - t0, quadra_now_ms() - t2);
+    qj *r = Q1(x, "select indisvalid as ok from pg_index where indexrelid = to_regclass($1)", "term_lex_trgm");
+    if (!r || !qj_gb(r, "ok")) {
+      if (r) X0(x, "drop index concurrently term_lex_trgm");
+      double t1 = quadra_now_ms();
+      X0(x, "create index concurrently term_lex_trgm on term using gin (lex gin_trgm_ops) where kind = 3");
+      quadra_log(QUADRA_INFO, "term trigram index built %.0fms", quadra_now_ms() - t1);
+    }
   }
   pthread_mutex_lock(&app->mu);
   if (app->qix.cancel) PQfreeCancel(app->qix.cancel);
@@ -614,9 +626,9 @@ static void *qix_loop(void *arg) {
 
 void quadra_qix_start(quadra_app *app, quadra_ctx *x) {
   if (!app->ix.bg || app->qix.running) return;
-  qj *r = Q10(x, "select (to_regclass('quad_head_spo') is not null or to_regclass('quad_head_pos') is not null or to_regclass('quad_head_osp') is not null "
-                 "or (select count(*) from pg_index where indisvalid and indexrelid in (to_regclass('quad_head_spog'), to_regclass('quad_head_posg'), to_regclass('quad_head_ospg'))) < 3) as go");
-  if (!qj_gb(r, "go")) return;
+  if (!qj_gb(Q10(x, QIX_GO), "go") &&
+      qj_gb(Q10(x, "select exists (select 1 from pg_index where indisvalid and indexrelid = to_regclass('term_lex_trgm')) as ok"), "ok"))
+    return;
   app->qix.running = 1;
   pthread_create(&app->qix.th, 0, qix_loop, app);
 }
