@@ -24,56 +24,113 @@
     return { nodes, edges: es, total, totalEdges: data.edges.length };
   }
 
-  function layout(nodes, edges, aspect) {
-    const N = nodes.length, L = 70;
-    nodes.forEach((p, i) => { const r = L * 0.8 * Math.sqrt(i + 0.5), a = i * 2.399963229728653; p.x = r * Math.cos(a); p.y = r * Math.sin(a); });
-    if (N < 2) return;
-    const iters = N < 300 ? 320 : N < 1200 ? 170 : 90;
-    const cell = L * 3, c2 = cell * cell;
-    const ax = aspect >= 1 ? 1 / aspect : 1, ay = aspect >= 1 ? 1 : aspect;
-    const g = 0.035;
-    const fx = new Float64Array(N), fy = new Float64Array(N);
-    for (let it = 0; it < iters; it++) {
-      fx.fill(0); fy.fill(0);
-      const grid = new Map();
-      for (const p of nodes) {
-        const k = Math.floor(p.x / cell) * 65536 + Math.floor(p.y / cell);
-        let a = grid.get(k);
-        if (!a) grid.set(k, (a = []));
-        a.push(p);
-      }
-      for (const p of nodes) {
-        const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell);
-        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-          const a = grid.get((cx + dx) * 65536 + cy + dy);
-          if (!a) continue;
-          for (const q of a) {
-            if (q.i <= p.i) continue;
-            let ddx = p.x - q.x, ddy = p.y - q.y;
-            let d2 = ddx * ddx + ddy * ddy;
-            if (d2 > c2) continue;
-            if (d2 < 0.01) { ddx = (p.i - q.i) * 0.1; ddy = 0.1; d2 = ddx * ddx + ddy * ddy; }
-            const f = (L * L) / d2;
-            fx[p.i] += ddx * f; fy[p.i] += ddy * f;
-            fx[q.i] -= ddx * f; fy[q.i] -= ddy * f;
+  function lay(N, es, aspect) {
+    const L = 70, X = new Float64Array(N), Y = new Float64Array(N), out = new Float64Array(N * 2);
+    for (let i = 0; i < N; i++) { const r = L * 0.8 * Math.sqrt(i + 0.5), a = i * 2.399963229728653; X[i] = r * Math.cos(a); Y[i] = r * Math.sin(a); }
+    if (N >= 2) {
+      const iters = N < 300 ? 320 : N < 1200 ? 170 : 90;
+      const cell = L * 3, c2 = cell * cell;
+      const ax = aspect >= 1 ? 1 / aspect : 1, ay = aspect >= 1 ? 1 : aspect;
+      const g = 0.035, E = es.length;
+      const fx = new Float64Array(N), fy = new Float64Array(N);
+      for (let it = 0; it < iters; it++) {
+        fx.fill(0); fy.fill(0);
+        const grid = new Map();
+        for (let i = 0; i < N; i++) {
+          const k = Math.floor(X[i] / cell) * 65536 + Math.floor(Y[i] / cell);
+          let a = grid.get(k);
+          if (!a) grid.set(k, (a = []));
+          a.push(i);
+        }
+        for (let p = 0; p < N; p++) {
+          const cx = Math.floor(X[p] / cell), cy = Math.floor(Y[p] / cell);
+          for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+            const a = grid.get((cx + dx) * 65536 + cy + dy);
+            if (!a) continue;
+            for (let j = 0; j < a.length; j++) {
+              const q = a[j];
+              if (q <= p) continue;
+              let ddx = X[p] - X[q], ddy = Y[p] - Y[q];
+              let d2 = ddx * ddx + ddy * ddy;
+              if (d2 > c2) continue;
+              if (d2 < 0.01) { ddx = (p - q) * 0.1; ddy = 0.1; d2 = ddx * ddx + ddy * ddy; }
+              const f = (L * L) / d2;
+              fx[p] += ddx * f; fy[p] += ddy * f;
+              fx[q] -= ddx * f; fy[q] -= ddy * f;
+            }
           }
         }
-      }
-      for (const e of edges) {
-        if (e.s === e.t) continue;
-        const ddx = e.t.x - e.s.x, ddy = e.t.y - e.s.y;
-        const d = Math.sqrt(ddx * ddx + ddy * ddy) || 0.01;
-        const f = d / L;
-        fx[e.s.i] += ddx * f; fy[e.s.i] += ddy * f;
-        fx[e.t.i] -= ddx * f; fy[e.t.i] -= ddy * f;
-      }
-      const temp = L * 1.5 * (1 - it / iters) + 0.5;
-      for (const p of nodes) {
-        const X = fx[p.i] - p.x * g * L * ax / 10, Y = fy[p.i] - p.y * g * L * ay / 10;
-        const d = Math.sqrt(X * X + Y * Y);
-        if (d > 0) { const st = Math.min(d, temp); p.x += (X / d) * st; p.y += (Y / d) * st; }
+        for (let k = 0; k < E; k += 2) {
+          const s = es[k], t = es[k + 1];
+          if (s === t) continue;
+          const ddx = X[t] - X[s], ddy = Y[t] - Y[s];
+          const d = Math.sqrt(ddx * ddx + ddy * ddy) || 0.01;
+          const f = d / L;
+          fx[s] += ddx * f; fy[s] += ddy * f;
+          fx[t] -= ddx * f; fy[t] -= ddy * f;
+        }
+        const temp = L * 1.5 * (1 - it / iters) + 0.5;
+        for (let p = 0; p < N; p++) {
+          const FX = fx[p] - X[p] * g * L * ax / 10, FY = fy[p] - Y[p] * g * L * ay / 10;
+          const d = Math.sqrt(FX * FX + FY * FY);
+          if (d > 0) { const st = Math.min(d, temp); X[p] += (FX / d) * st; Y[p] += (FY / d) * st; }
+        }
       }
     }
+    for (let i = 0; i < N; i++) { out[i * 2] = X[i]; out[i * 2 + 1] = Y[i]; }
+    return out;
+  }
+
+  if (typeof window === 'undefined') {
+    self.onmessage = (e) => { const xy = lay(e.data.n, e.data.es, e.data.aspect); self.postMessage({ id: e.data.id, xy }, [xy.buffer]); };
+    return;
+  }
+
+  const SRC = (document.currentScript && document.currentScript.src) || '/web/graph.js';
+  const ASYNC = 150;
+  const LJ = new Map();
+  let LW = null, LN = 0;
+  function edgeIdx(nodes, edges) {
+    const ix = new Map(nodes.map((p, i) => [p, i]));
+    const es = new Int32Array(edges.length * 2);
+    edges.forEach((e, k) => { es[k * 2] = ix.get(e.s); es[k * 2 + 1] = ix.get(e.t); });
+    return es;
+  }
+  function place(nodes, xy) { nodes.forEach((p, i) => { p.x = xy[i * 2]; p.y = xy[i * 2 + 1]; }); }
+  function layout(nodes, edges, aspect) { place(nodes, lay(nodes.length, edgeIdx(nodes, edges), aspect)); }
+  function post(id, j) { LW.postMessage({ id, n: j.n, es: j.es, aspect: j.aspect }); }
+  function spawn() {
+    if (LW) return LW;
+    if (typeof Worker === 'undefined') return null;
+    try { LW = new Worker(SRC); } catch (e) { return null; }
+    LW.onmessage = (e) => { const j = LJ.get(e.data.id); if (!j) return; LJ.delete(e.data.id); j.ok(e.data.xy); };
+    LW.onerror = (e) => {
+      if (e.preventDefault) e.preventDefault();
+      LW.terminate(); LW = null;
+      const js = [...LJ.values()];
+      LJ.clear();
+      js.forEach((j) => j.ok(lay(j.n, j.es, j.aspect)));
+    };
+    return LW;
+  }
+  function layOff(n, es, aspect) {
+    if (!spawn()) return null;
+    const id = ++LN;
+    let ok;
+    const p = new Promise((r) => { ok = r; });
+    const j = { n, es, aspect, ok };
+    LJ.set(id, j);
+    post(id, j);
+    return {
+      p,
+      cancel() {
+        if (!LJ.has(id)) return;
+        LJ.delete(id);
+        LW.terminate(); LW = null;
+        if (LJ.size && spawn()) for (const [k, q] of LJ) post(k, q);
+        ok(null);
+      },
+    };
   }
 
   function mount(host, data, opts) {
@@ -87,6 +144,8 @@
     const cx = cv.getContext('2d');
     const selEl = root.querySelector('.qg-sel');
     const S = { k: 1, tx: 0, ty: 0, W: 0, H: 0, moved: false, hover: null, sel: null, laid: !!opts.fixed, nodeLabels: 0, edgeLabels: 0 };
+    S.ready = new Promise((ok) => { S.done = ok; });
+    if (S.laid) S.done();
     if (opts.sel) S.sel = G.nodes.find((p) => p.id === opts.sel) || null;
     const adj = new Map(G.nodes.map((p) => [p, new Set()]));
     G.edges.forEach((e) => { adj.get(e.s).add(e.t); adj.get(e.t).add(e.s); });
@@ -105,7 +164,16 @@
       cv.width = Math.round(S.W * dpr); cv.height = Math.round(S.H * dpr);
       cv.style.width = S.W + 'px'; cv.style.height = S.H + 'px';
       cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (!S.laid) { layout(G.nodes, G.edges, S.W / S.H); S.laid = true; }
+      if (!S.laid && !S.job) {
+        const n = G.nodes.length, es = n >= ASYNC ? edgeIdx(G.nodes, G.edges) : null, job = es && layOff(n, es, S.W / S.H);
+        if (job) {
+          S.job = job;
+          root.dataset.lay = '';
+          G.nodes.forEach((p, i) => { const r = 56 * Math.sqrt(i + 0.5), a = i * 2.399963229728653; p.x = r * Math.cos(a); p.y = r * Math.sin(a); });
+          job.p.then((xy) => { S.job = null; if (!xy || S.dead) return; place(G.nodes, xy); S.laid = true; delete root.dataset.lay; S.done(); size(); });
+        } else { layout(G.nodes, G.edges, S.W / S.H); S.laid = true; S.done(); }
+      }
+      if (!S.laid) { draw(); return; }
       if (opts.view && !S.restored) { S.restored = true; S.k = opts.view.k; S.tx = opts.view.tx + (S.W - opts.view.w) / 2; S.ty = opts.view.ty + (S.H - opts.view.h) / 2; S.moved = true; draw(); return; }
       if (!S.moved) fit(); else draw();
     }
@@ -124,6 +192,7 @@
     }
     const sx = (p) => p.x * S.k + S.tx + (p.ox || 0), sy = (p) => p.y * S.k + S.ty + (p.oy || 0);
     function zoomAt(px, py, k) {
+      if (!S.laid) return;
       k = Math.max(KMIN, Math.min(KMAX, k));
       S.tx = px - ((px - S.tx) / S.k) * k;
       S.ty = py - ((py - S.ty) / S.k) * k;
@@ -131,6 +200,7 @@
       draw();
     }
     function hit(px, py) {
+      if (!S.laid) return null;
       let best = null, bd = Infinity;
       for (const p of G.nodes) {
         if (p.die) continue;
@@ -235,6 +305,7 @@
       const c = colors();
       const W = S.W, H = S.H;
       cx.clearRect(0, 0, W, H);
+      if (!S.laid) { S.boxes = []; S.nodeLabels = 0; S.edgeLabels = 0; return; }
       const focus = S.sel || S.hover;
       const near = focus ? adj.get(focus) : null;
       const on = (p) => opts.flat || !focus || p === focus || near.has(p);
@@ -382,6 +453,7 @@
     const pt = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     cv.addEventListener('pointerdown', (e) => {
       S.cut = true;
+      if (!S.laid) return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       cv.setPointerCapture(e.pointerId);
       const [x, y] = pt(e);
@@ -456,6 +528,7 @@
     const mo = new MutationObserver(() => { if (!host.contains(root)) { api.destroy(); return; } draw(); });
     const api = {
       fit, draw,
+      get ready() { return S.ready; },
       select(id) { S.sel = G.nodes.find((p) => p.id === id) || null; showSel(); draw(); },
       view() { return { k: S.k, tx: S.tx, ty: S.ty, w: S.W, h: S.H }; },
       world(all) { return Object.fromEntries(G.nodes.filter((p) => (all || !p.chip) && !p.die).map((p) => [p.id, [p.x, p.y]])); },
@@ -472,13 +545,13 @@
         Object.values(nodes).forEach(([x, y]) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); });
         return { k: S.k, tx: S.tx, ty: S.ty, w: S.W, h: S.H, moved: S.moved, shown: G.nodes.length, total: G.total, edges: G.edges.length, labels: [...new Set(G.edges.map((e) => e.label))], nodeLabels: S.nodeLabels, edgeLabels: S.edgeLabels, boxes: S.boxes || [], sel: S.sel ? S.sel.id : null, nodes, text: Object.fromEntries(G.nodes.filter((p) => !p.chip).map((p) => [p.id, [p.label || '', p.tag || '']])), box: [x0, y0, x1, y1] };
       },
-      destroy() { ro.disconnect(); mo.disconnect(); if (host.__qg === api) host.__qg = null; },
+      destroy() { S.dead = true; if (S.job) { S.job.cancel(); S.job = null; } ro.disconnect(); mo.disconnect(); if (host.__qg === api) host.__qg = null; },
     };
     host.__qg = api;
     ro.observe(root);
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     size();
-    if (opts.anim) api.anim = animate(opts.anim);
+    if (opts.anim) api.anim = S.laid ? animate(opts.anim) : S.ready.then(() => animate(opts.anim));
     return api;
   }
 
