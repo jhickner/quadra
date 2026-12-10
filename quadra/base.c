@@ -740,6 +740,8 @@ int quadra_run(quadra_arena *a, const char *const *argv, const char *cwd, const 
     dup2(pe[1], 2);
     close(po[0]);
     close(pe[0]);
+    if (po[1] > 2) close(po[1]);
+    if (pe[1] > 2) close(pe[1]);
     if (cwd && chdir(cwd)) _exit(127);
     char wb[4096];
     if (env) execve(argv[0][0] == '/' ? argv[0] : quadra_which(argv[0], env, wb, sizeof wb), (char *const *)argv, (char *const *)env);

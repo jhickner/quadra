@@ -6746,7 +6746,7 @@ class Empty:
         self.base = f"http://127.0.0.1:{self.port}"
         self.dir = os.path.join(SHOTS, "empty")
         self.env = {k: v for k, v in os.environ.items() if k != "ONTO_CONFIG" and not k.startswith("DGS_")}
-        self.env.update(ONTO_PG_URL=db, ONTO_SCHEMA="pilot_empty", PYTHONPATH=ROOT)
+        self.env.update(ONTO_PG_URL=db, ONTO_SCHEMA="pilot_empty")
         self.env.pop("QUADRA_EMBED_MODEL", None)
         self.env.pop("QUADRA_AUTH", None)
         self.proc = None
@@ -7114,6 +7114,23 @@ async def run_ix(db, port):
         X.close()
 
 
+def hard_stop(secs):
+    import threading
+
+    def fire():
+        print(f"FAIL over budget: hard stop after {secs:.0f}s", flush=True)
+        kids = subprocess.run(["pgrep", "-P", str(os.getpid())], capture_output=True, text=True).stdout.split()
+        for k in kids:
+            try:
+                os.kill(int(k), 9)
+            except OSError:
+                pass
+        os._exit(1)
+    t = threading.Timer(secs, fire)
+    t.daemon = True
+    t.start()
+
+
 async def main():
     ap = argparse.ArgumentParser(prog="pilot", description="End-to-end pilot: API, approval rules, web UI (desktop and narrow) and MCP.")
     ap.add_argument("--groups", default=",".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS), help="comma-separated groups: " + ", ".join(["embed", "tls", "vecmem"] + GROUPS + BULK_GROUPS + VEC_GROUPS + QUERY_GROUPS + QPERF_GROUPS + SRV_GROUPS + AUTH_GROUPS + GV_GROUPS + GVS_GROUPS + TEAM_GROUPS + EMPTY_GROUPS + IX_GROUPS))
@@ -7123,6 +7140,8 @@ async def main():
     ap.add_argument("--san", action="store_true", help="run the ASan+UBSan build of quadra; any sanitizer report fails the run")
     a = ap.parse_args()
     MODE["san"] = a.san
+    sys.stdout.reconfigure(line_buffering=True)
+    hard_stop(a.budget + 60 + 240 + (150 if a.san else 0) + 20)
     os.environ["QUADRA_AUTH"] = "users"
     groups = [g for g in a.groups.split(",") if g]
     embed_task = None
