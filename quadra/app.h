@@ -48,7 +48,7 @@ struct quadra_app {
   struct {
     pthread_t th;
     int bg, running, dirty, full, hold, held, failed, passes;
-    long long started_us, finished_us, version, terms;
+    long long started_us, finished_us, version, terms, gen;
     char reason[32], error[256];
   } ix;
   quadra_arena perm;
@@ -67,6 +67,7 @@ typedef struct quadra_ctx {
   int vis_bad;
   qj *gids;
   const char *gids_who;
+  const char *vis_in, *vis_in_who;
   quadra_auth_set au;
 } quadra_ctx;
 

@@ -34,7 +34,7 @@ function engine_app(run) {
 }
 const SHOTS = path.join(ROOT, "var", "pilot");
 const T0 = "2026-11-11T16:00:00+00:00";
-const GROUPS = ["api", "rules", "reindex", "notfound", "ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks", "terms"];
+const GROUPS = ["api", "rules", "reindex", "notfound", "ui", "nav", "narrow", "mcp", "busy", "detail", "offline", "fmt", "qback", "sclear", "inst", "selects", "termload", "rowclick", "vdiff", "approve", "codelinks", "terms", "gvis"];
 
 const FAILS = [];
 const PASSES = [0];
@@ -1638,6 +1638,49 @@ async function g_embed() {
   const b = bn[0] === 0 ? JSON.parse(splitlines(bn[2].trim()).at(-1)) : {};
   check(b.texts === 200, `embed: bench ${pyrepr(bn)}`);
   console.log(`  embed speed ${pyrepr(b.texts_per_s)} texts/s on ${pyrepr(b.backend)}, load ${pyrepr(b.load_s)}s`);
+}
+
+async function g_gvis(A) {
+  const ad = A.as_("dev-admin"), co = A.as_("dev-contributor");
+  const L = "<http://www.w3.org/2000/01/rdf-schema#label>", T = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+  const w = "gvisword" + Date.now().toString(36).replace(/[0-9]/g, (d) => "abcdefghij"[d]);
+  const pub = `https://example.org/fw/component/GvisPub_${w}`, sec = `https://example.org/fw/regdb/GvisSecret_${w}`, inst = `https://example.org/fw/regdb/GvisInst_${w}`;
+  const link = "https://example.org/fw/regdb/gvisLink";
+  const load = (g, nt) => ad.post(`/api/load?graph=${g}`, { content: Buffer.from(nt), headers: { "Content-Type": "application/n-triples" } });
+  const find = async (c, q) => j(await c.get("/api/search", { params: { q } }));
+  const a0 = await find(ad, w), a0b = await find(ad, w);
+  check(a0.total === 0 && eq(a0, a0b), `gvis: repeated search returns the same result (${pyrepr(a0.total)})`);
+  let r = await load("hw/power", `<${pub}> ${L} "${w} public" .\n`);
+  check(r.status_code < 300, `gvis: load public term ${r.status_code} ${r.text.slice(0, 200)}`);
+  const a1 = await find(ad, w);
+  check(a1.total === 1 && a1.items[0]?.iri === pub && a1.items[0]?.has_instances === false, `gvis: search after a load shows the new term ${pyrepr(a1.items.map((i) => i.iri))}`);
+  r = await load("hw/regdb", `<${sec}> ${L} "${w} secret" .\n<${pub}> <${link}> <${sec}> .\n<${inst}> ${T} <${pub}> .\n`);
+  check(r.status_code < 300, `gvis: load restricted terms ${r.status_code} ${r.text.slice(0, 200)}`);
+  const a2 = await find(ad, w), c2 = await find(co, w);
+  const ap = a2.items.find((i) => i.iri === pub), cp = c2.items.find((i) => i.iri === pub);
+  const has = (l, i) => l.items.some((o) => o.iri === i);
+  check(has(a2, sec) && ap?.has_instances === true, `gvis: reader of restricted graph sees both terms and instances ${pyrepr(a2.items.map((i) => [i.iri, i.has_instances]))}`);
+  check(!has(c2, sec) && !has(c2, inst) && cp?.has_instances === false, `gvis: other reader sees only the public term, no instances ${pyrepr(c2.items.map((i) => [i.iri, i.has_instances]))}`);
+  const an = await j(await ad.get("/api/graph/node", { params: { iri: pub } })), cn = await j(await co.get("/api/graph/node", { params: { iri: pub } }));
+  const lk = (n) => (n?.groups || []).some((g) => JSON.stringify(g).includes("gvisLink"));
+  check(lk(an) && !lk(cn), `gvis: graph node shows the restricted link only to its readers ${pyrepr([lk(an), lk(cn)])}`);
+  const anb = await j(await ad.get("/api/graph/nb", { params: { iri: pub } })), cnb = await j(await co.get("/api/graph/nb", { params: { iri: pub } }));
+  const hs = (n) => JSON.stringify(n?.rows || []).includes("GvisSecret");
+  check(hs(anb) && !hs(cnb), `gvis: neighbours list the restricted term only to its readers ${pyrepr([anb?.total, cnb?.total])}`);
+  const af = await j(await ad.get("/api/terms/count", { params: { iri: pub, tab: "facts" } })), cf = await j(await co.get("/api/terms/count", { params: { iri: pub, tab: "facts" } }));
+  check(af?.n > cf?.n, `gvis: facts count hides restricted facts ${pyrepr([af, cf])}`);
+  const all = await j(await ad.get("/api/search"));
+  const sum = (l) => (l || []).reduce((a, o) => a + o.n, 0);
+  check(all.total_capped || sum(all.facets.prefix) === all.total, `gvis: namespace facet adds up to the total ${sum(all.facets.prefix)} vs ${all.total}`);
+  check(all.total_capped || sum(all.facets.status) === all.total, `gvis: status facet adds up to the total ${sum(all.facets.status)} vs ${all.total}`);
+  const st = all.facets.status.reduce((a, b) => (b.n < a.n ? b : a));
+  const fs = await j(await ad.get("/api/search", { params: { status: st.value } }));
+  check(fs.total === st.n && eq(fs.facets.status, all.facets.status), `gvis: status filter keeps its own facet and matches its count ${fs.total} vs ${st.n}`);
+  check(fs.total_capped || sum(fs.facets.prefix) === fs.total, `gvis: other facets follow the status filter ${sum(fs.facets.prefix)} vs ${fs.total}`);
+  const ty = all.facets.type.find((o) => o.n > 0);
+  const ft = await j(await ad.get("/api/search", { params: { type: ty.value } }));
+  check(ft.total === ty.n && eq(ft.facets.type, all.facets.type) && ft.items.every((i) => i.types.some((t) => t.iri === ty.value)),
+    `gvis: type filter keeps the type facet and matches its count ${ft.total} vs ${ty.n}`);
 }
 
 async function g_rules(A, base) {
@@ -3984,7 +4027,7 @@ async function g_wb_flow(browser, base, ce) {
     const js = JSON.parse(await pg.innerText("#wbout .wb-json"));
     check(eq(js.head.vars, ["s", "p", "o"]) && js.results.bindings.length === Math.min(n_f, 50), "wb: JSON view shows SPARQL JSON bindings");
     await pg.click("#wbview [data-v=graph]");
-    await pg.waitForSelector("#wbout .wb-graph canvas");
+    await pg.waitForSelector("#wbout .wb-graph .qg:not([data-lay]) canvas");
     const gs = await pg.evaluate("document.querySelector('#wbout .wb-graph').__qg.state()");
     check(gs.shown >= 2 && gs.edges >= 1 && gs.labels.every((l) => truthy(l) && !l.startsWith("?")), `wb: Graph view draws nodes and predicate-labelled edges ${pyrepr(gs.labels.slice(0, 4))}`);
     await pg.click("#wbview [data-v=table]");
@@ -4299,6 +4342,41 @@ async function g_wb_cols(browser, base, theme, w, h) {
   }
 }
 
+const WB_LAYWORKER_JS = String.raw`async () => {
+  const out = [];
+  for (const n of [300, 1200, 2000]) {
+    const nodes = [...Array(n)].map((_, i) => ({ id: 'n' + i, label: 'n' + i, g: i % 5 }));
+    const edges = nodes.map((_, i) => ({ s: 'n' + i, t: 'n' + ((i * 7 + 3) % n), label: '' }));
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:600px;visibility:hidden';
+    document.body.appendChild(host);
+    const t0 = performance.now();
+    const qg = QuadraGraph.mount(host, { nodes, edges }, { max: 2000 });
+    const mount = performance.now() - t0;
+    const lay = host.firstChild.hasAttribute('data-lay');
+    let gap = 0, last = performance.now(), on = true;
+    const tick = () => { const t = performance.now(); gap = Math.max(gap, t - last); last = t; if (on) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    await qg.ready;
+    on = false;
+    const ready = performance.now() - t0;
+    const lw = host.firstChild.hasAttribute('data-lay') ? 1 : 0;
+    const got = qg.world(true);
+    const ref = nodes.map((p) => Object.assign({}, p));
+    const ix = new Map(ref.map((p) => [p.id, p]));
+    const re = edges.map((e) => ({ s: ix.get(e.s), t: ix.get(e.t) }));
+    const t1 = performance.now();
+    const v = qg.view();
+    QuadraGraph.layout(ref, re, v.w / v.h);
+    const sync = performance.now() - t1;
+    const same = ref.every((p) => got[p.id] && got[p.id][0] === p.x && got[p.id][1] === p.y);
+    qg.destroy();
+    host.remove();
+    out.push({ n, mount: Math.round(mount), gap: Math.round(gap), ready: Math.round(ready), sync: Math.round(sync), lay, lw, same });
+  }
+  return out;
+}`;
+
 const WBQG = "document.querySelector('#wbout .wb-graph').__qg.state()";
 
 async function g_wb_graph(browser, base, theme, w, h) {
@@ -4317,7 +4395,7 @@ async function g_wb_graph(browser, base, theme, w, h) {
     await pg.click("#wbrun");
     await wait_p(pg, "query", s);
     await pg.click("#wbview [data-v=graph]");
-    await pg.waitForSelector("#wbout .wb-graph canvas");
+    await pg.waitForSelector("#wbout .wb-graph .qg:not([data-lay]) canvas");
     const a = await pg.evaluate(WBQG);
     const bw = a.box[2] - a.box[0], bh = a.box[3] - a.box[1];
     check(eq(a.labels, ["rdf:type"]), `${tag}: edges carry the query predicate ${pyrepr(a.labels)}`);
@@ -4391,6 +4469,11 @@ async function g_wb_graph(browser, base, theme, w, h) {
     await pg.mouse.click(cb.x + ox, cb.y + oy);
     const g = await pg.evaluate(WBQG);
     check(g.sel === other && (await pg.locator("#wbout .qg-sel a[data-nav]").count()) === 2, `${tag}: clicking a node selects it ${g.sel}`);
+    if (w === 1440 && theme === "dark") {
+      const lw = await pg.evaluate(WB_LAYWORKER_JS);
+      console.log("  layout", lw.map((r) => `${r.n} nodes: in-thread ${r.sync}ms, worker mount ${r.mount}ms, longest frame ${r.gap}ms, ready ${r.ready}ms`).join("; "));
+      check(lw.every((r) => r.same && r.lay && r.lw === 0 && r.mount < 40), `${tag}: big layouts run in a worker, keep the main thread free and match the in-thread layout ${pyrepr(lw.map((r) => `${r.n}: in-thread ${r.sync}ms, worker mount ${r.mount}ms, longest frame ${r.gap}ms, ready ${r.ready}ms`))}`);
+    }
     await pg.screenshot({ path: path.join(SHOTS, "wb", `graph-${w}-${theme}.png`) });
     await pg.click("#wbview [data-v=json]");
     await pg.waitForSelector("#wbout .wb-json .js-k");
@@ -6411,10 +6494,9 @@ async function g_gvscale(G) {
       st = await gv_st(pg);
       const nb = st.drawn.filter((u) => u !== st.focus);
       if (nb.length) {
-        await gv_do(pg, () => gv_click_node(pg, nb[0]));
-        times["focus change from panel"] = await gvs_timed(pg, () => pg.click("#gvpanel [data-act=focus]"));
+        times["focus change by click"] = await gvs_timed(pg, () => gv_click_node(pg, nb[0]));
         st = await gv_st(pg);
-        check(st.focus === nb[0], `gvscale: Focus in the panel moves the focus ${pyrepr(st.focus)} ${nb[0]}`);
+        check(st.focus === nb[0], `gvscale: clicking a node moves the focus ${pyrepr(st.focus)} ${nb[0]}`);
       }
       check(!errs.length, `gvscale: no page errors ${pyrepr(errs.slice(0, 3))}`);
     } finally {
@@ -7338,6 +7420,7 @@ const CS = "https://example.org/kb/";
 const [CSK, CSG, CSS, CSP] = [CS + "ticket/", CS + "g/", CS + "schema/", CS + "person/"];
 const CS_N = parseInt(process.env.PILOT_CS_TICKETS || "17000", 10);
 const CS_REQ_MS = parseFloat(process.env.PILOT_CS_REQ_MS || "1000");
+const CS_DB = process.env.PILOT_CS_DB || "onto_cutscale";
 const CS_T0 = new Date(Date.UTC(2016, 0, 1));
 const CS_SPAN = (Date.UTC(2026, 5, 30) - CS_T0.getTime()) / 1000;
 const CS_WORDS = ["rail", "droop", "resume", "hang", "fan", "clock", "gate", "reset", "thermal", "throttle", "voltage", "spike", "boot", "loop", "fuse",
@@ -7443,7 +7526,7 @@ async function g_cutscale(db) {
     return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
   };
   const u = new URL(db);
-  const sdb = db.slice(0, db.lastIndexOf("/")) + "/onto_cutscale";
+  const sdb = db.slice(0, db.lastIndexOf("/")) + "/" + CS_DB;
   const keep = process.env.PILOT_CS_KEEP === "1";
   const d = path.join(SHOTS, "cutscale");
   makedirs(d);
@@ -7463,7 +7546,7 @@ async function g_cutscale(db) {
     }
   };
   if ((await run(["psql", sdb, "-Atc", "select 1"])).returncode !== 0) {
-    await run(["createdb", "-h", u.hostname, "-p", String(u.port), "-U", u.username || "onto", "onto_cutscale"], { check: true });
+    await run(["createdb", "-h", u.hostname, "-p", String(u.port), "-U", u.username || "onto", CS_DB], { check: true });
   }
   const seeded = (await have()) !== stamp;
   MODE.cs_seeded = seeded;
@@ -7638,7 +7721,7 @@ async function g_cutscale(db) {
       proc.kill();
     }
     if (!keep) {
-      await run(["dropdb", "-h", u.hostname, "-p", String(u.port), "-U", u.username || "onto", "--if-exists", "onto_cutscale"]);
+      await run(["dropdb", "-h", u.hostname, "-p", String(u.port), "-U", u.username || "onto", "--if-exists", CS_DB]);
       rmtree(d);
     }
   }
@@ -9822,10 +9905,10 @@ options:
       const mk = await tb.post("/api/admin/reset", { json: { mark: "seed" } });
       if (mk.status_code === 404) await tb.post("/api/admin/mark", { json: { name: "seed" } });
       console.log(`setup ${(mono() - t0).toFixed(1)}s${seeded ? " (seeded)" : ""}, server ${base}`);
-      for (const g of ["api", "rules", "reindex", "notfound"]) {
+      for (const g of ["api", "rules", "reindex", "notfound", "gvis"]) {
         if (groups.includes(g)) {
           const t = mono();
-          await (g === "api" ? g_api(A, base) : g === "rules" ? g_rules(A, base) : g === "notfound" ? g_notfound(A, base) : g_reindex(A, a.db));
+          await (g === "api" ? g_api(A, base) : g === "rules" ? g_rules(A, base) : g === "notfound" ? g_notfound(A, base) : g === "gvis" ? g_gvis(A) : g_reindex(A, a.db));
           console.log(`group ${g} ${(mono() - t).toFixed(1)}s`);
           await tb.post("/api/admin/reset", { json: { mark: "seed" } });
           await tb.post("/api/admin/clock", { json: { set: T0 } });

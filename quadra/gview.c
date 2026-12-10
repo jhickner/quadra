@@ -22,13 +22,7 @@
 
 static const char *S_(const char *s) { return s ? s : ""; }
 
-static const char *vis_gids(quadra_ctx *x, const qj *person) {
-  quadra_sync_graphs(x);
-  quadra_sync_graph_meta(x);
-  qj *ids = qj_arr(A_), *r;
-  QJ_EACH(i, r, Q0(x, quadra_vis_sql(x, person))) qj_push(ids, qj_int(A_, qj_gi(r, "id", 0)));
-  return quadra_pg_int_array(A_, ids);
-}
+static const char *vis_gids(quadra_ctx *x, const qj *person) { return quadra_vis_in(x, person); }
 
 static const char *id_array(quadra_ctx *x, const qj *iris) {
   qj *ids = qj_arr(A_), *i;
@@ -41,10 +35,10 @@ static const char *edges(quadra_ctx *x, const char *src, const char *at, const c
   const char *pf = pred ? quadra_printf(A_, " and q.p = %s", pred) : "";
   quadra_buf b = {0};
   if (out)
-    quadra_buf_printf(&b, "(select q.p, 'out'::text as d, q.o as x, q.g from %s q join term k on k.id = q.o where q.s %s and q.g = any(%s::bigint[]) and q.p <> %s and k.kind = 1%s)",
+    quadra_buf_printf(&b, "(select q.p, 'out'::text as d, q.o as x, q.g from %s q join term k on k.id = q.o where q.s %s and q.g in %s and q.p <> %s and k.kind = 1%s)",
                       src, at, g, ty, pf);
   if (out && in) quadra_buf_put(&b, " union all ");
-  if (in) quadra_buf_printf(&b, "(select q.p, 'in'::text as d, q.s as x, q.g from %s q where q.o %s and q.g = any(%s::bigint[])%s)", src, at, g, pf);
+  if (in) quadra_buf_printf(&b, "(select q.p, 'in'::text as d, q.s as x, q.g from %s q where q.o %s and q.g in %s%s)", src, at, g, pf);
   return quadra_buf_take(&b, A_);
 }
 
@@ -125,14 +119,14 @@ qj *quadra_gv_node(quadra_ctx *x, const char *iri, const qj *person, long long v
   if (t < 0) return o;
   const char *src = quadra_qsrc(x, v);
   quadra_params p = {.a = A_};
-  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = quadra_param(&p, g), *pty = quadra_param(&p, quadra_i(x, ty)),
+  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = g, *pty = quadra_param(&p, quadra_i(x, ty)),
              *pex = quadra_param(&p, id_array(x, ex));
   qj *rows = quadra_qp(
       x,
       quadra_printf(
           A_,
           "with e as materialized (select z.p, z.d, z.x, z.g from (%s) z limit %d), "
-          "t as materialized (select u.x, c.o as c from (select distinct x from e) u join %s c on c.s = u.x and c.p = %s and c.g = any(%s::bigint[])) "
+          "t as materialized (select u.x, c.o as c from (select distinct x from e) u join %s c on c.s = u.x and c.p = %s and c.g in %s) "
           "select y.k, sp_ntid(y.a) as a, y.d, sp_ntid(y.b) as b, y.n, (select m.key from graph_meta m where y.k = 'g' and m.gid = y.b limit 1) as gk from ("
           "select 'p'::text as k, e.p as a, e.d, null::bigint as b, count(distinct e.x) as n from e where e.x <> all(%s::bigint[]) group by e.p, e.d "
           "union all select 'c', e.p, e.d, t.c, count(distinct e.x) from e join t on t.x = e.x where e.x <> all(%s::bigint[]) group by e.p, e.d, t.c "
@@ -143,24 +137,24 @@ qj *quadra_gv_node(quadra_ctx *x, const char *iri, const qj *person, long long v
           edges(x, src, quadra_printf(A_, "= %s", pt), pg, pty, 0, 0), GV_RAW + 1, src, pty, pg, pex, pex),
       &p);
   quadra_params p2 = {.a = A_};
-  const char *qt = quadra_param(&p2, quadra_i(x, t)), *qg = quadra_param(&p2, g), *qty = quadra_param(&p2, quadra_i(x, ty));
+  const char *qt = quadra_param(&p2, quadra_i(x, t)), *qg = g, *qty = quadra_param(&p2, quadra_i(x, ty));
   qj *props = quadra_qp(x,
                         quadra_printf(A_,
                                       "select sp_ntid(z.p) as p, sp_ntid(z.o) as o from (select distinct q.p, q.o from %s q join term k on k.id = q.o "
-                                      "where q.s = %s and q.g = any(%s::bigint[]) and (k.kind = 3 or q.p = %s)) z join term pt on pt.id = z.p join term ot on ot.id = z.o "
+                                      "where q.s = %s and q.g in %s and (k.kind = 3 or q.p = %s)) z join term pt on pt.id = z.p join term ot on ot.id = z.o "
                                       "order by pt.lex collate \"C\", ot.lex collate \"C\" limit 60",
                                       src, qt, qg, qty),
                         &p2);
   quadra_params p3 = {.a = A_};
   qj *home = quadra_qp(x,
                        quadra_printf(A_,
-                                     "select sp_ntid(q.g) as g, (select m.key from graph_meta m where m.gid = q.g limit 1) as gk from %s q where q.s = %s and q.g = any(%s::bigint[]) and q.g <> 0 group by q.g order by count(*) desc, q.g limit 1",
-                                     src, quadra_param(&p3, quadra_i(x, t)), quadra_param(&p3, g)),
+                                     "select sp_ntid(q.g) as g, (select m.key from graph_meta m where m.gid = q.g limit 1) as gk from %s q where q.s = %s and q.g in %s and q.g <> 0 group by q.g order by count(*) desc, q.g limit 1",
+                                     src, quadra_param(&p3, quadra_i(x, t)), g),
                        &p3);
   quadra_params p4 = {.a = A_};
   qj *uz = quadra_qp(x,
-                     quadra_printf(A_, "select exists (select 1 from %s q where q.p = %s and q.g = any(%s::bigint[])) as u", src, quadra_param(&p4, quadra_i(x, t)),
-                                   quadra_param(&p4, g)),
+                     quadra_printf(A_, "select exists (select 1 from %s q where q.p = %s and q.g in %s) as u", src, quadra_param(&p4, quadra_i(x, t)),
+                                   g),
                      &p4);
   qj_set(o, "uses", qj_bool(A_, qj_len(uz) && qj_gb(qj_at(uz, 0), "u")));
   int nr = qj_len(rows), ng = 0, nk = 0, ngr = 0;
@@ -270,23 +264,23 @@ qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, lo
   if (t < 0 || pid == -1) return out;
   const char *src = quadra_qsrc(x, v);
   quadra_params p = {.a = A_};
-  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = quadra_param(&p, g), *pty = quadra_param(&p, quadra_i(x, ty));
+  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = g, *pty = quadra_param(&p, quadra_i(x, ty));
   const char *pex = quadra_param(&p, id_array(x, o->ex)), *pgr = quadra_param(&p, id_array(x, o->gr_off)), *ppo = quadra_param(&p, id_array(x, o->pred_off));
   const char *ppid = pid >= 0 ? quadra_param(&p, quadra_i(x, pid)) : 0;
   quadra_buf w = {0};
   quadra_buf_printf(&w, "z.x <> all(%s::bigint[]) and z.g <> all(%s::bigint[]) and z.p <> all(%s::bigint[])", pex, pgr, ppo);
   if (o->cls_inv)
-    quadra_buf_printf(&w, " and not exists (select 1 from %s c where c.s = z.x and c.p = %s and c.o <> all(%s::bigint[]) and c.g = any(%s::bigint[]))", src, pty,
+    quadra_buf_printf(&w, " and not exists (select 1 from %s c where c.s = z.x and c.p = %s and c.o <> all(%s::bigint[]) and c.g in %s)", src, pty,
                       quadra_param(&p, id_array(x, o->cls_on)), pg);
   else if (qj_len(o->cls_off))
-    quadra_buf_printf(&w, " and not exists (select 1 from %s c where c.s = z.x and c.p = %s and c.o = any(%s::bigint[]) and c.g = any(%s::bigint[]))", src, pty,
+    quadra_buf_printf(&w, " and not exists (select 1 from %s c where c.s = z.x and c.p = %s and c.o = any(%s::bigint[]) and c.g in %s)", src, pty,
                       quadra_param(&p, id_array(x, o->cls_off)), pg);
   const char *jx = "";
   if (*text) {
     const char *ptx = quadra_param(&p, text), *plb = quadra_param(&p, quadra_i(x, quadra_tid(x, GV_LABEL)));
     jx = " join term xt on xt.id = z.x";
     quadra_buf_printf(&w,
-                      " and (strpos(lower(xt.lex), %s) > 0 or exists (select 1 from %s l join term lt on lt.id = l.o where l.s = z.x and l.p = %s and l.g = any(%s::bigint[]) "
+                      " and (strpos(lower(xt.lex), %s) > 0 or exists (select 1 from %s l join term lt on lt.id = l.o where l.s = z.x and l.p = %s and l.g in %s "
                       "and strpos(lower(lt.lex), %s) > 0))",
                       ptx, src, plb, pg, ptx);
   }
@@ -300,8 +294,8 @@ qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, lo
   else if (!strcmp(sort, "deg"))
     list = quadra_printf(A_,
                          "select u.x, null::bigint as p, null::text as d, u.deg, row_number() over (order by u.deg desc, xt.lex collate \"C\") as ord from "
-                         "(select v.x, (select count(distinct y) from (select d.o as y from %s d where d.s = v.x and d.g = any(%s::bigint[]) union all "
-                         "select d.s from %s d where d.o = v.x and d.g = any(%s::bigint[]) limit %d) w) as deg from (select distinct x from e) v) u "
+                         "(select v.x, (select count(distinct y) from (select d.o as y from %s d where d.s = v.x and d.g in %s union all "
+                         "select d.s from %s d where d.o = v.x and d.g in %s limit %d) w) as deg from (select distinct x from e) v) u "
                          "join term xt on xt.id = u.x order by ord limit %lld offset %lld",
                          src, pg, src, pg, GV_DEG, size, off);
   else
@@ -314,7 +308,7 @@ qj *quadra_gv_nb(quadra_ctx *x, const quadra_gv_nb_opts *o, const qj *person, lo
       quadra_printf(A_,
                     "with e as materialized (select distinct z.p, z.d, z.x from (select * from (%s) w0 limit %d) z%s where %s limit %d) "
                     "select sp_ntid(r.x) as x, sp_ntid(r.p) as p, r.d, r.deg, "
-                    "(select sp_ntid(min(c.o)) from %s c where c.s = r.x and c.p = %s and c.g = any(%s::bigint[])) as cls, tt.total, tt.ne "
+                    "(select sp_ntid(min(c.o)) from %s c where c.s = r.x and c.p = %s and c.g in %s) as cls, tt.total, tt.ne "
                     "from (select count(distinct x) as total, count(*) as ne from e) tt left join (%s) r on true order by r.ord",
                     edges(x, src, quadra_printf(A_, "= %s", pt), pg, pty, o->dir, ppid), GV_RAW + 1, jx, quadra_buf_take(&w, A_), GV_LIST + 1, src, pty, pg, list),
       &p);
@@ -382,8 +376,8 @@ static qj *all_classes(quadra_ctx *x, const char *g, long long v) {
     qj *rows = quadra_qp(x,
                          quadra_printf(A_,
                                        "select sp_ntid(z.o) as c, z.n from (select q.o, count(distinct q.s) as n from %s q join term k on k.id = q.o "
-                                       "where q.p = %s and q.g = any(%s::bigint[]) and k.kind = 1 group by q.o) z",
-                                       quadra_qsrc(x, v), quadra_param(&p, quadra_i(x, ty)), quadra_param(&p, g)),
+                                       "where q.p = %s and q.g in %s and k.kind = 1 group by q.o) z",
+                                       quadra_qsrc(x, v), quadra_param(&p, quadra_i(x, ty)), g),
                          &p);
     qj *iris = qj_arr(A_), *r;
     QJ_EACH(i, r, rows) push_iri(x, iris, qj_gs(r, "c"));
@@ -448,7 +442,7 @@ qj *quadra_gv_reach(quadra_ctx *x, const char *iri, int hops, const qj *person, 
   if (t < 0) return out;
   const char *src = quadra_qsrc(x, v);
   quadra_params p = {.a = A_};
-  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = quadra_param(&p, g), *pty = quadra_param(&p, quadra_i(x, ty));
+  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = g, *pty = quadra_param(&p, quadra_i(x, ty));
   quadra_buf b = {0};
   quadra_buf_printf(&b, "with f1 as materialized (select distinct z.x from (select w.x from (%s) w limit %d) z where z.x <> %s limit %d)",
                     edges(x, src, quadra_printf(A_, "= %s", pt), pg, pty, 0, 0), GV_RRAW, pt, GV_RFRONT);
@@ -490,7 +484,7 @@ qj *quadra_gv_uses(quadra_ctx *x, const char *iri, const char *text, long long o
   qj *hit = quadra_qcache_get(x->app, pk, A_);
   if (hit) return hit;
   quadra_params p = {.a = A_};
-  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = quadra_param(&p, g);
+  const char *pt = quadra_param(&p, quadra_i(x, t)), *pg = g;
   const char *jw = "";
   if (*tx) {
     const char *ptx = quadra_param(&p, tx);
@@ -499,7 +493,7 @@ qj *quadra_gv_uses(quadra_ctx *x, const char *iri, const char *text, long long o
                        " or exists (select 1 from ix where ix.term = q.s and strpos(lower(ix.label), %s) > 0))",
                        ptx, ptx, ptx);
   }
-  const char *base = quadra_printf(A_, "select distinct q.s, q.o from %s q where q.p = %s and q.g = any(%s::bigint[])%s", src, pt, pg, jw);
+  const char *base = quadra_printf(A_, "select distinct q.s, q.o from %s q where q.p = %s and q.g in %s%s", src, pt, pg, jw);
   qj *cn = quadra_qcache_get(x->app, ck, A_);
   if (!cn) {
     qj *r = qj_at(quadra_qp(x, quadra_printf(A_, "select count(*) as n from (%s limit %d) z", base, GV_UCAP + 1), &p), 0);
@@ -514,7 +508,7 @@ qj *quadra_gv_uses(quadra_ctx *x, const char *iri, const char *text, long long o
   const char *pty = quadra_param(&p, quadra_i(x, ty));
   qj *res = quadra_qp(x,
                       quadra_printf(A_,
-                                    "select sp_ntid(z.s) as s, sp_ntid(z.o) as o, (select sp_ntid(min(c.o)) from %s c where c.s = z.s and c.p = %s and c.g = any(%s::bigint[])) as cls "
+                                    "select sp_ntid(z.s) as s, sp_ntid(z.o) as o, (select sp_ntid(min(c.o)) from %s c where c.s = z.s and c.p = %s and c.g in %s) as cls "
                                     "from (%s order by q.o, q.s limit %lld offset %lld) z order by z.o, z.s",
                                     src, pty, pg, base, size, off),
                       &p);
