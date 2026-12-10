@@ -120,6 +120,22 @@ def seed_hash(schema="pilot"):
     return h.hexdigest()[:16]
 
 
+def meta_get(db, schema, key):
+    import psycopg
+    try:
+        with psycopg.connect(db, autocommit=True) as c:
+            r = c.execute(f"select val from {schema}.meta where key = %s", (key,)).fetchone()
+            return r[0] if r else None
+    except Exception:
+        return None
+
+
+def meta_set(db, schema, key, val):
+    import psycopg
+    with psycopg.connect(db, autocommit=True) as c:
+        c.execute(f"insert into {schema}.meta values (%s, %s) on conflict (key) do update set val = excluded.val", (key, val))
+
+
 async def ensure_seed(env, db, schema="pilot"):
     import psycopg
     cfg, ex = SEEDS[schema]
@@ -2256,13 +2272,13 @@ async def g_busy(browser, base, A, db):
     await pg.goto(base + "/query?text=" + urllib.parse.quote("SELECT ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } } LIMIT 5"))
     await wait_ready(pg, "query", 0)
     check(not hold.routes and await pg.locator("#qres *").count() == 0, "busy: query link loads without running")
+    await pg.clock.pause_at((await pg.evaluate("Date.now()") + 1000) / 1000)
     s = await seq(pg)
     await pg.click("#qrun")
     await wait_ready(pg, "query-running", s)
     check(await pg.is_disabled("#qrun") and await pg.locator("#qrun .spin").count() == 1 and "Running" in await pg.inner_text("#qrun"),
           "busy: Run shows spinner and is disabled")
     check(await pg.locator("#qres .rbar .spin").count() == 1 and await pg.locator("#qres [data-cancel]").count() == 1, "busy: running bar with Cancel")
-    await pg.clock.pause_at((await pg.evaluate("Date.now()") + 50) / 1000)
     e0 = await elapsed(pg, "#qres .rbar .el")
     await pg.clock.run_for(2000)
     e1 = await elapsed(pg, "#qres .rbar .el")
@@ -4835,17 +4851,15 @@ class GvScale:
     async def start(self):
         import inspect
         stamp = hashlib.sha256((inspect.getsource(gvs_data) + str(GS_N)).encode()).hexdigest()[:16]
-        sf = os.path.join(self.dir, "stamp")
         seeded = False
-        if not (os.path.exists(sf) and open(sf).read() == stamp and (await self.cli("ontology", "show")).returncode == 0):
+        if await asyncio.to_thread(meta_get, self.db, "pilot_gvs", "pilot_seed") != stamp:
             files = await asyncio.to_thread(gvs_data, self.dir, GS_N)
             r = await self.cli("init", "--reset")
             check(r.returncode == 0, f"gvscale: init {r.stderr[-300:]}")
             for f, g in [(files["code"], "source/moda-code")] + [(files[v], "feature/moda") for v in range(3)]:
                 r = await self.cli("load", f, "--graph", g, "--replace")
                 check(r.returncode == 0 and '"applied": true' in r.stdout, f"gvscale: load {os.path.basename(f)} {r.stdout[-200:]} {r.stderr[-300:]}")
-            with open(sf, "w") as fh:
-                fh.write(stamp)
+            await asyncio.to_thread(meta_set, self.db, "pilot_gvs", "pilot_seed", stamp)
             seeded = True
         self.proc = subprocess.Popen(cli_cmd("--schema", "pilot_gvs", "serve", "--port", str(self.port)), cwd=ROOT, env=self.env,
                                      stdout=open(os.path.join(SHOTS, "server-gvs.log"), "w"), stderr=subprocess.STDOUT)
@@ -7556,7 +7570,7 @@ async def g_ixboot(X):
         ld = await c.post("/api/load?graph=hw/power", content=f'<urn:pilot:ixboot:{uniq}> <http://www.w3.org/2000/01/rdf-schema#label> "{lab}" .\n'.encode(),
                           headers={"Content-Type": "application/n-triples"}, timeout=10)
         dt = time.monotonic() - t
-        check(ld.status_code < 300 and dt < 3, f"ixboot: a write during the rebuild returns without waiting on it ({ld.status_code}, {dt:.2f}s) {ld.text[:200]}")
+        check(ld.status_code < 300 and dt < 3, f"ixboot: a write during the rebuild returns without waiting on it ({ld.status_code}, {dt:.2f}s) {ld.text[-300:]}")
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True)
             views = await asyncio.gather(*[ix_badge(browser, base, th, w, h) for th, w, h in (("dark", 1440, 700), ("light", 1440, 700), ("light", 390, 800), ("dark", 390, 800))])
