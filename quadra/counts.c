@@ -48,13 +48,34 @@ typedef struct {
   int dup;
 } vis;
 
+static vis pick_sql(quadra_ctx *x, const char *vs);
+
 static vis pick(quadra_ctx *x, const qj *person) {
   quadra_sync_graphs(x);
   quadra_sync_graph_meta(x);
+  const char *vs = quadra_vis_sql(x, person);
+  char h[65];
+  const char *kt = quadra_printf(A_, "cntvis\x1f%lld\x1f%s", quadra_head(x), vs);
+  quadra_sha256_hex(kt, strlen(kt), h);
+  const char *key = quadra_printf(A_, "cntvis:%s", h);
+  qj *c = quadra_qcache_get(x->app, key, A_);
+  if (c) return (vis){qj_gs(c, "s")[0], qj_gs(c, "arr"), qj_gb(c, "dup")};
+  vis v = pick_sql(x, vs);
+  if (strlen(v.arr) < 65536) {
+    c = qj_obj(A_);
+    qj_set(c, "s", qj_strf(A_, "%c", v.s));
+    qj_set(c, "arr", qj_str(A_, v.arr));
+    qj_set(c, "dup", qj_bool(A_, v.dup));
+    quadra_qcache_put(x->app, key, c);
+  }
+  return v;
+}
+
+static vis pick_sql(quadra_ctx *x, const char *vs) {
   qj *r = Q10(x, quadra_printf(A_,
                                "select coalesce(array_agg(id) filter (where not v), '{}')::text as inv, (array[0::bigint] || coalesce(array_agg(id) filter (where v), '{}'))::text as vis, "
-                               "count(*) filter (where not v) as ni, count(*) as n, exists (select 1 from cnt_dup) as dup from (select g.id, g.id in (%s) as v from graph g) z",
-                               quadra_vis_sql(x, person)));
+                               "count(*) filter (where not v) as ni, count(*) as n, exists (select 1 from cnt_dup) as dup from (select g.id, g.id in (%s) as v from graph g where g.retired_in = 9223372036854775807) z",
+                               vs));
   long long ni = qj_gi(r, "ni", 0), n = qj_gi(r, "n", 0);
   int dup = qj_gb(r, "dup");
   if (!ni) return (vis){'A', "{}", dup};

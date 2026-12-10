@@ -196,7 +196,7 @@ static qj *gv_minus_ex(quadra_ctx *x, qj *rows, long long t, long long ty, const
   const char *pt = quadra_param(&p, quadra_i(x, t)), *pty = quadra_param(&p, quadra_i(x, ty)), *pex = quadra_param(&p, ids);
   qj *hits = quadra_qp(x,
                        quadra_printf(A_,
-                                     "select sp_ntid(e.p) as p, e.d, e.x, sp_ntid(c.o) as c from (select distinct w.p, w.d, w.x from (%s) w where w.x = any(%s::bigint[])) e "
+                                     "select sp_ntid(e.p) as p, e.d, e.x::text as x, sp_ntid(c.o) as c from (select distinct w.p, w.d, w.x from (%s) w where w.x = any(%s::bigint[])) e "
                                      "left join lateral (select distinct c.o from %s c where c.s = e.x and c.p = %s and c.g in %s) c on true",
                                      edges(x, src, quadra_printf(A_, "= %s", pt), g, pty, 0, 0), pex, src, pty, g),
                        &p);

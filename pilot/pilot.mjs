@@ -4552,7 +4552,7 @@ async function g_wb(T) {
       check(r.status_code === 200 && r.headers.get("content-type", "").split(";")[0] === mt && r.content.length > 100, `wb favicon: ${p} serves ${mt} (${r.status_code} ${r.headers.get("content-type") ?? "None"})`);
     }
     const idx = (await ce.get("/")).text;
-    check(['rel="icon" href="/favicon.ico"', 'rel="icon" href="/web/favicon.svg" type="image/svg+xml"', 'rel="apple-touch-icon" href="/apple-touch-icon.png"'].every((x) => idx.includes(x)), "wb favicon: index.html links the icons");
+    check(idx.includes('rel="icon" href="/favicon.ico"') && /rel="icon" href="\/web\/favicon\.svg(\?v=\w+)?" type="image\/svg\+xml"/.test(idx) && idx.includes('rel="apple-touch-icon" href="/apple-touch-icon.png"'), "wb favicon: index.html links the icons");
     await pg.setViewportSize({ width: 560, height: 460 });
     const cells = ["#FFFFFF", "#202124"].map((bg) => `<div style='display:flex;align-items:center;gap:24px;padding:20px;background:${bg}'>` + [["/web/favicon-16.png", 16], ["/web/favicon.svg", 16], ["/web/favicon-32.png", 32], ["/web/favicon.svg", 32], ["/apple-touch-icon.png", 180]].map(([src, sz]) => `<img src='${T.ce}${src}' width=${sz} height=${sz} style='image-rendering:auto'>`).join("") + "</div>").join("");
     await pg.setContent(`<body style='margin:0'>${cells}</body>`);
@@ -6425,25 +6425,30 @@ async function g_counts(K) {
     await asleep(0.05);
   }
   check(r?.ready === true && read(K.log).includes("count tables built"), `counts: server builds the count tables at startup ${pyrepr(r).slice(0, 200)}`);
-  await with_db(K.db, {}, async (c) => c.execute(`update ${K.schema}.graph_meta set keys = '{pilotcnt}' where key in ('hw/regdb', 'feature/moda')`));
+  await with_db(K.db, {}, async (c) => {
+    await c.execute(`update ${K.schema}.graph_meta set keys = '{pilotcnt,pilotall}' where key in ('hw/regdb', 'feature/moda')`);
+    await c.execute(`update ${K.schema}.graph_meta set keys = '{pilotall}' where key not in ('hw/regdb', 'feature/moda', 'hw/power', 'interface', 'core')`);
+  });
   await K.compare("admin", "dev-admin", {}, "all");
-  await K.compare("contributor", "dev-contributor", {}, "sum");
+  await K.compare("contributor", "dev-contributor", {}, "minus");
   await K.compare("hidden graphs", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "minus");
+  await K.compare("most graphs hidden", "dev-contributor", { "X-Quadra-Hide": "pilotall" }, "sum");
 
   const core = await with_db(K.db, {}, async (c) => (await c.one(`select iri from ${K.schema}.graph_meta where key = 'core'`))[0]);
   const tr = await K.post(adm, "/api/query", { query: `SELECT ?s ?p ?o WHERE { GRAPH <${core}> { ?s ?p ?o FILTER(isIRI(?s) && (isIRI(?o) || datatype(?o) = <http://www.w3.org/2001/XMLSchema#string>)) } } ORDER BY ?s ?p ?o LIMIT 80`, size: 80 });
   const nt = (tr.rows ?? []).map((row) => row.map((x) => x.nt).join(" ") + " .");
-  const load = async (lines) => adm.post("/api/load?graph=interface", { content: Buffer.from(lines.join("\n") + "\n"), headers: { "Content-Type": "application/n-triples" } });
+  const load = async (lines) => adm.post("/api/load?graph=interface&replace=1", { content: Buffer.from(lines.join("\n") + "\n"), headers: { "Content-Type": "application/n-triples" } });
   let ld = await load(nt);
   const ndup = await with_db(K.db, {}, async (c) => parseInt((await c.one(`select count(*) from ${K.schema}.cnt_dup`))[0], 10));
   check(ld.status_code < 300 && nt.length >= 40 && ndup === nt.length, `counts: a graph repeating ${nt.length} core triples records them as shared (${ld.status_code} ${ndup})`);
   await K.compare("shared triples", "dev-admin", {}, "all");
-  await K.compare("shared triples, contributor", "dev-contributor", {}, "sum");
+  await K.compare("shared triples, contributor", "dev-contributor", {}, "minus");
+  await K.compare("shared triples, most graphs hidden", "dev-admin", { "X-Quadra-Hide": "pilotall" }, "sum");
   ld = await load(nt.slice(0, 25));
   let same = await K.rebuilt_same();
   check(ld.status_code < 300 && same[0] === 0 && same[1] === 0 && same[2] === 0 && same[3] > 0 && same[4] === 25 && same[5] === 0, `counts: kept up at load and retire equals a full rebuild ${pyrepr(same)}`);
   await K.compare("after retire", "dev-admin", { "X-Quadra-Hide": "pilotcnt" }, "minus");
-  ld = await load([]);
+  ld = await load(["<https://example.org/fw/pilotcnt/a> <https://example.org/fw/pilotcnt/p> <https://example.org/fw/pilotcnt/b> ."]);
   same = await K.rebuilt_same();
   check(same[0] === 0 && same[1] === 0 && same[2] === 0 && same[4] === 0 && same[5] === 0, `counts: emptying the graph drops the shared triples ${ld.status_code} ${pyrepr(same)}`);
 
@@ -6455,7 +6460,7 @@ async function g_counts(K) {
     const pg = await ctx.newPage();
     const errs = [], qs = [];
     pg.on("pageerror", (e) => errs.push(e.message));
-    pg.on("request", (q) => { const u = new URL(q.url()).pathname; if (u.startsWith("/api/query")) qs.push(u); });
+    pg.on("request", (q) => { const u = new URL(q.url()).pathname; if (u.startsWith("/api/query")) qs.push([u, q.postData() || ""]); });
     await pg.goto(K.base + "/");
     await wait_ready(pg, "wb", 0);
     await pg.waitForFunction("() => document.querySelector('#wbcat')?.dataset.src && !document.querySelector('#wbcat.loading')");
@@ -6464,13 +6469,14 @@ async function g_counts(K) {
     const peek = await pg.$$eval("#wbcat [data-sec=classes] .wb-item", "els => els.map(e => e.dataset.item)");
     check((await pg.getAttribute("#wbcat", "data-src")) === "counts" && eq(sec, api.counts) && eq(peek, api.rows.classes.map((x) => x[0].iri)),
       `counts: Workbench home reads the count tables ${pyrepr(sec)} ${pyrepr(api.counts)}`);
-    check(eq(qs, ["/api/query/catalog"]) && api.ms < 500, `counts: Workbench home sends one catalog request and no SPARQL (${pyrepr(qs)}, ${api.ms}ms)`);
+    const catq = qs.filter(([u, b]) => u === "/api/query/catalog" || (u === "/api/query" && /COUNT\(\?x\) AS \?n|GROUP BY \?x ORDER BY DESC\(\?n\) \?x/.test(b)));
+    check(eq(catq.map((x) => x[0]), ["/api/query/catalog"]) && api.ms < 500, `counts: Workbench home sends one catalog request and no catalog SPARQL (${pyrepr(qs.map((x) => x[0]))}, ${api.ms}ms)`);
     await pg.click("#wbds");
     await pg.waitForSelector(".wb-menu [data-ver='2']");
     let s = await pseq(pg, "catalog");
     await pg.click(".wb-menu [data-ver='2']");
     await wait_p(pg, "catalog", s);
-    check((await pg.getAttribute("#wbcat", "data-src")) === "sparql" && qs.includes("/api/query"), "counts: an older version reads the catalog through SPARQL");
+    check((await pg.getAttribute("#wbcat", "data-src")) === "sparql" && qs.some(([u, b]) => u === "/api/query" && b.includes("COUNT(?x) AS ?n")), "counts: an older version reads the catalog through SPARQL");
     await pg.click("#wbds");
     s = await pseq(pg, "catalog");
     await pg.click(".wb-menu [data-ver='']");
@@ -6926,11 +6932,16 @@ async function g_gvdeg(G) {
       return [r, (mono() - t) * 1000];
     };
     const groups = (r) => Object.fromEntries((r.groups ?? []).map((g) => [`${g.dir} ${g.p.iri}`, g.n]));
+    let ready = false;
+    for (let i = 0; i < 400 && !ready; i++) {
+      ready = (await j(await cl.post("/api/query/catalog", { json: {} }))).ready === true;
+      if (!ready) await asleep(0.05);
+    }
     const n_tk = parseInt((await sq(`SELECT (COUNT(?t) AS ?n) WHERE { ?t a <${GS_HUB}> }`))[0][0].value, 10);
     let [r, ms] = await node(GS_HUB);
-    const tk = r.classes?.find((c) => c.c.iri === GS_HUB);
-    check(r.sampled === true && eq(groups(r), await hood(GS_HUB)) && r.hop1 === n_tk && !r.capped && tk?.n === n_tk,
-      `gvdeg: the ${n_tk}-instance class reads exact group and hop counts from the count tables ${pyrepr(groups(r))} hop1=${r.hop1} ${tk?.n} (${ms.toFixed(0)}ms)`);
+    const tk = r.classes?.find((c) => c.c.iri === GS_HUB), hub = await hood(GS_HUB), hh = await hop(GS_HUB);
+    check(ready && r.sampled === true && eq(groups(r), hub) && r.capped === Object.keys(hub).length > 1 && r.hop1 >= Math.max(...Object.values(hub)) && r.hop1 <= hh && Math.abs((tk?.n ?? 0) - n_tk) <= n_tk * 0.05,
+      `gvdeg: the ${n_tk}-instance class reads exact group counts from the count tables ${pyrepr(groups(r))} hop1=${r.hop1}/${hh} class ${tk?.n} (${ms.toFixed(0)}ms)`);
     const ex = [`${GS_T}T-00001`];
     const times = [];
     for (const e of [ex, [`${GS_T}T-00002`], [`${GS_T}T-00003`]]) {

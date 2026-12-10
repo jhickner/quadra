@@ -3130,7 +3130,7 @@ static const char *const ETAG_ROUTES[] = {"/api/search",     "/api/terms",      
                                           "/api/resolve",    "/api/impact",      "/api/schema",      "/api/diff",          "/api/diff/count",    "/api/versions",
                                           "/api/graph/node", "/api/graph/nb",    "/api/graph/reach", "/api/graph/classes", "/api/graph/uses",    0};
 
-static const char *const READ_POSTS[] = {"/api/query", "/api/query/cancel", "/api/query/explain", "/api/typed-query", "/api/login", 0};
+static const char *const READ_POSTS[] = {"/api/query", "/api/query/cancel", "/api/query/catalog", "/api/query/explain", "/api/typed-query", "/api/login", 0};
 
 static int in_list(const char *const *l, const char *path) {
   for (int i = 0; l[i]; i++)
