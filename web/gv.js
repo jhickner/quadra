@@ -2102,7 +2102,7 @@ function drawNarrowC(f, u) {
   bar.onclick = (e) => { const a = e.target.closest('[data-act]'); if (!a) return; if (a.dataset.act === 'focus') setFocus(u); else if (a.dataset.act === 'query') queryNode(u); else { const last = V.S.cols[V.S.cols.length - 1]; if (!last.key && f.groups[0]) openCol(u, f.groups[0].key); } };
 }
 
-const ROWS_I = 4;
+const ROWS_I = 50;
 const IPAGE = 50;
 const CLS_T = ['http://www.w3.org/2002/07/owl#Class', 'http://www.w3.org/2000/01/rdf-schema#Class'];
 const isSI = () => V.S.mode === 's' || V.S.mode === 'i';
@@ -2175,6 +2175,8 @@ function pz(stage, box, w, h) {
   stage.onpointermove = (e) => { if (!drag) return; Z.P.x = drag.px + e.clientX - drag.x; Z.P.y = drag.py + e.clientY - drag.y; apply(); };
   stage.onpointerup = stage.onpointercancel = () => { drag = null; stage.classList.remove('drag'); };
   stage.onwheel = (e) => {
+    const sl = !e.ctrlKey && !e.metaKey && e.target.closest('.gv-ibl');
+    if (sl && sl.scrollHeight > sl.clientHeight + 1 && (e.deltaY < 0 ? sl.scrollTop > 0 : sl.scrollTop + sl.clientHeight < sl.scrollHeight - 1)) return;
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) Z.zoomBy(Math.exp(-e.deltaY / 300), e.clientX, e.clientY);
     else { Z.P.x -= e.deltaX; Z.P.y -= e.deltaY; apply(); }
@@ -2535,7 +2537,7 @@ async function renderI(my) {
   }
   const [cn, lists] = await Promise.all([
     cls ? memo0('cn ' + cls.iri, () => gq('insts', { iri: cls.iri, size: 1, sort: 'id' })).then((r) => r.all, () => null) : Promise.resolve(null),
-    settled(groups.map((g) => (g.n <= 2 ? nb(S.focus, g, 0, g.n, { sort: 'deg' }) : st.open[g.key] ? nb(S.focus, g, (st.pg[g.key] || 0) * (narrow() ? 3 : ROWS_I), narrow() ? 3 : ROWS_I, { text: st.tx[g.key] || '' }) : Promise.resolve(null))), (i) => ({ rows: [], total: groups[i].n, failed: true })),
+    settled(groups.map((g) => (g.n <= 2 ? nb(S.focus, g, 0, g.n, { sort: 'deg' }) : st.open[g.key] ? nb(S.focus, g, (st.pg[g.key] || 0) * ROWS_I, ROWS_I, { text: st.tx[g.key] || '' }) : Promise.resolve(null))), (i) => ({ rows: [], total: groups[i].n, failed: true })),
   ]);
   if (my !== V.rseq) return null;
   const C0 = cls ? { iri: cls.iri, name: cls.name, n: cn } : null;
@@ -2555,10 +2557,10 @@ async function renderI(my) {
 function grpCls(g) { return g.cls ? { iri: g.cls, name: g.clsName } : null; }
 function boxHtml(x, nw) {
   const g = x.g, st = igS(), c = grpCls(g), l = x.l || { rows: [], total: g.n };
-  const pg = st.pg[g.key] || 0, per = nw ? 3 : ROWS_I, tot = l.total;
+  const pg = st.pg[g.key] || 0, per = ROWS_I, tot = l.total, nm = c ? c.name : g.pq;
   const a = tot ? pg * per + 1 : 0, z = pg * per + l.rows.length;
-  const rows = l.rows.map((r) => { const d = disp(r); return `<button class="gv-ibr" data-go2="${esc(r.iri)}" title="${esc(r.iri)}"><span class="nm${r.label ? '' : ' mono'}">${esc(d.t)}</span><span class="ty">${esc(r.clsName && r.clsName !== g.clsName ? r.clsName : '')}</span></button>`; }).join('');
-  return `<div class="gv-ib" data-gk="${esc(g.key)}"><div class="gv-ibh">${c ? swatch(c.iri) : ''}<span class="t">${esc(c ? c.name : g.pq)}</span><span class="n mono">${n(g.n)}</span><label class="gv-ibf">${IC.search(11)}<input placeholder="Filter" value="${esc(st.tx[g.key] || '')}" aria-label="Filter ${esc(g.pq)}" autocomplete="off" spellcheck="false" data-gtx="${esc(g.key)}"></label><button class="gv-ibx" data-gtog="${esc(g.key)}" aria-label="Collapse">${IC.up}</button></div><div class="gv-ibl">${rows || '<div class="wb-none">0</div>'}</div><div class="gv-ibft"><span class="mono">${n(a)}–${n(z)} of ${n(tot)}</span><span class="gv-pgs"><button class="wb-pg step" data-gpg="-1" data-gk2="${esc(g.key)}" ${pg <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-gpg="1" data-gk2="${esc(g.key)}" ${z >= tot ? 'disabled' : ''} aria-label="Next page">›</button></span></div></div>`;
+  const rows = l.rows.map((r) => { const d = disp(r); return `<button class="gv-ibr" data-go2="${esc(r.iri)}"><span class="nm${r.label ? '' : ' mono'}" title="${esc(d.t)}">${esc(d.t)}</span><span class="ty">${esc(r.clsName && r.clsName !== g.clsName ? r.clsName : '')}</span></button>`; }).join('');
+  return `<div class="gv-ib" data-gk="${esc(g.key)}"><div class="gv-ibh">${nw ? '' : `<div class="r1">${c ? swatch(c.iri) : ''}<span class="t" title="${esc(nm)}">${esc(nm)}</span><span class="n mono">${n(g.n)}</span><button class="gv-ibx" data-gtog="${esc(g.key)}" aria-label="Collapse">${IC.up}</button></div>`}<label class="gv-ibf">${IC.search(11)}<input placeholder="Filter" value="${esc(st.tx[g.key] || '')}" aria-label="Filter ${esc(g.pq)}" autocomplete="off" spellcheck="false" data-gtx="${esc(g.key)}"></label></div><div class="gv-ibl">${rows || '<div class="wb-none">0</div>'}</div><div class="gv-ibft"><span class="mono">${n(a)}–${n(z)} of ${n(tot)}</span><span class="gv-pgs"><button class="wb-pg step" data-gpg="-1" data-gk2="${esc(g.key)}" ${pg <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-gpg="1" data-gk2="${esc(g.key)}" ${z >= tot ? 'disabled' : ''} aria-label="Next page">›</button></span></div></div>`;
 }
 
 function bindIGroups(host, f) {
@@ -2667,7 +2669,7 @@ function drawIList(f, cls, G) {
     const g = x.g, one = x.st === 'flat' && x.l && x.l.rows.length === 1 ? x.l.rows[0] : null;
     const open = x.st === 'open' || (x.st === 'flat' && !one && st.open[g.key]);
     const head = `<button class="gv-iar" ${one ? `data-go2="${esc(one.iri)}"` : `data-gtog="${esc(g.key)}"`}><span class="p mono">${g.dir === 'in' ? '← ' : ''}${esc(g.pq)}</span>${swatch(one ? one.cls : g.cls)}<span class="c">${esc(one ? disp(one).t : (g.clsName || g.pq))}</span>${one ? '' : `<span class="n mono">${n(g.n)}</span>`}<span class="ch">${open ? IC.down : IC.next}</span></button>`;
-    return `<div class="gv-ia${open ? ' open' : ''}" data-gk="${esc(g.key)}">${head}${open ? boxHtml(x.st === 'flat' ? Object.assign({}, x) : x, true).replace(/<div class="gv-ibh">[\s\S]*?<\/button><\/div>/, `<div class="gv-ibh"><label class="gv-ibf">${IC.search(11)}<input placeholder="Filter" value="${esc(st.tx[g.key] || '')}" aria-label="Filter ${esc(g.pq)}" autocomplete="off" spellcheck="false" data-gtx="${esc(g.key)}"></label></div>`) : ''}</div>`;
+    return `<div class="gv-ia${open ? ' open' : ''}" data-gk="${esc(g.key)}">${head}${open ? boxHtml(x, true) : ''}</div>`;
   }).join('');
   host.innerHTML = `<div class="gv-ifc"><div class="l1">${swatch(cls ? cls.iri : null)}<span class="mono">${esc(id)}</span>${cls ? `<button class="gv-ifk" data-scls="${esc(cls.iri)}">${IC.list}${esc(cls.name)}${cls.n != null ? ` <b class="mono">${n(cls.n)}</b>` : ''}</button>` : ''}</div>${sub ? `<div class="l2">${esc(sub)}</div>` : ''}</div><div class="gv-ial">${rows}</div>`;
   bindIGroups(host, f);

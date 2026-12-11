@@ -5429,6 +5429,9 @@ const GV_HOOD = { "in https://example.org/fw/affects": GV_TICKETS, "out http://w
   "out https://example.org/fw/implementedBy": GV_FNS.length, "out http://www.w3.org/ns/prov#wasDerivedFrom": 3, "out https://example.org/fw/partOf": 1 };
 const GV_IDLE = "() => window.__gv && !document.querySelector('#gvbody.loading, #gvstage[data-anim], #gvbusy.on, #gvpanel[data-pend], .gv-res[data-pend], .gv-uses[data-pend], #gvleg[data-pend], #gvtp[data-pend], [data-gvp]') && ![...document.querySelectorAll('#gvcnt, [data-hn]')].some((e) => e.textContent.includes('…'))";
 
+const GV_BOX_JS = `(k) => { const b = document.querySelector(\`[data-gk="\${k}"] .gv-ib, .gv-ib[data-gk="\${k}"]\`); const l = b.querySelector('.gv-ibl'), r = l.querySelector('.gv-ibr'), br = b.getBoundingClientRect(); const n = b.querySelector('.gv-ibh .n'), t = b.querySelector('.gv-ibh .t'); const lh = n ? parseFloat(getComputedStyle(n).lineHeight) || 18 : 0; const out = [...b.querySelectorAll('.gv-ibh *, .gv-ibft *, .gv-ibr .nm')].filter((e) => { const x = e.getBoundingClientRect(); return x.width > 0 && (x.right > br.right + 1 || x.left < br.left - 1); }).map((e) => e.className).slice(0, 4); return { rows: l.querySelectorAll('.gv-ibr').length, vis: r ? Math.round(l.clientHeight / r.offsetHeight * 10) / 10 : 0, scroll: l.scrollHeight > l.clientHeight + 1, foot: b.querySelector('.gv-ibft .mono').textContent, prev: b.querySelector("[data-gpg='-1']").disabled, next: b.querySelector("[data-gpg='1']").disabled, oneline: !n || n.getBoundingClientRect().height <= lh * 1.5, tfit: !t || t.scrollWidth <= t.clientWidth, out }; }`;
+const n_ = (x) => x.toLocaleString("en-US");
+
 function GV_K(d, p) {
   return `${d} ${p}`;
 }
@@ -6609,8 +6612,8 @@ async function gsi_schema(browser, G, theme, w, h, want) {
 async function gsi_inst(browser, G, theme, w, h) {
   const [ctx, pg, errs] = await gv_ctx(browser, G.base, w, h, theme);
   const tag = `gvsi instance ${theme} ${w}`;
-  const nw = w < 820, per = nw ? 3 : 4;
-  const SA = "out http://www.w3.org/2000/01/rdf-schema#seeAlso";
+  const nw = w < 820, per = 50, nsa = GV_HOOD["out http://www.w3.org/2000/01/rdf-schema#seeAlso"];
+  const SA = "out http://www.w3.org/2000/01/rdf-schema#seeAlso", AF = "in https://example.org/fw/affects";
   const box = (k) => `[data-gk='${k}']`;
   const ig = async () => ((await gv_st(pg)).si || {}).groups || [];
   try {
@@ -6620,13 +6623,31 @@ async function gsi_inst(browser, G, theme, w, h) {
     let gs = await ig();
     const byk = Object.fromEntries(gs.map((g) => [g.key, g]));
     check(eq(Object.fromEntries(gs.map((g) => [g.key, g.n])), GV_HOOD), `${tag}: link groups follow the predicates with counts ${pyrepr(gs.map((g) => [g.key, g.n]))}`);
-    check(byk[SA]?.st === "open" && byk[SA].rows.length === per && byk["in https://example.org/fw/affects"]?.st === "closed" && byk["out https://example.org/fw/partOf"]?.st === "flat", `${tag}: the first big out group opens with ${per} rows, in groups stay collapsed, single links draw as nodes ${pyrepr(gs.map((g) => [g.key, g.st, g.rows.length]))}`);
-    const rows = await pg.$$eval(`${box(SA)} [data-go2]`, "els => els.length");
-    check(rows === per, `${tag}: the open box draws ${per} rows ${rows}`);
-    await gv_do(pg, () => pg.click(`${box(SA)} [data-gpg='1']`));
+    check(byk[SA]?.st === "open" && byk[SA].rows.length === nsa && byk[AF]?.st === "closed" && byk["out https://example.org/fw/partOf"]?.st === "flat", `${tag}: the first big out group opens with all ${nsa} rows on one page, in groups stay collapsed, single links draw as nodes ${pyrepr(gs.map((g) => [g.key, g.st, g.rows.length]))}`);
+    let bx = await pg.evaluate(GV_BOX_JS, SA);
+    check(bx.rows === nsa && bx.foot === `1–${nsa} of ${nsa}` && bx.next && bx.prev, `${tag}: a group under ${per} shows every row with the pager off ${pyrepr(bx)}`);
+    check(bx.scroll && bx.vis >= (nw ? 6 : 7) && bx.vis <= (nw ? 8 : 9), `${tag}: the box scrolls about ${nw ? 7 : 8} rows at a time ${pyrepr(bx)}`);
+    await gv_do(pg, () => nw ? pg.click(`.gv-iar[data-gtog='${AF}']`) : pg.click(`#gvpanel .gv-rr[data-gk='${AF}']`));
     gs = await ig();
-    const sa = gs.find((g) => g.key === SA);
-    check(sa.page === 1 && sa.rows.length === per && sa.rows[0] !== byk[SA].rows[0], `${tag}: the box pager loads the next rows ${pyrepr(sa)}`);
+    const af0 = gs.find((g) => g.key === AF);
+    bx = await pg.evaluate(GV_BOX_JS, AF);
+    check(af0.st === "open" && af0.rows.length === per && bx.rows === per && bx.foot === `1–50 of ${n_(GV_TICKETS)}` && bx.prev && !bx.next && bx.scroll, `${tag}: a large group loads a page of ${per} rows that scrolls inside the box ${pyrepr(bx)}`);
+    check(bx.oneline && !bx.out.length && (nw || bx.tfit), `${tag}: the box header keeps the count on one line and fits ${pyrepr(bx)}`);
+    if (!nw) {
+      const pz0 = await pg.evaluate("() => JSON.stringify(QuadraGraphView.state.pz.P)");
+      const lb = await pg.$eval(`${box(AF)} .gv-ibl`, "e => { const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; }");
+      await pg.mouse.move(lb[0], lb[1]);
+      await pg.mouse.wheel(0, 200);
+      await pg.waitForFunction(`() => document.querySelector("[data-gk='${AF}'] .gv-ibl").scrollTop > 0`);
+      const pz1 = await pg.evaluate("() => JSON.stringify(QuadraGraphView.state.pz.P)");
+      check(pz0 === pz1, `${tag}: the wheel scrolls the box list and leaves the graph still ${pz0} ${pz1}`);
+    }
+    await pg.screenshot({ path: path.join(SHOTS, "gvsi", `box-${w}-${theme}.png`), clip: await pg.$eval(`${box(AF)}`, "e => { const b = e.closest('.gv-ia') || e; if (e.closest('.gv-ia')) b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); return { x: Math.max(0, r.left - 8), y: Math.max(0, r.top - 8), width: Math.min(innerWidth, r.width + 16), height: Math.min(innerHeight - Math.max(0, r.top - 8), r.height + 16) }; }") });
+    await gv_do(pg, () => pg.$eval(`${box(AF)} [data-gpg='1']`, "e => e.click()"));
+    gs = await ig();
+    const af = gs.find((g) => g.key === AF);
+    bx = await pg.evaluate(GV_BOX_JS, AF);
+    check(af.page === 1 && af.rows.length === per && !af.rows.some((x) => af0.rows.includes(x)) && bx.foot === `51–100 of ${n_(GV_TICKETS)}`, `${tag}: the pager moves to the next ${per} rows ${pyrepr(bx)}`);
     await pg.fill(`${box(SA)} [data-gtx]`, "doc 4");
     await pg.waitForFunction(`() => (window.__gv.si.groups.find((g) => g.key === '${SA}') || {}).rows.length === 1`);
     await gv_wait(pg, -1);
@@ -6634,6 +6655,7 @@ async function gsi_inst(browser, G, theme, w, h) {
     check(eq(gs.find((g) => g.key === SA).rows, [GV_M + "source/doc-40"]), `${tag}: the box filter searches on the server ${pyrepr(gs.find((g) => g.key === SA).rows)}`);
     await gv_do(pg, () => pg.fill(`${box(SA)} [data-gtx]`, ""));
     if (!nw) {
+      await gv_do(pg, () => pg.click(`#gvpanel .gv-rr[data-gk='${SA}']`));
       await gv_do(pg, () => pg.click(`${box(SA)} [data-gtog]`));
       gs = await ig();
       check(gs.find((g) => g.key === SA).st === "closed", `${tag}: ^ collapses the box`);
