@@ -38,6 +38,7 @@ int qembed_embed(qembed *e, enum qembed_task task, const char *const *texts, int
 int qembed_dim(const qembed *e);
 const char *qembed_model_id(const qembed *e);
 const char *qembed_backend(const qembed *e);
+const char *qembed_device(const qembed *e);
 int qembed_model_hash(qembed *e, const char **hash, qembed_err *err);
 
 #ifdef __cplusplus

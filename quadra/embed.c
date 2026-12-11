@@ -36,6 +36,7 @@ quadra_embedder *quadra_embed_local(const quadra_embed_opts *o, quadra_err *e) {
   qo.model_id = o->model;
   qo.dim = o->dim;
   qo.threads = o->threads;
+  qo.cpu_only = o->cpu_only;
   qo.doc_prefix = o->doc_prefix;
   qo.query_prefix = o->query_prefix;
   qo.log = elog;
@@ -50,6 +51,9 @@ quadra_embedder *quadra_embed_local(const quadra_embed_opts *o, quadra_err *e) {
   em->self = h;
   em->model = qembed_model_id(h);
   em->dim = qembed_dim(h);
+  em->backend = qembed_backend(h);
+  em->device = qembed_device(h);
+  quadra_log(QUADRA_INFO, "embed: %s on %s, %s", em->model, em->backend, em->device);
   em->embed = qe_embed;
   em->free = qe_free;
   return em;

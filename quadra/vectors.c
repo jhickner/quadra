@@ -346,6 +346,7 @@ void quadra_vectors_start(quadra_ctx *x) {
     eo.doc_prefix = v->doc_prefix;
     eo.query_prefix = v->query_prefix;
     eo.threads = (int)qj_gi(e, "threads", 0);
+    eo.cpu_only = qj_truthy(qj_get(e, "cpu_only"));
     quadra_err er = {0};
     app->embedder = quadra_embed_local(&eo, &er);
     if (!app->embedder) quadra_raise(x, 500, "embeddings: %s", er.msg);

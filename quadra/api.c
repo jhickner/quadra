@@ -2188,6 +2188,10 @@ static qj *h_embeddings(call *c) {
   qj_set(o, "function", qj_str(A_, QUADRA_FN_SIMILAR));
   qj_set(o, "knn", on ? qj_str(A_, QUADRA_FN_KNN) : qj_null(A_));
   qj_set(o, "models", on ? quadra_vectors_models(x) : qj_arr(A_));
+  if (x->app->embedder && x->app->embedder->backend) {
+    qj_set(o, "backend", qj_str(A_, x->app->embedder->backend));
+    qj_set(o, "device", qj_str(A_, x->app->embedder->device));
+  }
   return o;
 }
 

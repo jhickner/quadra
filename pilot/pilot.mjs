@@ -1598,9 +1598,12 @@ function vecs(out) {
   return splitlines(out).map((ln) => split(ln).map((x) => parseFloat(x)));
 }
 
+let EMBED_BUILT = null;
+
 async function g_embed() {
   const t = mono();
-  await run(["make", "-s", "-C", "embed", "all", "asan"], { cwd: ROOT, check: true });
+  EMBED_BUILT ??= run(["make", "-s", "-C", "embed", "all", "asan"], { cwd: ROOT, check: true });
+  await EMBED_BUILT;
   console.log(`  embed build ${(mono() - t).toFixed(1)}s`);
   const items = JSON.parse(read(path.join(EMBED_DIR, "texts.json")));
   const ref = JSON.parse(read(path.join(EMBED_DIR, "ollama.json")));
@@ -1621,6 +1624,8 @@ async function g_embed() {
   const [info, dflt, cpu, one, san, absent, dim, notask, bn, hlp] = runs;
   const d = JSON.parse(truthy(info[1]) ? info[1] : "{}");
   check(d.dim === 768 && d.model === "nomic-embed-text", `embed: info ${pyrepr(info)}`);
+  const gpu = process.platform === "darwin" ? "metal" : null;
+  check(gpu === null || (d.backend === gpu && /\(MTL\d+\)$/.test(d.device ?? "")), `embed: --info names the ${gpu} backend and its device ${pyrepr([d.backend, d.device])}`);
   check(d.hash === ref.blob, `embed: model hash ${pyrepr(d.hash)} vs ${pyrepr(ref.blob)}`);
   for (const [name, [rc, out, err]] of [["default", dflt], ["cpu", cpu], ["asan", san]]) {
     const vs = vecs(out);
@@ -1641,7 +1646,39 @@ async function g_embed() {
   check(hlp[0] === 0 && hlp[1].includes("usage: qembed"), "embed: --help");
   const b = bn[0] === 0 ? JSON.parse(splitlines(bn[2].trim()).at(-1)) : {};
   check(b.texts === 200, `embed: bench ${pyrepr(bn)}`);
-  console.log(`  embed speed ${pyrepr(b.texts_per_s)} texts/s on ${pyrepr(b.backend)}, load ${pyrepr(b.load_s)}s`);
+  console.log(`  embed speed ${pyrepr(b.texts_per_s)} texts/s on ${pyrepr(b.backend)} ${pyrepr(b.device)}, load ${pyrepr(b.load_s)}s`);
+  const ci = await sh([qb, "--info", "--cpu"]);
+  check(ci[0] === 0 && JSON.parse(ci[1] || "{}").backend === "cpu" && JSON.parse(ci[1] || "{}").device === "CPU", `embed: --cpu runs on the CPU ${pyrepr(ci)}`);
+  const strip = { ...process.env, PATH: "/usr/bin:/bin", PKG_CONFIG_PATH: "", VULKAN_SDK: "" };
+  const miss = await run(["make", "-s", "-C", "embed", "lib", "VULKAN=1", "TARGET=Linux", `EB=${path.join(ROOT, "build", "embed-vkmiss")}`], { cwd: ROOT, env: strip });
+  check(miss.returncode !== 0 && miss.stderr.includes("VULKAN=1 needs the Vulkan SDK; missing glslc"), `embed: VULKAN=1 without the Vulkan SDK fails naming what is missing ${pyrepr(miss.stderr.slice(-300))}`);
+  const be = await run(["make", "-s", "-C", "embed", "backend", "VULKAN=1"], { cwd: ROOT });
+  if (!be.stdout.startsWith("vulkan")) {
+    console.log(`  embed vulkan skipped: ${be.stdout.trim()}`);
+    return;
+  }
+  const vt = mono();
+  const vb = await run(["make", "-s", "-C", "embed", "lib", "cli", "VULKAN=1", `EB=${path.join(ROOT, "build", "embed-vk")}`, `BIN=${path.join(ROOT, "build", "vk-bin")}`], { cwd: ROOT });
+  console.log(`  embed vulkan build ${(mono() - vt).toFixed(1)}s`);
+  if (!truthy(check(vb.returncode === 0, `embed: VULKAN=1 builds qembed on the Vulkan backend ${(vb.stderr + vb.stdout).slice(-600)}`))) return;
+  const vq = "build/vk-bin/qembed";
+  const nodev = { ...process.env, VK_DRIVER_FILES: "/nonexistent.json", VK_ICD_FILENAMES: "/nonexistent.json" };
+  const [vi, vv, vbn, vcpu] = await Promise.all([sh([vq, "--info"]), sh([vq, "--task", "lines"], inp), sh([vq, "--bench", "3"], bench),
+    run([vq, "--task", "lines"], { cwd: ROOT, input: inp, env: nodev }).then((p) => [p.returncode, p.stdout, p.stderr])]);
+  const vd = JSON.parse(vi[0] === 0 ? vi[1] : "{}");
+  check(vd.backend === "vulkan" && /\(Vulkan\d+\)$/.test(vd.device ?? ""), `embed: the Vulkan build names the vulkan backend and its device ${pyrepr(vi)}`);
+  for (const [name, [rc, out, err]] of [["vulkan", vv], ["vulkan without a device", vcpu]]) {
+    const vs = vecs(out);
+    if (!truthy(check(rc === 0 && vs.length === items.length, `embed: ${name} run rc=${rc} n=${vs.length} ${err.slice(-300)}`))) continue;
+    const cs = zip(vs, ref.vectors).map(([a, b]) => cosine(a, b));
+    check(Math.min(...cs) >= 0.999, `embed: ${name} vs Ollama min cosine ${Math.min(...cs).toFixed(6)}`);
+    console.log(`  embed ${name} vs Ollama min cosine ${Math.min(...cs).toFixed(7)}`);
+  }
+  const ni = await run([vq, "--info"], { cwd: ROOT, env: nodev });
+  check(ni.returncode === 0 && JSON.parse(ni.stdout || "{}").backend === "cpu", `embed: the Vulkan build falls back to the CPU when no Vulkan device is found ${pyrepr(ni.stdout + ni.stderr.slice(-200))}`);
+  const vbj = vbn[0] === 0 ? JSON.parse(splitlines(vbn[2].trim()).at(-1)) : {};
+  check(vbj.texts === 200 && vbj.backend === "vulkan", `embed: vulkan bench ${pyrepr(vbn)}`);
+  console.log(`  embed vulkan speed ${pyrepr(vbj.texts_per_s)} texts/s on ${pyrepr(vbj.device)}`);
 }
 
 async function g_gvis(A) {
@@ -4836,6 +4873,7 @@ async function g_vector(T) {
   let r = await j(await ce.get("/api/embeddings"));
   check(r.on === true && r.model === "nomic-embed-text" && r.dim === 768 && r.function === "urn:quadra:similar",
     `vector: embeddings on with nomic-embed-text at 768 dimensions ${pyrepr(r)}`);
+  check(process.platform !== "darwin" || (["metal", "vulkan"].includes(r.backend) && /\((MTL|Vulkan)\d+\)$/.test(r.device ?? "")), `vector: embeddings name the embedder backend and device ${pyrepr([r.backend, r.device])}`);
   r = await j(await ce.post("/api/admin/embed"));
   check(!truthy(r.error) && (r.terms ?? 0) >= 3, `vector: every indexed term gets an embedding ${pyrepr(r)}`);
 
@@ -11139,6 +11177,7 @@ options:
   }
   const t0 = mono();
   makedirs(SHOTS);
+  await EMBED_BUILT?.catch(() => {});
   await run(["make", "-s"], { cwd: ROOT, check: true });
   if (groups.includes("cutscale")) {
     await solo("cutscale", () => g_cutscale(a.db));

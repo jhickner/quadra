@@ -15,7 +15,7 @@ static const char *USAGE =
     "      --dim N          fail unless the model returns N dimensions\n"
     "      --id ID          model id (default the file name without .gguf)\n"
     "      --cpu            CPU only, no GPU offload\n"
-    "      --info           print model id, dim, hash and backend as JSON and exit\n"
+    "      --info           print model id, dim, hash, backend and device as JSON and exit\n"
     "      --bench N        embed the input N times, print timings to stderr, no vectors\n"
     "  -v, --verbose        llama.cpp log on stderr\n"
     "  -h, --help           this help\n";
@@ -157,11 +157,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     double t_load = now() - t0;
+    if (verbose) fprintf(stderr, "qembed: %s on %s\n", qembed_backend(e), qembed_device(e));
     if (info) {
         const char *h = NULL;
         qembed_model_hash(e, &h, &err);
-        printf("{\"model\":\"%s\",\"dim\":%d,\"hash\":\"%s\",\"backend\":\"%s\",\"load_s\":%.3f}\n", qembed_model_id(e),
-               qembed_dim(e), h ? h : "", qembed_backend(e), t_load);
+        printf("{\"model\":\"%s\",\"dim\":%d,\"hash\":\"%s\",\"backend\":\"%s\",\"device\":\"%s\",\"load_s\":%.3f}\n", qembed_model_id(e),
+               qembed_dim(e), h ? h : "", qembed_backend(e), qembed_device(e), t_load);
         qembed_free(e);
         return 0;
     }
@@ -185,8 +186,8 @@ int main(int argc, char **argv) {
             if (t < best) best = t;
         }
         if (!rc)
-            fprintf(stderr, "{\"backend\":\"%s\",\"texts\":%zu,\"bytes\":%zu,\"batch\":%zu,\"runs\":%d,\"load_s\":%.3f,\"best_s\":%.4f,\"mean_s\":%.4f,\"texts_per_s\":%.1f}\n",
-                    qembed_backend(e), n, bytes, batch, bench, t_load, best, sum / bench, n / best);
+            fprintf(stderr, "{\"backend\":\"%s\",\"device\":\"%s\",\"texts\":%zu,\"bytes\":%zu,\"batch\":%zu,\"runs\":%d,\"load_s\":%.3f,\"best_s\":%.4f,\"mean_s\":%.4f,\"texts_per_s\":%.1f}\n",
+                    qembed_backend(e), qembed_device(e), n, bytes, batch, bench, t_load, best, sum / bench, n / best);
     } else {
         rc = run(e, tasks, texts, n, batch, out, &err);
         for (size_t i = 0; !rc && i < n; i++) {

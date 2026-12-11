@@ -1,7 +1,9 @@
 #include "qembed.h"
 
+#include <ggml-backend.h>
 #include <llama.h>
 
+#include <ctype.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -25,7 +27,8 @@ struct qembed {
     pthread_mutex_t mu;
     int dim, n_max, n_ubatch, n_seq_max, keep_last;
     char *path, *id, *prefix[3];
-    char hash[72], backend[8];
+    char hash[72], backend[16], device[256];
+    ggml_backend_dev_t devs[9];
     llama_token *tok;
     int tokcap;
     char *buf;
@@ -106,6 +109,35 @@ static int default_threads(void) {
     return c > 0 ? (int)(c > 16 ? 16 : c) : 4;
 }
 
+static void pick_devices(qembed *e, int cpu_only) {
+    int n = 0;
+    snprintf(e->backend, sizeof e->backend, "cpu");
+    snprintf(e->device, sizeof e->device, "CPU");
+    if (!cpu_only) {
+        for (int pass = 0; pass < 2 && !n; pass++) {
+            enum ggml_backend_dev_type want = pass ? GGML_BACKEND_DEVICE_TYPE_IGPU : GGML_BACKEND_DEVICE_TYPE_GPU;
+            for (size_t i = 0; i < ggml_backend_dev_count() && n < 8; i++) {
+                ggml_backend_dev_t d = ggml_backend_dev_get(i);
+                if (ggml_backend_dev_type(d) != want) continue;
+                if (n && ggml_backend_dev_backend_reg(d) != ggml_backend_dev_backend_reg(e->devs[0])) continue;
+                e->devs[n++] = d;
+            }
+        }
+    }
+    e->devs[n] = NULL;
+    if (!n) return;
+    const char *reg = ggml_backend_reg_name(ggml_backend_dev_backend_reg(e->devs[0]));
+    snprintf(e->backend, sizeof e->backend, "%s", !strcmp(reg, "MTL") ? "metal" : reg);
+    for (char *p = e->backend; *p; p++) *p = (char)tolower((unsigned char)*p);
+    size_t w = 0;
+    for (int i = 0; i < n && w < sizeof e->device; i++) {
+        int k = snprintf(e->device + w, sizeof e->device - w, "%s%s (%s)", i ? ", " : "", ggml_backend_dev_description(e->devs[i]),
+                         ggml_backend_dev_name(e->devs[i]));
+        if (k < 0) break;
+        w += (size_t)k;
+    }
+}
+
 static int open_fail(qembed *e, qembed_err *err, int status, const char *fmt, const char *arg) {
     fail(err, status, fmt, arg);
     qembed_free(e);
@@ -131,7 +163,9 @@ int qembed_open(const qembed_opts *o, qembed **out, qembed_err *err) {
     if (!e->path || !e->id || !e->prefix[0] || !e->prefix[1] || !e->prefix[2])
         return open_fail(e, err, 500, "embeddings: out of memory%s", "");
     struct llama_model_params mp = llama_model_default_params();
-    mp.n_gpu_layers = o->cpu_only ? 0 : -1;
+    pick_devices(e, o->cpu_only);
+    mp.devices = e->devs;
+    mp.n_gpu_layers = e->devs[0] ? -1 : 0;
     e->model = llama_model_load_from_file(o->model_path, mp);
     if (!e->model) return open_fail(e, err, 503, "embeddings: cannot load model %s", o->model_path);
     e->vocab = llama_model_get_vocab(e->model);
@@ -156,7 +190,7 @@ int qembed_open(const qembed_opts *o, qembed **out, qembed_err *err) {
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
     cp.n_threads = cp.n_threads_batch = o->threads > 0 ? o->threads : default_threads();
     cp.no_perf = true;
-    if (o->cpu_only) cp.op_offload = false;
+    if (!e->devs[0]) cp.op_offload = false;
     e->ctx = llama_init_from_model(e->model, cp);
     if (!e->ctx) return open_fail(e, err, 503, "embeddings: cannot create a context for %s", o->model_path);
     if (llama_pooling_type(e->ctx) != LLAMA_POOLING_TYPE_MEAN)
@@ -164,7 +198,6 @@ int qembed_open(const qembed_opts *o, qembed **out, qembed_err *err) {
     e->batch = llama_batch_ext_init(e->ctx);
     e->slot = malloc(sizeof(int) * (size_t)e->n_seq_max);
     if (!e->batch || !e->slot) return open_fail(e, err, 500, "embeddings: out of memory%s", "");
-    snprintf(e->backend, sizeof e->backend, "%s", !o->cpu_only && llama_supports_gpu_offload() ? "gpu" : "cpu");
     *out = e;
     return 0;
 }
@@ -188,6 +221,7 @@ void qembed_free(qembed *e) {
 int qembed_dim(const qembed *e) { return e->dim; }
 const char *qembed_model_id(const qembed *e) { return e->id; }
 const char *qembed_backend(const qembed *e) { return e->backend; }
+const char *qembed_device(const qembed *e) { return e->device; }
 
 static const uint32_t K256[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

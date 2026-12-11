@@ -21,6 +21,7 @@ WIN_CXX ?= zig c++ -target x86_64-windows-gnu
 WIN_AR ?= zig ar
 WIN_RANLIB ?= zig ranlib
 WIN_CXXLIB ?= $(if $(findstring zig,$(WIN_CXX)),-lc++,-lstdc++)
+WIN_DLLTOOL ?= $(if $(findstring zig,$(WIN_CC)),zig dlltool,$(patsubst %gcc,%dlltool,$(firstword $(WIN_CC))))
 WIN_PQ ?= $(B)/win/lib
 
 ifeq ($(SAN),1)
@@ -54,6 +55,7 @@ EMBED_MODEL := $(QEMBED_DIR)/build/models/nomic-embed-text.gguf
 
 WB ?= $(B)/win
 WEMBED_LIB := $(WB)/embed/libqembed.a
+WEMBED_ARGS = TARGET=Windows EB=$(WB)/embed CXXLIB="$(WIN_CXXLIB)" DLLTOOL="$(WIN_DLLTOOL)"
 WTOOLS := $(WB)/tools/cc
 
 .PHONY: all quadra pgvector embed vendor vendor-shacl fuzz clean win FORCE
@@ -147,7 +149,7 @@ endef
 $(eval $(call mbed_lib,$(MBED),$(CC) $(OPT),ar))
 $(eval $(call mbed_lib,$(WB)/mbedtls/libmbedtls.a,$(WCC) -O2,$(WIN_AR)))
 
-$(EMBED_LIB):
+$(EMBED_LIB): FORCE
 	$(MAKE) -C $(QEMBED_DIR)/embed lib
 
 $(EMBED_MODEL):
@@ -162,7 +164,7 @@ $(WTOOLS): FORCE
 	@chmod +x $(WB)/tools/ar $(WB)/tools/ranlib $(WB)/tools/cc $(WB)/tools/c++
 
 $(WEMBED_LIB): $(WTOOLS) FORCE
-	$(MAKE) -C $(QEMBED_DIR)/embed lib TARGET=Windows EB=$(WB)/embed CC="$(WCC)" AR=$(WB)/tools/ar HARDEN=-O2 NATIVE=OFF \
+	$(MAKE) -C $(QEMBED_DIR)/embed lib $(WEMBED_ARGS) CC="$(WCC)" AR=$(WB)/tools/ar HARDEN=-O2 NATIVE=OFF \
 	  CMAKE_XFLAGS="-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_C_COMPILER=$(WB)/tools/cc -DCMAKE_CXX_COMPILER=$(WB)/tools/c++ -DCMAKE_AR=$(WB)/tools/ar -DCMAKE_RANLIB=$(WB)/tools/ranlib -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"
 
 $(B)/bin/quadra$(EXE): $(QOBJ) $(B)/obj/qshacl.o $(B)/obj/assets.o $(B)/obj/argon2.a $(B)/lib/libsparql_pg.a $(MBED) $(if $(filter 1,$(EMBED)),$(EMBED_LIB) $(EMBED_MODEL))
@@ -226,7 +228,7 @@ $(WB)/obj/assets.o: $(B)/gen/assets.c quadra/assets.h
 
 $(WB)/bin/quadra.exe: $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a $(if $(filter 1,$(EMBED)),$(WEMBED_LIB) $(EMBED_MODEL))
 	@mkdir -p $(dir $@)
-	$(WCC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a $(if $(filter 1,$(EMBED)),$(WEMBED_LIB) $(WIN_CXXLIB)) -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
+	$(WCC) -O2 -o $@ $(WOBJ) $(WB)/obj/qshacl.o $(WB)/obj/assets.o $(WB)/obj/argon2.a $(WB)/sparql-c/lib/libsparql_pg.a $(WB)/mbedtls/libmbedtls.a $(if $(filter 1,$(EMBED)),$$($(MAKE) -s --no-print-directory -C $(QEMBED_DIR)/embed ldflags $(WEMBED_ARGS))) -L$(WIN_PQ) -lpq -lws2_32 -lpthread -lbcrypt -lcrypt32
 
 clean:
 	rm -rf build build-san build-fuzz
