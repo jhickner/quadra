@@ -91,7 +91,8 @@ function draw() {
     ${RAIL.map((x) => railItem(x, at)).join('')}
     <div class="qr-foot">${who()}<button class="qr-theme" id="qrtheme" type="button" aria-label="Theme">${themeIcon()}</button></div>`;
   const s = root.querySelector('.qr-sectw');
-  s.innerHTML = sect(at);
+  const sh = sect(at);
+  s.innerHTML = sh ? sh + window.QuadraSplit.html('nav', 'l', 160, 400, 'Resize navigation') : '';
   root.classList.toggle('has-sect', !!s.firstChild);
   const on = s.querySelector('.qr-si.on'), sc = s.querySelector('.qr-sect');
   if (on && sc && sc.scrollWidth > sc.clientWidth) sc.scrollLeft += on.getBoundingClientRect().left - sc.getBoundingClientRect().left - (sc.clientWidth - on.offsetWidth) / 2;

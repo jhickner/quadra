@@ -329,9 +329,8 @@ body.gv-busy, .gv-body.loading .gv-stage, .gv-body.loading .gv-cols { cursor: pr
 .gv-rz:hover::after, .gv-rz.on::after, .gv-rz:focus-visible::after { background: var(--accent); }
 .gv-rz:focus-visible { outline: 0; }
 .gv-rzc { top: 0; bottom: 0; right: -5px; }
-.gv-cbody > .gv-rzp { top: 0; bottom: 0; right: calc(var(--pw) + var(--gap) / 2 - 5px); }
+.gv-cbody > .gv-rzp, .gv-si > .gv-rzp { top: 0; bottom: 0; right: calc(var(--pw) + var(--gap) / 2 - 5px); }
 .gv-cbody:has(> .gv-panel[hidden]) > .gv-rzp { display: none; }
-body.gv-rzing { cursor: col-resize; user-select: none; }
 .gv-panel { container-type: inline-size; }
 .gv-uses { gap: 8px; }
 .gv-uses .gv-sh { padding: 0; }
@@ -458,8 +457,8 @@ button.gv-us:hover .nm { color: var(--accent); }
 
 .gv-ring .gv-die { pointer-events: none; }
 
-.gv-si { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 520px; gap: var(--gap); }
-.gv-si-i { grid-template-columns: minmax(0, 1fr) 300px; }
+.gv-si { --pw: var(--gvpw, 520px); position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--pw); gap: var(--gap); }
+.gv-si-i { --pw: var(--gvpw, 300px); }
 .gv-sst { background-color: var(--bg); background-image: radial-gradient(color-mix(in srgb, var(--line) 70%, transparent) 1px, transparent 1px); background-size: 16px 16px; cursor: grab; touch-action: none; }
 .gv-sst.drag { cursor: grabbing; }
 .gv-sx { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
@@ -505,7 +504,7 @@ button.gv-us:hover .nm { color: var(--accent); }
 .gv-ibl .wb-none { padding: 8px 12px; }
 .gv-ibft { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .gv-ibft > .mono { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.gv-spane { overflow: hidden; }
+.gv-spane { overflow: hidden; container-type: inline-size; }
 .gv-spane > .gv-sdet, .gv-si-i .gv-spane { overflow: auto; }
 .gv-shd { display: flex; flex-direction: column; gap: 4px; padding: 18px 16px 14px; border-bottom: 1px solid var(--line); flex-shrink: 0; min-width: 0; }
 .gv-shd .k { display: inline-flex; align-items: center; gap: 6px; color: var(--sub); font-size: 12px; align-self: flex-start; }
@@ -526,14 +525,14 @@ button.k:hover span { color: var(--text); text-decoration: underline; }
 .gv-rsh .mono { font-size: 11px; }
 .gv-rr { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 0 16px; text-align: left; }
 button.gv-rr:hover { background: var(--hover); }
-.gv-rr .p { width: 110px; flex-shrink: 0; color: var(--text); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gv-rr .p { width: clamp(110px, 32cqi, 260px); flex-shrink: 0; color: var(--text); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gv-rr .p.wide { width: auto; flex: 1 1 0%; }
 .gv-rr .a { color: var(--muted); font-size: 12px; }
 .gv-rr .c { flex: 1 1 0%; min-width: 0; color: var(--sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gv-rr .n { color: var(--muted); font-size: 11px; }
 .gv-rr .gv-sw { width: 8px; height: 8px; }
 .gv-kvr { display: flex; gap: 8px; padding: 6px 16px; font-size: 12px; line-height: 16px; }
-.gv-kvr .p { width: 110px; flex-shrink: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gv-kvr .p { width: clamp(110px, 32cqi, 260px); flex-shrink: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gv-kvr .v { flex: 1 1 0%; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
 .gv-ibar { display: flex; gap: 8px; padding: 14px 16px 10px; flex-shrink: 0; }
 .gv-ifl { flex: 1 1 0%; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg); color: var(--muted); min-width: 0; }
@@ -574,20 +573,20 @@ button.gv-rr:hover { background: var(--hover); }
 .wb-menu.gv-cm button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: var(--text); }
 .wb-menu.gv-cm button:hover { background: var(--hover); }
 @media (max-width: 1239px) {
-  .gv-si { grid-template-columns: minmax(0, 1fr) 400px; }
+  .gv-si { --pw: var(--gvpw, 400px); }
   .gv-si #gvcnt { display: none; }
-  .gv-si-i { grid-template-columns: minmax(0, 1fr) 280px; }
+  .gv-si-i { --pw: var(--gvpw, 280px); }
   .gv-ih .id, .gv-ir .id { width: 96px; }
 }
 @media (max-width: 1023px) {
-  .gv-si { grid-template-columns: minmax(0, 1fr) 360px; }
+  .gv-si { --pw: var(--gvpw, 360px); }
   .gv-si-i { grid-template-columns: minmax(0, 1fr); }
-  .gv-si-i .gv-spane { display: none; }
+  .gv-si-i .gv-spane, .gv-si-i > .gv-rzp { display: none; }
 }
 .gv-si.nw { display: flex; flex-direction: column; gap: 0; position: relative; }
 .gv-si.nw .gv-crumbs { flex-wrap: nowrap; }
 .gv-si.nw .gv-sst { flex: 1 1 0%; min-height: 0; }
-.gv-ssh { position: relative; z-index: 6; flex: 0 0 58%; min-height: 0; margin-top: -16px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 24px var(--shadow); padding-top: 8px; overflow: hidden; }
+.gv-ssh { position: relative; z-index: 6; flex: 0 0 var(--gvsh, 58%); max-height: calc(100% - 96px); min-height: 0; margin-top: -16px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 24px var(--shadow); padding-top: 8px; overflow: hidden; }
 .gv-ssh.min { flex: none; }
 .gv-ssh.min .gv-stabs, .gv-ssh.min .gv-sbody { display: none; }
 .gv-ssh .gv-shd { flex-direction: row; align-items: center; gap: 8px; padding: 8px 16px 10px; border-bottom: 0; }
@@ -671,3 +670,5 @@ button.gv-rr:hover { background: var(--hover); }
 .gv-ssh .gv-dr .nm { font-size: 13px; }
 .gv-ssh .gv-dgf { height: 36px; }
 .gv-ssh .gv-dgft .wb-pg { width: 32px; height: 32px; }
+.gv-ssh .gv-handle { position: relative; touch-action: none; cursor: row-resize; }
+.gv-ssh .gv-handle::before { content: ''; position: absolute; left: -40px; right: -40px; top: -10px; bottom: -10px; }

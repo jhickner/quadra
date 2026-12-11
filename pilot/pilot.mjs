@@ -5427,7 +5427,7 @@ function gv_data(d) {
   return files;
 }
 
-const GV_GROUPS = ["gview", "gvnav", "gvtype", "gvsi"];
+const GV_GROUPS = ["gview", "gvnav", "gvtype", "gvsi", "split"];
 const GV_SIZES = [[1440, 900], [1024, 768], [390, 844]];
 const GV_F = GV_M + "feature-a";
 const GV_STEP = GV_C + "clk_ramp_step";
@@ -6710,6 +6710,146 @@ async function g_gvsi(G) {
   }
 }
 
+const SP_W = "(s) => { const e = document.querySelector(s); return e && e.checkVisibility() ? Math.round(e.getBoundingClientRect().width) : 0; }";
+
+async function sp_drag(pg, sel, dx, dy = 0) {
+  const b = await pg.locator(sel).first().boundingBox();
+  const x = b.x + b.width / 2, y = b.y + Math.min(b.height / 2, 200);
+  await pg.mouse.move(x, y);
+  await pg.mouse.down();
+  await pg.mouse.move(x + dx / 2, y + dy / 2);
+  await pg.mouse.move(x + dx, y + dy);
+  await pg.mouse.up();
+}
+
+async function sp_pane(pg, G, tag, url, view, key, pane, side) {
+  const go = async () => { const s = await seq(pg); await pg.goto(G.base + url); await wait_ready(pg, view, s === 0 ? 0 : -1); };
+  await go();
+  const h = `.sp-h[data-sp=${key}]`;
+  const lim = await pg.$eval(h, "e => [+e.dataset.min, +e.dataset.max]");
+  const w = () => pg.evaluate(SP_W, pane);
+  const w0 = await w();
+  const dir = side === "r" ? -1 : 1;
+  await sp_drag(pg, h, dir * 80);
+  const w1 = await w();
+  check(Math.abs(w1 - (w0 + 80)) <= 2, `${tag}: dragging the handle widens ${pane} ${w0} -> ${w1}`);
+  await pg.focus(h);
+  await pg.keyboard.press(side === "r" ? "ArrowLeft" : "ArrowRight");
+  const w2 = await w();
+  check(w2 === w1 + 16, `${tag}: arrow key widens ${pane} by 16px ${w1} -> ${w2}`);
+  await go();
+  const w3 = await w();
+  check(w3 === w2, `${tag}: ${pane} width persists across reload ${w2} -> ${w3}`);
+  await sp_drag(pg, h, dir * 3000);
+  const w4 = await w();
+  const rest = await pg.$eval(h, "e => { const o = e.dataset.side === 'r' ? e.previousElementSibling : e.nextElementSibling; return o ? Math.round(o.getBoundingClientRect().width) : 9999; }");
+  check(w4 <= lim[1] && w4 > w3 && rest >= 319, `${tag}: ${pane} stops at its maximum ${w4} max ${lim[1]} rest ${rest}`);
+  await sp_drag(pg, h, -dir * 3000);
+  const w5 = await w();
+  check(w5 === lim[0], `${tag}: ${pane} stops at its minimum ${w5} min ${lim[0]}`);
+  const hb = await pg.locator(h).boundingBox();
+  await pg.mouse.dblclick(hb.x + hb.width / 2, hb.y + Math.min(hb.height / 2, 200));
+  const w6 = await w();
+  check(Math.abs(w6 - w0) <= 1, `${tag}: double-click resets ${pane} ${w0} -> ${w6}`);
+}
+
+async function sp_desk(browser, G) {
+  const [ctx, pg, errs] = await gv_ctx(browser, G.base, 1440, 900, "dark");
+  const tag = "split 1440";
+  try {
+    await gv_open(pg, G.base, "/graph");
+    const pw = () => pg.evaluate(SP_W, "#gvpanel");
+    const p0 = await pw();
+    check(p0 === 520 && (await pg.locator(".gv-si > .gv-rzp").isVisible()), `${tag}: the Schema detail pane has a resize handle ${p0}`);
+    await sp_drag(pg, ".gv-si > .gv-rzp", -200);
+    const p1 = await pw();
+    check(Math.abs(p1 - (p0 + 200)) <= 2, `${tag}: dragging the Schema pane edge widens the pane ${p0} -> ${p1}`);
+    await pg.focus(".gv-si > .gv-rzp");
+    await pg.keyboard.press("ArrowLeft");
+    const p2 = await pw();
+    check(p2 === p1 + 24, `${tag}: arrow keys resize the Schema pane ${p1} -> ${p2}`);
+    await gv_open(pg, G.base, "/graph");
+    const p3 = await pw();
+    check(p3 === p2, `${tag}: the Schema pane width persists across reload ${p2} -> ${p3}`);
+    await gv_do(pg, () => pg.click("[data-stab='details']"));
+    const props = await pg.$$eval("#gvsbody .gv-rr .p", "els => els.map((e) => [e.title === e.textContent, getComputedStyle(e).textOverflow, e.scrollWidth <= e.clientWidth + 1])");
+    check(props.length > 0 && props.every((x) => x[0] && x[1] === "ellipsis"), `${tag}: property names carry the full name as a title and end in an ellipsis ${pyrepr(props.slice(0, 3))}`);
+    await pg.screenshot({ path: path.join(SHOTS, "split", "graph-1440.png") });
+    await sp_drag(pg, ".gv-si > .gv-rzp", -3000);
+    const p4 = await pw();
+    check(p4 === 864, `${tag}: the Schema pane stops at 60% of the window ${p4}`);
+    await sp_drag(pg, ".gv-si > .gv-rzp", 3000);
+    const p5 = await pw();
+    check(p5 === 280, `${tag}: the Schema pane stops at its minimum ${p5}`);
+    await pg.dblclick(".gv-si > .gv-rzp");
+    check((await pw()) === 520, `${tag}: double-click resets the Schema pane`);
+    await sp_drag(pg, ".gv-si > .gv-rzp", -100);
+    await gv_open(pg, G.base, "/graph?" + urlencode({ iri: GV_F }));
+    const iw = await pw();
+    check((await gv_st(pg)).mode === "i" && iw === 300 && (await pg.locator(".gv-si > .gv-rzp").isVisible()), `${tag}: the Instance pane keeps its own width and handle ${iw}`);
+    await sp_pane(pg, G, `${tag} nav`, "/changesets", "changesets", "nav", ".qr-sect", "l");
+    await sp_pane(pg, G, `${tag} terms filters`, "/search", "search", "facets", ".facets", "l");
+    await sp_pane(pg, G, `${tag} terms preview`, "/search", "search", "preview", ".preview", "r");
+    await pg.screenshot({ path: path.join(SHOTS, "split", "search-1440.png") });
+    const term = await pg.$eval(".row .iri.full", "e => e.textContent.split(' ')[0]");
+    await sp_pane(pg, G, `${tag} term`, "/term?" + urlencode({ iri: term }), "term", "rail", ".rail", "r");
+    await sp_pane(pg, G, `${tag} change sets`, "/changesets", "changesets", "csl", ".csl", "l");
+    await sp_pane(pg, G, `${tag} query`, "/query", "query", "saved", ".saved", "l");
+    await sp_pane(pg, G, `${tag} versions`, "/versions", "versions", "vlist", ".vlist", "l");
+    await sp_pane(pg, G, `${tag} rules`, "/rules", "rules", "rdet", "#rdet", "r");
+    check(!truthy(errs), `${tag}: no page errors ${pyrepr(errs.slice(0, 3))}`);
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function sp_phone(browser, G) {
+  const [ctx, pg, errs] = await gv_ctx(browser, G.base, 390, 844, "dark");
+  const tag = "split 390";
+  try {
+    await gv_open(pg, G.base, "/graph");
+    const sh = () => pg.evaluate("() => Math.round(document.querySelector('.gv-ssh').getBoundingClientRect().height)");
+    const h0 = await sh();
+    await sp_drag(pg, ".gv-ssh [data-shandle]", 0, 120);
+    const h1 = await sh();
+    check(Math.abs(h1 - (h0 - 120)) <= 2 && (await pg.locator(".gv-ssh.min").count()) === 0, `${tag}: dragging the sheet handle down shortens the sheet ${h0} -> ${h1}`);
+    await pg.focus(".gv-ssh [data-shandle]");
+    await pg.keyboard.press("ArrowUp");
+    const h2 = await sh();
+    check(h2 === h1 + 16, `${tag}: arrow keys resize the sheet ${h1} -> ${h2}`);
+    await gv_open(pg, G.base, "/graph");
+    const h3 = await sh();
+    check(h3 === h2, `${tag}: the sheet height persists across reload ${h2} -> ${h3}`);
+    await pg.screenshot({ path: path.join(SHOTS, "split", "graph-390-sheet.png") });
+    await sp_drag(pg, ".gv-ssh [data-shandle]", 0, -2000);
+    const top = await pg.evaluate("() => { const s = document.querySelector('.gv-ssh').getBoundingClientRect(), p = document.querySelector('.gv-si').getBoundingClientRect(); return Math.round(s.top - p.top); }");
+    check(top >= 80, `${tag}: the sheet stops below the top of the graph ${top}`);
+    await gv_do(pg, () => pg.click(".gv-ssh [data-shandle]"));
+    check((await pg.locator(".gv-ssh.min").count()) === 1, `${tag}: tapping the handle still collapses the sheet`);
+    await pg.screenshot({ path: path.join(SHOTS, "split", "graph-390.png") });
+    const vis = await pg.evaluate("() => [...document.querySelectorAll('.sp-h, .gv-rz')].filter((e) => e.checkVisibility()).length");
+    check(vis === 0, `${tag}: no column handles on a phone ${vis}`);
+    const fit = await pg.evaluate(GV_FIT_JS);
+    check(fit.sw <= fit.w && !truthy(fit.over), `${tag}: nothing overflows ${pyrepr(fit)}`);
+    check(!truthy(errs), `${tag}: no page errors ${pyrepr(errs.slice(0, 3))}`);
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function g_split(G) {
+  const d = path.join(SHOTS, "split");
+  rmtree(d);
+  makedirs(d);
+  const browser = await launch();
+  try {
+    const res = await Promise.allSettled([sp_desk(browser, G), sp_phone(browser, G)]);
+    for (const r of res) if (r.status === "rejected") check(false, `split raised ${errmsg(r.reason)}`);
+  } finally {
+    await browser.close();
+  }
+}
+
 async function run_gview(groups, db, port) {
   const G = new GView(db, port);
   try {
@@ -6718,7 +6858,7 @@ async function run_gview(groups, db, port) {
     console.log(`gview setup ${(mono() - t).toFixed(1)}s, server ${G.base}, empty ${G.ebase}`);
     for (const g of groups) {
       t = mono();
-      await { gview: g_gview, gvnav: g_gvnav, gvtype: g_gvtype, gvsi: g_gvsi }[g](G);
+      await { gview: g_gview, gvnav: g_gvnav, gvtype: g_gvtype, gvsi: g_gvsi, split: g_split }[g](G);
       console.log(`group ${g} ${(mono() - t).toFixed(1)}s`);
     }
   } finally {

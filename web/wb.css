@@ -51,7 +51,6 @@
 .wb-rz::after { content: ""; position: absolute; left: 6px; width: 2px; top: 10px; bottom: 10px; border-radius: 1px; background: transparent; }
 .wb-rz:hover::after { background: var(--line-strong); }
 .wb-rz.on::after, .wb-rz:focus-visible::after { background: var(--accent); }
-.wb-resizing, .wb-resizing * { cursor: col-resize !important; user-select: none; }
 .wb-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 
 .wb-tabs { height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-right: 8px; border-bottom: 1px solid var(--line); }

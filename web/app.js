@@ -8,6 +8,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const n = (x) => (x ?? 0).toLocaleString('en-US');
 const nc = (x, capped) => n(x) + (capped ? '+' : '');
 const enc = encodeURIComponent;
+const SP = (...a) => window.QuadraSplit.html(...a);
 
 function ready(name) {
   S.seq += 1;
@@ -502,13 +503,13 @@ async function vSearch(view, p) {
       <div class="def">${esc(jiraPlain(it.definition) || (it.replaced_by ? 'Replaced' : ''))}</div>
     </div>`).join('');
   const html = `
-    <div class="facets br scroll">${facet('prefix', 'Namespace', 0)}${facet('type', 'Type', 5)}${facet('status', 'Status', 0)}${facet('owner', 'Owner', 6)}</div>
+    <div class="facets br scroll">${facet('prefix', 'Namespace', 0)}${facet('type', 'Type', 5)}${facet('status', 'Status', 0)}${facet('owner', 'Owner', 6)}</div>${SP('facets', 'l', 180, 480, 'Resize filters')}
     <div class="col grow">
       <div class="mfacets">${[['prefix', 'Namespace'], ['type', 'Type'], ['status', 'Status'], ['owner', 'Owner']].map(([k, l]) => { const c = p.getAll(k).length; return `<button data-mf="${k}" class="${c ? 'on' : ''}">${l}${c ? ' ' + c : ''}</button>`; }).join('')}</div>
       <div class="rhead"><span class="big" id="total">${nc(r.total, r.total_capped)}</span><span class="muted">terms</span>${active.map((a) => `<span class="tag">${a ? esc(a) + ':' : '(none)'}<button data-rm="${esc(a)}" aria-label="Remove namespace">${IC.x}</button></span>`).join('')}${typeTags}<span class="grow"></span>${r.index === 'rebuilding' ? '<span class="chip ixbadge" id="ixbadge">Index rebuilding</span>' : ''}<span class="muted" style="font-size:12px">Sort</span><select class="sortsel" id="sort">${[['relevance', 'Relevance'], ['label', 'Label'], ['recent', 'Recent']].map(([v, l]) => `<option value="${v}" ${(p.get('sort') || 'relevance') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="list" id="results">${rows || '<div class="empty">No terms</div>'}</div>
       ${pager(r.total, r.page, r.size, null, r.total_capped)}
-    </div>
+    </div>${SP('preview', 'r', 280, 760, 'Resize preview')}
     <div class="preview bl" id="preview"></div>`;
   if (keep) {
     const tpl = document.createElement('div');
@@ -832,7 +833,7 @@ async function vTerm(view, p) {
       ${t.has_instances ? `<a class="btn md" id="instq" href="${instHref(t.iri, t.label)}" data-nav>Instances</a>` : ''}${graphJump(t, 'tgraph', 'md')}</div></div>
     <div class="tiri">${esc(t.iri)}</div>
     <div class="tabs">${TERM_TABS.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="tlay"><div class="tmain" id="tmain"></div>
+    <div class="tlay"><div class="tmain" id="tmain"></div>${SP('rail', 'r', 220, 640, 'Resize side panel')}
       <div class="rail">
         ${cs ? `<div class="cs-card" data-cs="${esc(cs.ref)}"><div class="h"><span>Open change set</span><span class="mono">${esc(cs.ref)}</span></div><div class="t">${esc(cs.title)}</div><div class="s">${esc(cs.author_name)} · ${n(cs.required.filter((r) => !r.ok).length)} of ${n(cs.required.length)} approvals pending</div></div>` : ''}
         <div class="card">
@@ -1022,7 +1023,7 @@ async function vQueue(view, p, kind, csref) {
   const cnum = (k) => k === 'all' ? Object.entries(cv).filter(([x]) => !['needs_me', 'failing', 'auto'].includes(x)).reduce((a, [, b]) => a + b, 0) : k === 'open' ? (cv.proposed + cv.approved) : cv[k];
   const sel1 = (name, label, opts, cur) => `<label>${label}<select data-flt="${name}"><option value="">Any</option>${opts.map(([v, l]) => `<option value="${esc(v)}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
   view.innerHTML = `<div class="body split ${csref ? 'detail' : ''}" style="flex:1 1 0%;min-width:0">
-    <div class="col br csl" style="width:500px;flex-shrink:0">
+    <div class="col br csl cs-l" style="width:var(--sp-csl,500px);flex-shrink:0">
       <div class="qchips">${chipsDef.map(([k, l]) => `<button class="qchip ${st === k ? 'on' : ''}" data-st="${k}">${l}<span class="n ${k === 'failing' && cv.failing ? 'red' : ''}">${n(cnum(k))}</span></button>`).join('')}</div>
       <div class="qfilters">${sel1('prefix', 'Namespace', S.inst.namespaces.map((x) => [x.prefix, x.prefix + ':']), p.get('prefix'))}
         ${sel1('author', 'Author', counts.authors.map((a) => [a.id, a.name]), p.get('author'))}
@@ -1035,7 +1036,7 @@ async function vQueue(view, p, kind, csref) {
         <div class="ttl">${esc(c.title)}</div>
         <div class="l3"><span>${esc(c.prefixes.map((x) => x + ':').join(' ') || c.graphs.join(' '))}</span><span>${esc(c.author_name)}</span>${checkState(c)}</div></div>`).join('') || '<div class="empty">None</div>'}</div>
       ${pager(list.total, list.page, list.size)}
-    </div>
+    </div>${SP('csl', 'l', 320, 900, 'Resize list')}
     <div class="det" id="det"></div></div>`;
   $$('[data-st]', view).forEach((b) => b.addEventListener('click', () => go(base + '?' + setParams(p, { state: b.dataset.st, page: null }))));
   $$('[data-flt]', view).forEach((s) => s.addEventListener('change', () => go(base + '?' + setParams(p, { [s.dataset.flt]: s.value, page: null }))));
@@ -1135,8 +1136,8 @@ async function vChangeset(view, ref) {
       <div style="background:var(--side);border-radius:10px;padding:18px 20px" class="stack"><div class="slabel">Action</div><div style="font-family:var(--mono);font-size:15px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">${esc(c.action_label)} ${IC.arrow} <span style="color:var(--blue)">${esc(c.graphs.join(', '))}</span></div>${c.note ? `<div class="muted">${esc(c.note)}</div>` : ''}</div>
       ${c.action === 'setRule' ? ruleDiffHtml(c.params) : violHtml(c.checks) + diffHtml(c.edits.slice(0, 300), c.adds, c.retires, c.edits_total, c.checks)}${c.action !== 'setRule' && c.update ? `<details class="upd"><summary class="muted" style="cursor:pointer;font-size:12px">SPARQL Update</summary>${codeBlock(c.update)}</details>` : ''}
       <div class="sec"><div class="sec-h">Subjects<span class="n">${n(new Set(c.edits.map((e) => e.s)).size)}</span></div><div class="tiles">${[['Added', c.adds], ['Removed', c.retires], ['Graphs', c.graphs.length], ['Subjects', new Set(c.edits.map((e) => e.s)).size]].map(([l, v]) => `<div class="tile" style="flex-direction:row;justify-content:space-between;align-items:center"><span class="t" style="font-size:13px;color:var(--ink)">${l}</span><span class="n" style="font-size:13px">${n(v)}</span></div>`).join('')}</div></div>
-    </div>
-    <div class="rail" style="width:340px">
+    </div>${SP('csrail', 'r', 240, 640, 'Resize side panel')}
+    <div class="rail cs-r">
       <div class="stack"><div class="sec-h">Approval rule ${rule && !rule.review_required ? '<span class="warn" style="font-size:12px">No review</span>' : ''}</div>
         ${rules.map((r) => `<a class="cs-card" href="/rules?sel=${r.ref}" data-nav style="text-decoration:none;flex-direction:row;align-items:center;gap:12px"><span class="avatar sm" style="background:var(--amber-bg)">${IC.rules('var(--amber)')}</span><span class="stack" style="gap:2px"><b style="color:var(--ink)">${esc(r.name)}</b><span class="mono muted" style="font-size:11px">${r.ref} · ${esc(r.pattern)}</span></span></a>`).join('') || '<div class="muted">—</div>'}
         ${rule ? `<div class="kv" style="border:0"><div class="r"><span class="k">Writers</span><span class="v" style="text-align:right">${esc(rule.writers.join(', ') || rule.writer_kinds.join(', ') || 'Anyone')}</span></div><div class="r"><span class="k">Change class</span><span class="v" style="text-align:right">${esc(rule.change_class === 'all' ? 'All changes' : rule.change_class)}</span></div><div class="r"><span class="k">Rule change approvers</span><span class="v" style="text-align:right">${esc(S.inst.groups[c.rule_approver] || 'Ontology board')}</span></div></div>` : ''}</div>
@@ -1191,7 +1192,7 @@ async function vQuery(view, p) {
     <div class="saved br scroll"><div class="h">Saved queries<span class="n">${n(sq.counts.total)}</span></div>
       <label class="finput">${IC.search()}<input id="sqf" placeholder="Filter" value="${esc(p.get('f') || '')}"></label>
       <div class="stabs">${[['mine', 'Mine', sq.counts.mine], ['team', 'Team', sq.counts.team], ['agents', 'Agents', sq.counts.agents]].map(([k, l, c]) => `<button data-sc="${k}" class="${scope === k ? 'on' : ''}">${l} ${n(c)}</button>`).join('')}</div>
-      <div class="stack" style="gap:2px">${sq.items.map((x) => `<div class="sq ${cur && cur.id === x.id ? 'on' : ''}" data-id="${x.id}"><span class="n">${esc(x.name)}</span><span class="s">${esc(x.form)}${x.scope ? ' · ' + esc(x.scope) : ''}</span></div>`).join('') || '<div class="muted" style="padding:8px">None</div>'}</div></div>
+      <div class="stack" style="gap:2px">${sq.items.map((x) => `<div class="sq ${cur && cur.id === x.id ? 'on' : ''}" data-id="${x.id}"><span class="n">${esc(x.name)}</span><span class="s">${esc(x.form)}${x.scope ? ' · ' + esc(x.scope) : ''}</span></div>`).join('') || '<div class="muted" style="padding:8px">None</div>'}</div></div>${SP('saved', 'l', 180, 480, 'Resize saved queries')}
     <div class="col grow">
       <div class="qhead"><input class="qname" id="qname" value="${esc(st && st.name != null ? st.name : p.get('name') || (cur ? cur.name : 'Untitled'))}">
         <span class="qsel">At<select id="qat"><option value="">latest</option>${rels.items.flatMap((v) => v.releases.map((r) => `<option value="${esc(r)}" ${at === r ? 'selected' : ''}>release ${esc(r)}</option>`)).join('')}${/^\d+$/.test(at) ? `<option value="${at}" selected>v${at}</option>` : ''}</select></span>
@@ -1314,6 +1315,7 @@ async function vVersions(view, p) {
         ${S.me.can.includes('release') ? '<button class="qchip" id="vrel">Name release</button>' : ''}</div></div>
       <div class="list">${r.items.map((v) => `<div class="vrow ${v.version === b ? 'sel' : picks.has(v.version) ? 'pick' : ''}" data-v="${v.version}"><input type="checkbox" ${picks.has(v.version) ? 'checked' : ''}><div class="b"><div class="v">v${v.version}${v.latest ? '<span class="chip latest">latest</span>' : ''}${v.releases.map((x) => `<span class="chip rel">${esc(x)}</span>`).join('')}</div><div class="s">${esc(vsummary(v))}</div></div><span class="t">${esc(when(v.at))}</span></div>`).join('')}</div>
       <div class="pager"><span class="pos">${n((r.items.length ? (+(p.get('page') || 1) - 1) * 50 + 1 : 0))}–${n((+(p.get('page') || 1) - 1) * 50 + r.items.length)} of ${n(r.total)}</span><button class="btn link" data-page="${+(p.get('page') || 1) - 1}" ${+(p.get('page') || 1) <= 1 ? 'disabled' : ''}>Newer</button><button class="btn link" data-page="${+(p.get('page') || 1) + 1}" ${(+(p.get('page') || 1)) * 50 >= r.total ? 'disabled' : ''}>Older</button></div></div>
+${SP('vlist', 'l', 320, 900, 'Resize versions')}
     <div class="col grow vdiff" id="vdiff"></div></div>`;
   $$('[data-vf]', view).forEach((x) => x.addEventListener('click', () => go('/versions?' + setParams(p, { rel: x.dataset.vf === 'rel' ? '1' : null, breaking: x.dataset.vf === 'breaking' ? '1' : null, page: null }))));
   $('#vns', view).addEventListener('change', (e) => go('/versions?' + setParams(p, { prefix: e.target.value, page: null })));
@@ -1417,8 +1419,8 @@ async function vRules(view, p) {
       <div class="qfilters" style="padding:0 24px 12px">${sel1('namespace', 'Namespace', Object.keys(S.inst.modules).map((m) => [m, m]), p.get('namespace'))}${sel1('writer', 'Writer', [['human', 'Human'], ['agent', 'Agent'], ['service', 'Service']], p.get('writer'))}${sel1('approver', 'Approvers', r.groups.map((g) => [g.id, g.label]), p.get('approver'))}${sel1('class', 'Change class', [['all', 'All changes'], ['additive', 'Additive'], ['breaking', 'Breaking'], ['clear_or_drop', 'Clear or drop']], p.get('class'))}<label>Sort<select data-flt="sort"><option value="graph">Graph</option><option value="name" ${p.get('sort') === 'name' ? 'selected' : ''}>Name</option><option value="graphs" ${p.get('sort') === 'graphs' ? 'selected' : ''}>Graphs</option></select></label></div>
       <div class="list scroll"><table class="plain"><thead><tr><th>Rule · graph pattern</th><th>Writers</th><th>Review</th><th>Approvers</th><th style="text-align:right;padding-right:24px">Graphs</th></tr></thead><tbody>${r.items.map((x) => `<tr class="rrow ${x.ref === sel ? 'sel' : ''}" data-r="${x.ref}" style="cursor:pointer;${x.ref === sel ? 'background:var(--blue-row);box-shadow:inset 3px 0 0 var(--blue)' : ''}"><td><div style="display:flex;gap:8px;align-items:center"><b style="font-weight:600;color:var(--ink)">${esc(x.name)}</b>${x.pending ? `<span class="chip proposed">Pending ${esc(x.pending)}</span>` : ''}</div><div style="margin-top:2px"><span class="mono" style="color:var(--blue);font-size:12px">${esc(x.pattern)}</span> <span class="muted" style="font-size:12px">${esc(x.change_class === 'all' ? 'All changes' : x.change_class.replace(/_/g, ' '))}</span></div></td><td>${writersHtml(x)}</td><td>${x.review_required ? '<span class="chip" style="background:var(--panel);border:1px solid var(--line)">Required</span>' : '<span class="chip proposed">No review</span>'}</td><td>${x.review_required ? `${esc(x.approver_label)}<div class="mono faint" style="font-size:11px">quorum ${x.quorum}</div>` : '—'}</td><td class="mono" style="text-align:right;padding-right:24px">${n(x.graphs.length)}</td></tr>`).join('')}</tbody></table>${!r.items.length ? '<div class="empty">None</div>' : ''}</div>
       ${pager(r.total, r.page, r.size)}` : `<div class="list scroll"><table class="plain"><thead><tr><th>Graph</th><th>Steward</th><th>Marking</th><th>Rules</th></tr></thead><tbody>${r.graphs.filter((g) => !p.get('q') || (g.key + g.iri).includes(p.get('q'))).map((g) => `<tr><td><span class="mono">${esc(g.key)}</span><div class="mono faint" style="font-size:11px">${esc(g.iri)}</div></td><td>${esc(g.steward_label)}</td><td>${esc(g.marking || '—')}${g.read_only ? ' · read-only' : ''}${g.derived ? ' · derived' : ''}</td><td>${g.rules.map((x) => `<a href="/rules?sel=${x}" data-nav class="mono">${x}</a>`).join(' ')}</td></tr>`).join('')}</tbody></table></div>`}
-    </div>
-    <div class="det" id="rdet" style="flex:0 0 440px"></div></div>`;
+    </div>${SP('rdet', 'r', 320, 900, 'Resize details')}
+    <div class="det" id="rdet" style="flex:0 0 var(--sp-rdet,440px)"></div></div>`;
   $$('[data-tab]', view).forEach((b) => b.addEventListener('click', () => go('/rules?' + setParams(p, { tab: b.dataset.tab }))));
   $$('[data-st]', view).forEach((b) => b.addEventListener('click', () => go('/rules?' + setParams(p, { state: b.dataset.st, page: null }))));
   $$('[data-flt]', view).forEach((s) => s.addEventListener('change', () => go('/rules?' + setParams(p, { [s.dataset.flt]: s.value, page: null }))));

@@ -505,34 +505,16 @@ function colsMove(h, start, dx) {
 }
 function colsStore() { const c = W.cols; if (c.mode === 3) colsSave({ cat: c.cat, vec: c.vec }); else if (c.mode === 2) colsSave({ side: c.side }); }
 function bindCols() {
-  $$('.wb-rz').forEach((h) => {
-    h.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      h.setPointerCapture(e.pointerId);
-      h.classList.add('on');
-      document.documentElement.classList.add('wb-resizing');
-      const start = Object.assign({}, W.cols), x0 = e.clientX;
-      const mv = (ev) => colsMove(h, start, ev.clientX - x0);
-      const up = () => { h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); h.classList.remove('on'); document.documentElement.classList.remove('wb-resizing'); colsStore(); };
-      h.addEventListener('pointermove', mv);
-      h.addEventListener('pointerup', up);
-      h.addEventListener('pointercancel', up);
-    });
-    h.addEventListener('keydown', (e) => {
-      const step = e.shiftKey ? 64 : 16;
-      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
-      if (!dx) return;
-      e.preventDefault();
-      colsMove(h, Object.assign({}, W.cols), dx);
-      colsStore();
-    });
-    h.addEventListener('dblclick', () => {
+  window.QuadraSplit.drag($('.wb-body'), '.wb-rz', {
+    start: () => Object.assign({}, W.cols),
+    move: colsMove,
+    end: colsStore,
+    reset() {
       const st = colsLoad();
       if (W.cols.mode === 3) { delete st.cat; delete st.vec; } else delete st.side;
       try { localStorage.setItem(COLS, JSON.stringify(st)); } catch (_) {}
       colsFit();
-    });
+    },
   });
   const ro = new ResizeObserver(() => { if (!document.body.contains(ro.el)) { ro.disconnect(); return; } colsFit(); });
   ro.el = $('.wb-body');

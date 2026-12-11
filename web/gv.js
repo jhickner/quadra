@@ -314,50 +314,48 @@ function bindUses(sec, u) {
 }
 
 function widths() { return V.w || (V.w = Object.assign({ c: {}, p: null }, readJ(WKEY) || {})); }
+const pk = () => (isSI() ? V.S.mode : 'p');
 const pMax = () => Math.max(RZ.p[0], Math.min(RZ.p[1], Math.round(innerWidth * 0.6)));
 const clampW = (k, x) => Math.max(RZ[k][0], Math.min(k === 'p' ? pMax() : RZ[k][1], Math.round(x)));
 function applyW() {
   const g = V.el.querySelector('.gv');
   if (!g) return;
-  const w = widths();
-  if (w.p) g.style.setProperty('--gvpw', clampW('p', w.p) + 'px'); else g.style.removeProperty('--gvpw');
+  const w = widths(), p = w[pk()];
+  if (p) g.style.setProperty('--gvpw', clampW('p', p) + 'px'); else g.style.removeProperty('--gvpw');
+  if (w.sh) g.style.setProperty('--gvsh', w.sh + 'px'); else g.style.removeProperty('--gvsh');
 }
 function colW(i) { const w = widths().c[i]; return w && !narrow() ? ` style="width:${clampW('c', w)}px"` : ''; }
 function rzHtml(k, i) { return `<div class="gv-rz${k === 'c' ? ' gv-rzc' : ' gv-rzp'}" data-rz="${k}"${i != null ? ` data-ri="${i}"` : ''} role="separator" aria-orientation="vertical" aria-label="${k === 'c' ? 'Resize column' : 'Resize panel'}" tabindex="0"></div>`; }
 function rzTarget(h) { return h.dataset.rz === 'c' ? h.closest('.gv-col') : $('#gvpanel'); }
-function setW(h, px, persist) {
+function setW(h, px) {
   const w = widths();
-  if (h.dataset.rz === 'c') { w.c[h.dataset.ri] = px; rzTarget(h).style.width = px + 'px'; } else { w.p = px; applyW(); }
-  if (persist) writeJ(WKEY, w);
+  if (h.dataset.rz === 'c') { w.c[h.dataset.ri] = px; rzTarget(h).style.width = px + 'px'; } else { w[pk()] = px; applyW(); }
 }
 function bindResize() {
-  V.el.addEventListener('pointerdown', (e) => {
-    const h = e.target.closest('[data-rz]');
-    if (!h || e.button !== 0) return;
-    e.preventDefault();
-    const k = h.dataset.rz, x0 = e.clientX, w0 = rzTarget(h).getBoundingClientRect().width;
-    h.setPointerCapture(e.pointerId);
-    h.classList.add('on');
-    document.body.classList.add('gv-rzing');
-    const mv = (ev) => setW(h, clampW(k, k === 'c' ? w0 + ev.clientX - x0 : w0 - (ev.clientX - x0)), false);
-    const up = () => { h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up); h.classList.remove('on'); document.body.classList.remove('gv-rzing'); writeJ(WKEY, widths()); };
-    h.addEventListener('pointermove', mv);
-    h.addEventListener('pointerup', up);
-    h.addEventListener('pointercancel', up);
+  const S = window.QuadraSplit;
+  S.drag(V.el, '[data-rz]', {
+    step: 24,
+    start: (h) => rzTarget(h).getBoundingClientRect().width,
+    move: (h, w0, d) => setW(h, clampW(h.dataset.rz, h.dataset.rz === 'c' ? w0 + d : w0 - d)),
+    end: () => writeJ(WKEY, widths()),
+    reset(h) {
+      const w = widths();
+      if (h.dataset.rz === 'c') { delete w.c[h.dataset.ri]; rzTarget(h).style.width = ''; } else { w[pk()] = null; applyW(); }
+      writeJ(WKEY, w);
+    },
   });
-  V.el.addEventListener('keydown', (e) => {
-    const h = e.target.closest && e.target.closest('[data-rz]');
-    if (!h || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
-    e.preventDefault();
-    const d = (e.key === 'ArrowRight' ? 24 : -24) * (h.dataset.rz === 'c' ? 1 : -1);
-    setW(h, clampW(h.dataset.rz, rzTarget(h).getBoundingClientRect().width + d), true);
-  });
-  V.el.addEventListener('dblclick', (e) => {
-    const h = e.target.closest('[data-rz]');
-    if (!h) return;
-    const w = widths();
-    if (h.dataset.rz === 'c') { delete w.c[h.dataset.ri]; rzTarget(h).style.width = ''; } else { w.p = null; applyW(); }
-    writeJ(WKEY, w);
+  S.drag(V.el, '.gv-ssh [data-shandle]', {
+    axis: () => 'y',
+    start(h) { const sh = h.closest('.gv-ssh'); return { sh, h0: sh.getBoundingClientRect().height, max: sh.parentElement.clientHeight - 96 }; },
+    move(h, st, d) {
+      const px = Math.max(120, Math.min(st.max, Math.round(st.h0 - d)));
+      st.px = px;
+      widths().sh = px;
+      st.sh.classList.remove('min');
+      applyW();
+    },
+    end(h, st) { if (st.px == null) return; writeJ(WKEY, widths()); sheetOpen(true); },
+    reset() { delete widths().sh; writeJ(WKEY, widths()); applyW(); },
   });
 }
 
@@ -931,6 +929,7 @@ function layoutHtml() {
 
 function bindLayout() {
   V.spend = null;
+  applyW();
   const box = $('.gv-sbox');
   if (box) bindSearch(box);
   $$('.gv-zoom [data-z]').forEach((b) => b.addEventListener('click', () => zoom(b.dataset.z)));
@@ -1972,7 +1971,7 @@ function siHtml(kind, cls, inst) {
       <div class="gv-ch"><div class="gv-chl">${navHtml()}${crumbsSI(cls, inst)}</div><div class="gv-chr"><span class="gv-cnt mono" id="gvcnt"></span>${zoom}</div></div>
       <div class="gv-stage gv-sst" id="gvstage"></div>
     </section>
-    <aside class="gv-spane wb-panel" id="gvpanel"></aside>
+    ${rzHtml('p')}<aside class="gv-spane wb-panel" id="gvpanel"></aside>
   </div>`;
 }
 function bindSI() {
@@ -2123,7 +2122,7 @@ function drawSGraph(sc, cls, R) {
 function sheetOpen(on) { const s = V.sc; if (s) s.sheet = on; const h = $('#gvpanel'); if (h) h.classList.toggle('min', !on); if (V.zz) V.zz.home(); }
 
 function relRows(list, dir) {
-  return list.map((r) => `<button class="gv-rr" data-cls="${esc(r.c ? r.c.iri : '')}"${r.c ? '' : ' disabled'}><span class="p mono">${esc(nameOf(r.p))}</span><span class="a">${dir === 'in' ? '←' : '→'}</span>${r.c ? swatch(r.c.iri) : ''}<span class="c">${esc(r.c ? nameOf(r.c) : '')}</span><span class="n mono">${n(r.cn)}</span></button>`).join('');
+  return list.map((r) => `<button class="gv-rr" data-cls="${esc(r.c ? r.c.iri : '')}"${r.c ? '' : ' disabled'}><span class="p mono" title="${esc(nameOf(r.p))}">${esc(nameOf(r.p))}</span><span class="a">${dir === 'in' ? '←' : '→'}</span>${r.c ? swatch(r.c.iri) : ''}<span class="c" title="${esc(r.c ? nameOf(r.c) : '')}">${esc(r.c ? nameOf(r.c) : '')}</span><span class="n mono">${n(r.cn)}</span></button>`).join('');
 }
 
 function drawSPanel(sc, cls) {
@@ -2147,8 +2146,8 @@ function drawSPanel(sc, cls) {
   const b = $('#gvsbody');
   if (s.tab === 'details') {
     const sec = (t, cnt, rows) => `<div class="gv-rsh"><span>${t}</span><span class="mono">${n(cnt)}</span></div>${rows}`;
-    const supRows = (l, t) => l.length ? sec(t, l.length, l.map((x) => `<button class="gv-rr" data-cls="${esc(x.c.iri)}">${swatch(x.c.iri)}<span class="c">${esc(nameOf(x.c))}</span><span class="n mono">${n(x.n)}</span></button>`).join('')) : '';
-    const props = sc.props.length ? sec('Properties', sc.props.length, sc.props.map((p) => `<div class="gv-rr static"><span class="p mono wide">${esc(nameOf(p.p))}</span></div>`).join('')) : '';
+    const supRows = (l, t) => l.length ? sec(t, l.length, l.map((x) => `<button class="gv-rr" data-cls="${esc(x.c.iri)}">${swatch(x.c.iri)}<span class="c" title="${esc(nameOf(x.c))}">${esc(nameOf(x.c))}</span><span class="n mono">${n(x.n)}</span></button>`).join('')) : '';
+    const props = sc.props.length ? sec('Properties', sc.props.length, sc.props.map((p) => `<div class="gv-rr static"><span class="p mono wide" title="${esc(nameOf(p.p))}">${esc(nameOf(p.p))}</span></div>`).join('')) : '';
     b.innerHTML = `<div class="gv-sdet">${supRows(sc.sup, 'Superclasses')}${supRows(sc.sub, 'Subclasses')}${sec('Out', sc.out.length, relRows(sc.out, 'out'))}${sec('In', sc.in.length, relRows(sc.in, 'in'))}${props}<div class="gv-acts"><button class="gv-btn" data-sq>Query</button><a class="gv-btn" href="${esc(C.termHref(sc.iri))}" data-term data-nav>Open term</a></div></div>`;
     b.querySelector('[data-sq]').addEventListener('click', () => toWorkbench('Instances of ' + qname(sc.iri), `SELECT ?instance\nWHERE {\n  ?instance a ${iri(sc.iri)} .\n}\nLIMIT 100`));
     return Promise.resolve();
@@ -2218,7 +2217,7 @@ async function drawIDet(sc, cls) {
   const kinds = f.cls.map((c) => `<button class="gv-idc" data-cls="${esc(c.iri)}">${swatch(c.iri)}<span>${esc(c.name)}</span></button>`).join('');
   const grp = (g, i) => {
     const l = lists[i], on = e.open[g.key], pg = e.pg[g.key] || 0, tx = e.tx[g.key] || '';
-    const head = `<button class="gv-dg" data-dgt="${esc(g.key)}" aria-expanded="${!!on}"><span class="a">${g.dir === 'in' ? '←' : '→'}</span><span class="p mono">${esc(g.pq)}</span>${g.cls ? swatch(g.cls) : ''}<span class="c">${esc(g.clsName || '')}</span><span class="n mono">${n(g.n)}</span><span class="ch">${on ? IC.down : IC.next}</span></button>`;
+    const head = `<button class="gv-dg" data-dgt="${esc(g.key)}" aria-expanded="${!!on}"><span class="a">${g.dir === 'in' ? '←' : '→'}</span><span class="p mono" title="${esc(g.pq)}">${esc(g.pq)}</span>${g.cls ? swatch(g.cls) : ''}<span class="c">${esc(g.clsName || '')}</span><span class="n mono">${n(g.n)}</span><span class="ch">${on ? IC.down : IC.next}</span></button>`;
     if (!on || !l) return `<div class="gv-dgr" data-dk="${esc(g.key)}">${head}</div>`;
     const tot = l.total, a = tot ? pg * DPAGE + 1 : 0, z = pg * DPAGE + l.rows.length, big = g.n > DPAGE;
     const rows = l.err ? `<div class="wb-err mono">${esc(l.err)}</div>` : l.rows.map((r) => { const d = disp(r); return `<button class="gv-dr" data-dgo="${esc(r.iri)}" title="${esc(r.iri)}">${swatch(r.cls)}<span class="nm${r.label ? '' : ' mono'}">${esc(d.t)}</span><span class="ty">${esc(r.clsName && r.clsName !== g.clsName ? r.clsName : '')}</span></button>`; }).join('') || '<div class="wb-none">0</div>';
@@ -2499,10 +2498,10 @@ function drawIGraph(f, cls, G) {
 function drawIPanel(f, cls, groups) {
   const host = $('#gvpanel');
   const id = idOf(f.iri), sub = disp(f).t !== id ? disp(f).t : f.sub;
-  const row = (g) => `<button class="gv-rr" data-gk="${esc(g.key)}"><span class="p mono">${esc(g.pq)}</span><span class="a">${g.dir === 'in' ? '←' : '→'}</span>${g.cls ? swatch(g.cls) : ''}<span class="c">${esc(g.clsName || '')}</span><span class="n mono">${n(g.n)}</span></button>`;
+  const row = (g) => `<button class="gv-rr" data-gk="${esc(g.key)}"><span class="p mono" title="${esc(g.pq)}">${esc(g.pq)}</span><span class="a">${g.dir === 'in' ? '←' : '→'}</span>${g.cls ? swatch(g.cls) : ''}<span class="c">${esc(g.clsName || '')}</span><span class="n mono">${n(g.n)}</span></button>`;
   const outs = groups.filter((g) => g.dir === 'out'), ins = groups.filter((g) => g.dir === 'in');
   const props = f.props.slice(0, 12);
-  host.innerHTML = `<div class="gv-shd">${cls ? `<button class="k" data-scls="${esc(cls.iri)}">${swatch(cls.iri)}<span>${esc(cls.name)}</span></button>` : ''}<div class="t mono">${esc(id)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}</div><div class="gv-sdet"><div class="gv-rsh"><span>Out</span><span class="mono">${n(outs.length)}</span></div>${outs.map(row).join('')}<div class="gv-rsh"><span>In</span><span class="mono">${n(ins.length)}</span></div>${ins.map(row).join('')}${props.length ? `<div class="gv-rsh"><span>Properties</span><span class="mono">${n(f.props.length)}</span></div>${props.map(([k, v]) => `<div class="gv-kvr"><span class="p mono">${esc(local(k))}</span><span class="v">${esc(v)}</span></div>`).join('')}` : ''}<div class="gv-acts"><button class="gv-btn" data-iq>Query</button><a class="gv-btn" href="${esc(C.termHref(f.iri))}" data-term data-nav>Open term</a></div></div>`;
+  host.innerHTML = `<div class="gv-shd">${cls ? `<button class="k" data-scls="${esc(cls.iri)}">${swatch(cls.iri)}<span>${esc(cls.name)}</span></button>` : ''}<div class="t mono">${esc(id)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}</div><div class="gv-sdet"><div class="gv-rsh"><span>Out</span><span class="mono">${n(outs.length)}</span></div>${outs.map(row).join('')}<div class="gv-rsh"><span>In</span><span class="mono">${n(ins.length)}</span></div>${ins.map(row).join('')}${props.length ? `<div class="gv-rsh"><span>Properties</span><span class="mono">${n(f.props.length)}</span></div>${props.map(([k, v]) => `<div class="gv-kvr"><span class="p mono" title="${esc(k)}">${esc(local(k))}</span><span class="v">${esc(v)}</span></div>`).join('')}` : ''}<div class="gv-acts"><button class="gv-btn" data-iq>Query</button><a class="gv-btn" href="${esc(C.termHref(f.iri))}" data-term data-nav>Open term</a></div></div>`;
   host.onclick = (e) => {
     const sc = e.target.closest('[data-scls]');
     if (sc) { toSchema(sc.dataset.scls); return; }
@@ -2522,7 +2521,7 @@ function drawIList(f, cls, G) {
   const rows = G.map((x) => {
     const g = x.g, one = x.st === 'flat' && x.l && x.l.rows.length === 1 ? x.l.rows[0] : null;
     const open = x.st === 'open' || (x.st === 'flat' && !one && st.open[g.key]);
-    const head = `<button class="gv-iar" ${one ? `data-go2="${esc(one.iri)}"` : `data-gtog="${esc(g.key)}"`}><span class="p mono">${g.dir === 'in' ? '← ' : ''}${esc(g.pq)}</span>${swatch(one ? one.cls : g.cls)}<span class="c">${esc(one ? disp(one).t : (g.clsName || g.pq))}</span>${one ? '' : `<span class="n mono">${n(g.n)}</span>`}<span class="ch">${open ? IC.down : IC.next}</span></button>`;
+    const head = `<button class="gv-iar" ${one ? `data-go2="${esc(one.iri)}"` : `data-gtog="${esc(g.key)}"`}><span class="p mono" title="${esc(g.pq)}">${g.dir === 'in' ? '← ' : ''}${esc(g.pq)}</span>${swatch(one ? one.cls : g.cls)}<span class="c">${esc(one ? disp(one).t : (g.clsName || g.pq))}</span>${one ? '' : `<span class="n mono">${n(g.n)}</span>`}<span class="ch">${open ? IC.down : IC.next}</span></button>`;
     return `<div class="gv-ia${open ? ' open' : ''}" data-gk="${esc(g.key)}">${head}${open ? boxHtml(x, true) : ''}</div>`;
   }).join('');
   host.innerHTML = `<div class="gv-ifc"><div class="l1">${swatch(cls ? cls.iri : null)}<span class="mono">${esc(id)}</span>${cls ? `<button class="gv-ifk" data-scls="${esc(cls.iri)}">${IC.list}${esc(cls.name)}${cls.n != null ? ` <b class="mono">${n(cls.n)}</b>` : ''}</button>` : ''}</div>${sub ? `<div class="l2">${esc(sub)}</div>` : ''}</div><div class="gv-ial">${rows}</div>`;
