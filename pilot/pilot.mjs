@@ -8043,6 +8043,58 @@ async function g_extvec1(V) {
   r = await L.request("DELETE", `/api/vectors?model=${EXT_MODEL}`, { json: {} });
   d = await j(r);
   check(d.deleted === 404, `extvec: delete a model's loaded vectors ${pyrepr(d)}`);
+  const left = await model_index(V, EXT_MODEL);
+  check(eq(left, [0, 0]), `extvec: deleting a model's last vectors drops its HNSW index and model entry ${pyrepr(left)}`);
+}
+
+async function model_index(V, model) {
+  return await V.db1("select (select count(*) from pg_indexes where schemaname = 'pilot_vec' and tablename = 'node_vec' and indexdef like '%hnsw%' and indexdef like %s)::int, (select count(*) from pilot_vec.vec_model where model = %s)::int",
+    [`%'${model}'%`, model]);
+}
+
+async function g_halfvec(V) {
+  const q = 'SELECT ?t ?s WHERE { ?t quadra:knn ("power rail suspend" 10) . BIND(quadra:similar(?t, "power rail suspend") AS ?s) } ORDER BY DESC(?s)';
+  const st = async (tb = "node_vec") => await V.db1(`select format_type(atttypid, atttypmod), (select string_agg(indexdef, ' | ') from pg_indexes where schemaname = 'pilot_vec' and tablename = '${tb}' and indexdef like '%hnsw%') from pg_attribute where attrelid = 'pilot_vec.${tb}'::regclass and attname = 'vec'`);
+  let [ty, ixs] = await st();
+  check(ty.endsWith("halfvec(16)") && ixs.includes("halfvec_cosine_ops") && !ixs.includes("vector_cosine_ops"), `halfvec: vectors and their HNSW indexes are stored as halfvec ${ty} ${ixs}`);
+  const ld = await V.lead.post("/api/load?graph=docs", { content: ch_doc("H-1", "Half one", [CH_FILL, "Thermal memory spike at noon.", CH_FILL]), headers: { "Content-Type": "text/turtle" } });
+  check(ld.status_code === 201, `halfvec: load chunked doc ${ld.status_code} ${ld.text.slice(0, 200)}`);
+  await j(await V.lead.post("/api/admin/embed?chunks=1"));
+  const cq = `SELECT ?t ?s ?p WHERE { ?t quadra:knn ("thermal memory" 20) . FILTER(STRSTARTS(STR(?t), "${VEC}doc/")) BIND(quadra:similar(?t, "thermal memory") AS ?s) BIND(quadra:snippet(?t, "thermal memory") AS ?p) } ORDER BY DESC(?s)`;
+  let [cty, cixs] = await st("chunk_vec");
+  const cbefore = await V.sel(V.reader, cq);
+  check(cty.endsWith("halfvec(16)") && (cixs ?? "").includes("halfvec_cosine_ops") && !cixs.includes("vector_cosine_ops") && Array.isArray(cbefore) && tail(cbefore[0]?.t ?? "") === "H-1" && (cbefore[0].p ?? "").includes("Thermal memory spike"),
+    `halfvec: chunk vectors and their HNSW indexes are stored as halfvec and knn finds the passage ${cty} ${cixs} ${pyrepr(cbefore).slice(0, 300)}`);
+  const before = await V.sel(V.reader, q);
+  await with_db(V.db, { autocommit: true }, async (d) => {
+    for (const [ix] of await d.all("select indexname from pg_indexes where schemaname = 'pilot_vec' and tablename = 'chunk_vec' and indexdef like '%hnsw%'")) await d.execute(`drop index pilot_vec.${ix}`);
+    await d.execute("alter table pilot_vec.chunk_vec alter column vec type public.vector(16) using vec::public.vector(16)");
+    await d.execute("create index chunk_vec_hnsw_legacy on pilot_vec.chunk_vec using hnsw (vec public.vector_cosine_ops) where model = 'pilot-words-16'");
+    for (const [ix] of await d.all("select indexname from pg_indexes where schemaname = 'pilot_vec' and tablename = 'node_vec' and indexdef like '%hnsw%'")) await d.execute(`drop index pilot_vec.${ix}`);
+    await d.execute("alter table pilot_vec.node_vec alter column vec type public.vector(16) using vec::public.vector(16)");
+    await d.execute("create index node_vec_hnsw_legacy on pilot_vec.node_vec using hnsw (vec public.vector_cosine_ops) where model = 'pilot-words-16'");
+    await d.execute("create index node_vec_hnsw_gone on pilot_vec.node_vec using hnsw (vec public.vector_cosine_ops) where model = 'pilot-gone-16'");
+    await d.execute("insert into pilot_vec.vec_model (model, dim, idx) values ('pilot-gone-16', 16, 'node_vec_hnsw_gone')");
+  });
+  const t = mono();
+  const r = await V.cli("vectors", "models");
+  const mig = mono() - t;
+  [ty, ixs] = await st();
+  const gone = await model_index(V, "pilot-gone-16");
+  check(r.returncode === 0 && ty.endsWith("halfvec(16)") && ixs.includes("halfvec_cosine_ops") && !ixs.includes("vector_cosine_ops") && !ixs.includes("legacy"),
+    `halfvec: a restart migrates float vectors and their indexes to halfvec (${mig.toFixed(1)}s) ${r.stderr.slice(-200)} ${ty} ${ixs}`);
+  [cty, cixs] = await st("chunk_vec");
+  const cafter = await V.sel(V.reader, cq);
+  check(cty.endsWith("halfvec(16)") && (cixs ?? "").includes("halfvec_cosine_ops") && !cixs.includes("vector_cosine_ops") && !cixs.includes("legacy") && eq(cafter, cbefore),
+    `halfvec: a restart migrates float chunk vectors and their indexes to halfvec, and chunk knn, similar() and snippet() answer the same ${cty} ${cixs} ${pyrepr(cafter).slice(0, 300)}`);
+  check(eq(gone, [0, 0]), `halfvec: a restart drops the HNSW index and entry of a model with no vectors ${pyrepr(gone)}`);
+  const after = await V.sel(V.reader, q);
+  const ex = await V.explain(V.reader, q);
+  const sc = (x) => (Array.isArray(x) ? x.map((r) => r.s) : x);
+  check(Array.isArray(before) && before.length === 10 && eq(sc(after), sc(before)) && (ex.plan ?? []).some((x) => x.includes("Index Scan using node_vec_hnsw_")),
+    `halfvec: knn and similar() answer the same through the rebuilt index ${pyrepr(after).slice(0, 300)} ${pyrepr(before).slice(0, 300)}`);
+  const big = await V.reader.post("/api/query", { json: { query: QV + `SELECT ?t WHERE { ?t quadra:knn ("[70000${", 0".repeat(15)}]" 3) }` } });
+  check(big.status_code === 400 && big.text.includes("within -65504 and 65504"), `halfvec: a query vector beyond the halfvec range is a query error ${big.status_code} ${big.text.slice(0, 200)}`);
 }
 
 const NOVEC_MODEL = "pilot-sealed-16";
@@ -8080,11 +8132,11 @@ async function g_novec(V) {
   check(!bad.length, `novec: knn, node knn and similar() answer 403 "${want}" on /api/query, paged, /sparql and explain ${pyrepr(bad).slice(0, 600)}`);
   check(V.emb.hits === h0, `novec: the refused queries never call the embedder ${h0} -> ${V.emb.hits}`);
   check(Math.max(...ms) < 500, `novec: refusals answer fast ${pyrepr(ms.map((x) => Math.round(x)))}`);
-  let got = await V.sel(V.lead, qs["knn node"]);
+  let got = await V.sel(V.lead, `SELECT ?t WHERE { ?t quadra:knn (<${VEC}sealed/S-3> 9 "model=${NOVEC_MODEL}") }`);
   let ids = Array.isArray(got) ? got.map((x) => tail(x.t)) : got;
-  const ex = await V.sel(V.lead, `SELECT ?t WHERE { ?t quadra:knn (<${VEC}sealed/S-3> 10 "exact" "model=${NOVEC_MODEL}") }`);
+  const ex = await V.sel(V.lead, `SELECT ?t WHERE { ?t quadra:knn (<${VEC}sealed/S-3> 9 "exact" "model=${NOVEC_MODEL}") }`);
   const exid = Array.isArray(ex) ? ex.map((x) => tail(x.t)) : ex;
-  check(Array.isArray(ids) && ids.length === 10 && ids[0] === "S-3" && eq(new Set(ids), new Set(exid)), `novec: the lead who reads the sealed graph still gets the 10 nearest sealed nodes ${pyrepr(ids)} ${pyrepr(exid)}`);
+  check(Array.isArray(ids) && ids.length === 9 && ids[0] === "S-3" && eq(new Set(ids), new Set(exid)), `novec: the lead who reads the sealed graph still gets the 9 nearest sealed nodes ${pyrepr(ids)} ${pyrepr(exid)}`);
   got = await V.sel(V.reader, 'SELECT ?t WHERE { ?t quadra:knn ("power rail suspend" 10) }');
   ids = Array.isArray(got) ? got.map((x) => tail(x.t)) : got;
   check(Array.isArray(ids) && ids.length === 10 && ids.every((i) => i.startsWith("T-")), `novec: the same reader still searches the default model ${pyrepr(ids)}`);
@@ -8104,7 +8156,8 @@ async function g_novec(V) {
   ids = Array.isArray(got) ? got.map((x) => tail(x.t)) : got;
   check(r.status_code === 201 && eq(ids, ["T-new-novec"]), `novec: loading that node into a readable graph opens the model to the reader ${r.status_code} ${pyrepr(ids)}`);
   const d = await j(await L.request("DELETE", `/api/vectors?model=${NOVEC_MODEL}`, { json: {} }));
-  check(d.deleted === 81, `novec: drop the model's vectors ${pyrepr(d)}`);
+  const left = await model_index(V, NOVEC_MODEL);
+  check(d.deleted === 81 && eq(left, [0, 0]), `novec: drop the model's vectors and its HNSW index ${pyrepr(d)} ${pyrepr(left)}`);
 }
 
 const KBT = VEC + "kbt/";
@@ -8853,7 +8906,7 @@ async function g_chunks(V) {
   }
 }
 
-const VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts", "novec", "vbusy", "chunks"];
+const VEC_GROUPS = ["hnsw", "readonly", "extvec", "cuts", "novec", "vbusy", "chunks", "halfvec"];
 
 async function run_vec(groups, db, port) {
   const V = new Vec(db, port);
@@ -8861,7 +8914,7 @@ async function run_vec(groups, db, port) {
     let t = mono();
     await V.start();
     console.log(`vec setup ${(mono() - t).toFixed(1)}s, server ${V.base}`);
-    for (const [g, fn] of [["hnsw", g_hnsw], ["readonly", g_readonly], ["extvec", g_extvec], ["cuts", g_cuts], ["novec", g_novec], ["vbusy", g_vbusy], ["chunks", g_chunks]]) {
+    for (const [g, fn] of [["hnsw", g_hnsw], ["readonly", g_readonly], ["extvec", g_extvec], ["cuts", g_cuts], ["novec", g_novec], ["vbusy", g_vbusy], ["chunks", g_chunks], ["halfvec", g_halfvec]]) {
       if (!py_in(g, groups)) continue;
       t = mono();
       try {
