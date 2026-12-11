@@ -4,12 +4,10 @@ const CKEY = 'quadra.gv.cls';
 const WBKEY = 'quadra.wb';
 const TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#';
-const MODES = [['s', 'Schema'], ['i', 'Instance'], ['b', 'Rings'], ['c', 'Columns']];
+const MODES = [['s', 'Schema'], ['i', 'Instance']];
+const LAYS = [['box', 'Boxes'], ['col', 'Columns']];
 const PAL = ['--accent', '--ic-pred', '--amber', '--violet', '--green', '--sx-iri', '--ic-prop', '--red'];
 const SHAPES = ['circle', 'square', 'ring', 'diamond'];
-const DENSE = 24;
-const CAP_B = 10;
-const MORE_MAX = 40;
 const BIG = 5000;
 const SPAGE = 5;
 const UPAGE = 25;
@@ -18,8 +16,8 @@ const RZ = { c: [160, 900], p: [280, 900] };
 
 const IC = {
   search: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M9.2 9.2L12.5 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
-  b: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="1.5 1.5"/></svg>',
-  c: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="6.3" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="11.1" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
+  box: '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="1" y="5.5" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6 8h3" stroke="currentColor" stroke-width="1.1"/><rect x="9" y="2" width="6" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
+  col: '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="6.3" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="11.1" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
   prev: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M8.5 3L4.5 7l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   next: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M5.5 3l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   clock: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M7 4v3.2l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
@@ -42,7 +40,6 @@ const n = (x) => (x ?? 0).toLocaleString('en-US');
 const iri = (u) => '<' + u + '>';
 const local = (s) => String(s || '').replace(/[/#:]+$/, '').split(/[/#:]/).pop();
 const compact = (x, cap) => (x >= 100000 ? Math.round(x / 1000) + 'k' : n(x)) + (cap ? '+' : '');
-const hopText = (h) => { const c = V.S.focus ? V.hops[V.S.focus + ' ' + h] : { n: 0 }; return c === undefined ? (h === V.S.hops || h === 1 ? '…' : '') : c === null ? '—' : compact(c.n, c.capped); };
 
 function readJ(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (_) { return null; } }
 function writeJ(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} }
@@ -80,22 +77,6 @@ function fitW(s, w, font) {
   FC.set(k, out);
   return out;
 }
-function hardW(s, w, font) { let a = ''; for (const ch of s) { if (a && tw(a + ch, font) > w) break; a += ch; } return a; }
-function wrapW(s, wf, max, font) {
-  const out = [];
-  const ts = toks(s);
-  let cur = '';
-  for (let i = 0; i < ts.length; i++) {
-    const t = ts[i];
-    if (out.length === max - 1) { const rest = (cur + ts.slice(i).join('')).trim(); const w = wf(out.length); out.push(tw(rest, font) <= w ? rest : fitW(rest, w, font) || hardW(rest, w - tw('…', font), font) + '…'); return out; }
-    if (tw((cur + t).trimEnd(), font) <= wf(out.length)) { cur += t; continue; }
-    if (cur.trim()) { out.push(cur.trimEnd()); cur = ''; i--; continue; }
-    const h = hardW(t, wf(out.length), font);
-    out.push(h); ts[i] = t.slice(h.length); i--;
-  }
-  if (cur.trim()) out.push(cur.trimEnd());
-  return out;
-}
 function brk(s) { return String(s ?? '').split(/(?<=[/#:_.\-])(?=\S)/).map(esc).join('<wbr>'); }
 
 function clsMap() { return V.cmap || (V.cmap = readJ(CKEY) || {}); }
@@ -115,9 +96,19 @@ function swatch(u, cls) {
   return `<i class="gv-sw ${l.shape}${cls ? ' ' + cls : ''}" style="--c:var(${l.color})"></i>`;
 }
 
-const DEF = { mode: 's', focus: null, sel: null, hops: 1, pred: {}, cls: {}, clsAll: true, gr: {}, trail: [], exp: [], more: {}, cols: [], hidden: [], sort: 'deg' };
-function loadS() { const s = Object.assign({}, DEF, readJ(KEY) || {}); s.mode = okMode(s.mode); delete s.dir; return s; }
-function okMode(m) { return MODES.some((x) => x[0] === m) ? m : 's'; }
+const DEF = { mode: 's', lay: 'box', focus: null, sel: null, cls: {}, clsAll: true, trail: [], cols: [] };
+const KEEP = Object.keys(DEF);
+function loadS() {
+  const r = readJ(KEY) || {}, s = Object.assign({}, DEF);
+  for (const k of KEEP) if (r[k] !== undefined) s[k] = r[k];
+  s.lay = okLay(r.mode === 'c' ? 'col' : s.lay);
+  s.mode = okMode(s.mode);
+  return s;
+}
+function okMode(m) { return m === 'b' || m === 'c' ? 'i' : MODES.some((x) => x[0] === m) ? m : 's'; }
+function okLay(l) { return LAYS.some((x) => x[0] === l) ? l : 'box'; }
+const isC = () => V.S.mode === 'i' && V.S.lay === 'col';
+const isSI = () => !isC();
 function save() { writeJ(KEY, V.S); }
 
 function put(k, fn) {
@@ -130,7 +121,7 @@ function put(k, fn) {
   }
   return V.cache.get(k);
 }
-function memo(key, fn) { return put(key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.clsAll, V.S.gr]), fn); }
+function memo(key, fn) { return put(key + '|' + (ver() || '') + '|' + JSON.stringify([V.S.cls, V.S.clsAll]), fn); }
 function memo0(key, fn) { return put(key + '|' + (ver() || ''), fn); }
 function newGen() {
   const old = V.ac;
@@ -155,10 +146,9 @@ function busyUi() {
 }
 
 const offCls = () => Object.keys(V.S.cls).filter((k) => V.S.cls[k] === false);
-const offGr = () => Object.keys(V.S.gr).filter((k) => V.S.gr[k] === false);
 const onCls = () => Object.keys(V.S.cls).filter((k) => V.S.cls[k] === true);
 const clsQ = () => V.S.clsAll === false ? { cls_on: onCls(), cls_inv: 1 } : { cls_off: offCls() };
-const filtered = () => V.S.clsAll === false || offCls().length > 0 || offGr().length > 0;
+const filtered = () => V.S.clsAll === false || offCls().length > 0;
 function clsOn(u) { const S = V.S; return S.clsAll === false ? S.cls[u] === true : S.cls[u] !== false; }
 function toggleCls(u) {
   const S = V.S, on = clsOn(u);
@@ -170,19 +160,12 @@ function keepPos() {
   const S = V.S;
   V.tcarry = null;
   if (!S.focus) return;
-  const base = { mode: S.mode, focus: S.focus, hops: S.hops };
-  if (S.mode === 'b' && V.rl && V.rl.svg && V.rl.svg.isConnected && V.ring) {
-    V.bview = V.ring.state();
-    const old = new Map();
-    for (const el of V.rl.svg.querySelectorAll('.gv-n:not(.focus):not(.gv-die), .gv-sp:not(.gv-die), .gv-chip:not(.gv-die), .gv-band:not(.gv-die)')) old.set(rkey(el), el.outerHTML);
-    V.tcarry = Object.assign(base, { old });
-  } else if (S.mode === 'c') {
+  const base = { focus: S.focus, c: isC() };
+  if (isC()) {
     const h = $('#gvcols');
     if (h) V.tcarry = Object.assign(base, { left: h.scrollLeft, tops: Object.fromEntries([...h.querySelectorAll('.gv-col[data-ci]')].map((c) => { const b = c.querySelector('.gv-colb'); return [c.dataset.ci, b ? b.scrollTop : 0]; })) });
   }
 }
-const rkey = (el) => el.tagName + ' ' + (el.dataset.id || el.dataset.e || el.dataset.chip || '');
-const motion = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450);
 
 function gq(path, params, signal) {
   const u = new URLSearchParams();
@@ -227,13 +210,6 @@ function info(u) {
   return memo0('info ' + u, async () => shapeNode(await gq('node', { iri: u })));
 }
 
-function hopCount(u, h) {
-  return memo0('hop ' + h + ' ' + u, async () => {
-    if (h === 1) { const f = await info(u); return { n: f.hop1, capped: f.capped }; }
-    const [r, f] = await Promise.all([gq('reach', { iri: u, hops: h }), info(u)]);
-    return { n: Math.max(r.n, f.hop1), capped: !!r.capped || f.capped };
-  });
-}
 
 function rowNode(c, cls, extra) {
   return Object.assign({ iri: c.iri, name: nameOf(c), qname: c.qname || qname(c.iri), cls: cls ? cls.iri : null, clsName: cls ? nameOf(cls) : '' }, extra || {});
@@ -249,19 +225,12 @@ function nb(u, g, off, size, opt = {}) {
   const sort = g.n > BIG ? 'name' : (opt.sort || 'deg');
   const ex = opt.excl || [];
   return memo(`nb ${u} ${g.key} ${off} ${size} ${sort} ${text} ${ex.join(' ')}`, async () => {
-    const r = await gq('nb', { iri: u, p: g.p, dir: g.dir, off, size, sort, text, ex, ...clsQ(), gr_off: offGr() });
+    const r = await gq('nb', { iri: u, p: g.p, dir: g.dir, off, size, sort, text, ex, ...clsQ() });
     const rows = nbRows(r).map((row) => rowNode(row.x, row.cls, { deg: row.deg != null ? +row.deg : null, key: g.key, pq: g.pq, dir: g.dir }));
     return { rows, total: filtered() || text ? r.total : g.n, sort };
   });
 }
 
-function nb2(u, limit, ex) {
-  const off = Object.entries(V.S.pred).filter(([, v]) => v === 'off').map(([k]) => k.slice(k.indexOf(' ') + 1));
-  return memo(`nb2 ${u} ${limit} ${off.join(' ')} ${(ex || []).join(' ')}`, async () => {
-    const r = await gq('nb', { iri: u, dir: 'both', size: limit, ex: ex || [], pred_off: off, ...clsQ(), gr_off: offGr() });
-    return nbRows(r).map((row) => rowNode(row.x, row.cls, { key: row.dir + ' ' + row.p.iri, pq: row.p.qname || qname(row.p.iri), dir: row.dir }));
-  });
-}
 
 function uses(u, page, text) { return memo0(`uses ${u} ${page} ${text}`, () => gq('uses', { iri: u, off: page * UPAGE, size: UPAGE, text })); }
 function uvState(u) { if (!V.uv || V.uv.iri !== u) V.uv = { iri: u, page: 0, text: '' }; return V.uv; }
@@ -361,81 +330,7 @@ function bindResize() {
 
 const settled = (ps, fb) => Promise.allSettled(ps).then((rs) => rs.map((r, i) => r.status === 'fulfilled' ? r.value : fb(i, r.reason)));
 
-function gstate(g) {
-  return V.S.pred[g.key] || (g.n > DENSE ? 'count' : 'show');
-}
 
-async function model() {
-  const S = V.S;
-  const f = await info(S.focus);
-  V.hops[S.focus + ' 1'] = { n: f.hop1, capped: f.capped };
-  const cap = CAP_B;
-  const hidden = new Set(S.hidden);
-  const groups = f.groups.map((g) => Object.assign({}, g, { state: gstate(g) }));
-  if (!groups.some((g) => g.state === 'show')) {
-    const top = groups.filter((g) => g.state === 'count' && !S.pred[g.key]).sort((a, b) => b.n - a.n)[0];
-    if (top) top.state = 'show';
-  }
-  const vis = groups.filter((g) => g.state !== 'off');
-  const lists = await settled(vis.map((g) => g.state === 'show' ? nb(S.focus, g, 0, Math.min(g.n, S.more[g.key] || cap), { sort: 'deg' }) : (filtered() ? nb(S.focus, g, 0, 1) : Promise.resolve({ rows: [], total: g.n }))), (i) => ({ rows: [], total: vis[i].n, failed: true }));
-  const nodes = new Map();
-  const edges = [];
-  nodes.set(S.focus, { iri: S.focus, name: f.name, qname: f.qname, cls: f.cls[0] ? f.cls[0].iri : null, clsName: f.cls[0] ? f.cls[0].name : '', hop: 0 });
-  vis.forEach((g, i) => {
-    g.total = lists[i].total;
-    g.nodes = [];
-    for (const r of lists[i].rows) {
-      if (hidden.has(r.iri) || r.iri === S.focus) continue;
-      if (!nodes.has(r.iri)) { nodes.set(r.iri, Object.assign({ hop: 1, parent: S.focus }, r)); g.nodes.push(nodes.get(r.iri)); }
-      edges.push({ s: g.dir === 'out' ? S.focus : r.iri, t: g.dir === 'out' ? r.iri : S.focus, key: g.key, pq: g.pq });
-    }
-    if (lists[i].failed) g.state = 'count';
-    g.rest = g.state === 'show' ? Math.max(0, g.total - lists[i].rows.length) : g.total;
-  });
-  const extra = [];
-  const anc = (u) => { const a = []; let x = u; while (x && !a.includes(x)) { a.push(x); const nd = nodes.get(x); x = nd && nd.parent; } return a; };
-  const addKids = (parent, rows, hop, key) => {
-    const kids = [];
-    const up = anc(parent);
-    for (const r of rows) {
-      if (hidden.has(r.iri) || up.includes(r.iri)) continue;
-      const fresh = !nodes.has(r.iri);
-      if (fresh) { nodes.set(r.iri, Object.assign({ hop, parent }, r)); kids.push(nodes.get(r.iri)); }
-      edges.push({ s: r.dir === 'out' ? parent : r.iri, t: r.dir === 'out' ? r.iri : parent, key: r.key, pq: r.pq, hop });
-    }
-    extra.push({ parent, hop, key, nodes: kids, rows });
-  };
-  if (S.hops >= 2) {
-    const h1 = [...nodes.values()].filter((x) => x.hop === 1).slice(0, 16);
-    const res = await settled(h1.map((x) => nb2(x.iri, 6, anc(x.iri))), () => []);
-    h1.forEach((x, i) => addKids(x.iri, res[i], 2));
-    if (S.hops >= 3) {
-      const h2 = [...nodes.values()].filter((x) => x.hop === 2).slice(0, 16);
-      const r3 = await settled(h2.map((x) => nb2(x.iri, 3, anc(x.iri))), () => []);
-      h2.forEach((x, i) => addKids(x.iri, r3[i], 3));
-    }
-  }
-  let pend = S.exp.filter((e) => e.iri !== S.focus);
-  for (;;) {
-    const exps = pend.filter((e) => nodes.has(e.iri));
-    if (!exps.length) break;
-    pend = pend.filter((e) => !exps.includes(e));
-    const er = await settled(exps.map(async (e) => {
-      const ex = anc(e.iri);
-      const fi = await pathInfo(e.iri, ex);
-      if (!e.key) {
-        const gs = fi.groups.filter((g) => gstate(g) !== 'off');
-        const per = Math.max(2, Math.ceil(12 / Math.max(1, gs.length)));
-        const rs = await settled(gs.map((g) => nb(e.iri, g, 0, Math.min(g.n, per), { sort: 'deg', excl: ex })), () => ({ rows: [] }));
-        return rs.flatMap((r, i) => r.rows.map((x) => Object.assign({ key: gs[i].key, pq: gs[i].pq, dir: gs[i].dir }, x)));
-      }
-      const g = fi.groups.find((x) => x.key === e.key);
-      return g ? (await nb(e.iri, g, 0, Math.min(g.n, 12), { sort: 'deg', excl: ex })).rows : [];
-    }), () => []);
-    exps.forEach((e, i) => addKids(e.iri, er[i], (nodes.get(e.iri).hop || 1) + 1, e.key || null));
-  }
-  return { f, groups, vis, nodes, edges, extra };
-}
 
 function shellHtml() {
   const inst = C.inst || {};
@@ -467,7 +362,7 @@ function mount(el, ctx) {
     $('#gvat').textContent = '@ ' + (ver() ? 'v' + ver() : 'v' + C.head);
     return render();
   }
-  V = { el, S: loadS(), cache: new Map(), pend: new Map(), ac: new AbortController(), busy: 0, graphs: [], seq: 0, gq: null, hops: {}, menu: null };
+  V = { el, S: loadS(), cache: new Map(), pend: new Map(), ac: new AbortController(), busy: 0, graphs: [], seq: 0, gq: null, menu: null };
   fromUrl(p);
   syncUrl(false);
   el.innerHTML = shellHtml();
@@ -482,9 +377,10 @@ function fromUrl(p) {
   const S = V.S;
   const want = p.get('iri') || p.get('focus');
   if (want) { const w = wbState(), pv = /^\d+$/.test(p.get('v') || '') ? +p.get('v') : null; if ((w.ver || null) !== pv) { w.ver = pv; writeJ(WBKEY, w); } }
-  if (p.get('mode') && MODES.some((m) => m[0] === p.get('mode'))) S.mode = p.get('mode');
-  const h = +p.get('hops');
-  if (h >= 1 && h <= 3) S.hops = h;
+  const pm = p.get('mode');
+  if (pm && (pm === 'b' || pm === 'c' || MODES.some((m) => m[0] === pm))) S.mode = okMode(pm);
+  if (pm === 'c') S.lay = 'col';
+  else if (p.get('lay')) S.lay = okLay(p.get('lay'));
   const st = history.state && history.state.gv;
   if (st && Array.isArray(st.trail)) S.trail = st.trail.slice();
   if (want && want !== S.focus) { if (st) resetFocus(want); else setFocus(want, true); }
@@ -532,7 +428,7 @@ function bindTop() {
       const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
       if (e.altKey && !typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); if (e.key === 'ArrowLeft') history.back(); else history.forward(); return; }
       if (e.key === 'Enter' && !typing && !e.altKey && V.S.mode === 's' && scCur() && !(e.target.closest && e.target.closest('button, a'))) { e.preventDefault(); toInst(scCur()); return; }
-      if (e.key === 'Enter' && !typing && !e.altKey && !isSI() && !(e.target.closest && e.target.closest('button, a, [data-rz]'))) { const u = V.S.sel; if (u && u !== V.S.focus && !u.startsWith('chip:')) { e.preventDefault(); setFocus(u); return; } }
+      if (e.key === 'Enter' && !typing && !e.altKey && isC() && !(e.target.closest && e.target.closest('button, a, [data-rz]'))) { const u = V.S.sel; if (u && u !== V.S.focus) { e.preventDefault(); setFocus(u); return; } }
       if (e.key === 'Escape') { closeMenu(); if (V.tp && V.tp.open) tpToggle(false); const r = V.el.querySelector('.gv-res.drop'); if (r) r.classList.add('hidden'); }
     });
     document.addEventListener('click', (e) => {
@@ -580,6 +476,19 @@ function modeTabs() {
   $$('.gv-modes [data-mode]').forEach((b) => { const on = b.dataset.mode === V.S.mode; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
   $('.gv').dataset.mode = V.S.mode;
 }
+function layHtml() {
+  return `<div class="gv-seg gv-lay" role="tablist" aria-label="Layout">${LAYS.map(([k, l]) => `<button type="button" role="tab" data-lay="${k}" class="${V.S.lay === k ? 'on' : ''}" aria-selected="${V.S.lay === k}" aria-label="${l}" title="${l}">${IC[k]}<span>${l}</span></button>`).join('')}</div>`;
+}
+function setLay(l) {
+  l = okLay(l);
+  if (l === V.S.lay && V.S.mode === 'i') return;
+  V.S.mode = 'i';
+  V.S.lay = l;
+  save();
+  syncUrl(true);
+  modeTabs();
+  render();
+}
 function setMode(m) {
   if (m === V.S.mode) return;
   if (m === 'i' && V.S.mode === 's' && scCur()) { toInst(scCur()); return; }
@@ -608,12 +517,11 @@ function resetFocus(u) {
   S.exp = [];
   S.more = {};
   S.cols = [{ iri: u }];
-  V.bview = null;
 }
 function syncUrl(push) {
   const S = V.S;
   if (!S.focus) return;
-  const url = '/graph?' + new URLSearchParams(Object.assign({ iri: S.focus, mode: S.mode, hops: String(S.hops) }, ver() ? { v: ver() } : {}));
+  const url = '/graph?' + new URLSearchParams(Object.assign({ iri: S.focus, mode: S.mode }, S.mode === 'i' ? { lay: S.lay } : {}, ver() ? { v: ver() } : {}));
   let L = vlog();
   const k0 = curK(), i = k0 ? L.log.findIndex((e) => e.k === k0) : -1;
   if (push && location.pathname + location.search !== url) {
@@ -634,7 +542,7 @@ function vlog() { try { const L = JSON.parse(sessionStorage.getItem(LOGK) || 'nu
 function vput(L) { if (L.log.length > 2000) L.log = L.log.slice(-2000); try { sessionStorage.setItem(LOGK, JSON.stringify(L)); } catch (_) {} }
 function curK() { return (history.state && history.state.gv && history.state.gv.k) || null; }
 function vkey() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
-function vent(k, seg) { const S = V.S; return { k, seg, iri: S.focus, mode: S.mode, hops: S.hops, v: ver(), n: (V.names && V.names[S.focus]) || '' }; }
+function vent(k, seg) { const S = V.S; return { k, seg, iri: S.focus, mode: S.mode, lay: S.lay, v: ver(), n: (V.names && V.names[S.focus]) || '' }; }
 function vcut() {
   const k = curK();
   if (!k) return;
@@ -674,7 +582,7 @@ function visMenu(anchor) {
   const inp = m.querySelector('input'), list = m.querySelector('.wb-ml'), ft = m.querySelector('.gv-vft span'), more = m.querySelector('[data-more]');
   let lim = 50;
   const off = (e) => (e.seg === cs ? P.seg.indexOf(e) - P.j : null);
-  const meta = (e) => [MN[e.mode] || '', e.mode === 'c' || e.mode === 's' || e.mode === 'i' ? '' : e.hops === 1 ? '1 hop' : e.hops + ' hops', e.v ? 'v' + e.v : ''].filter(Boolean).join(' · ');
+  const meta = (e) => { const m = okMode(e.mode); return [MN[m], m === 'i' && (e.mode === 'c' || e.lay === 'col') ? 'Columns' : '', e.v ? 'v' + e.v : ''].filter(Boolean).join(' · '); };
   const draw = () => {
     const q = inp.value.trim().toLowerCase();
     const rows = q ? all.filter((e) => vname(e).toLowerCase().includes(q) || e.iri.toLowerCase().includes(q)) : all;
@@ -709,48 +617,15 @@ function jump(k) {
   const w = wbState();
   if ((w.ver || null) !== (e.v || null)) { w.ver = e.v || null; writeJ(WBKEY, w); V.cache.clear(); $('#gvat').textContent = '@ ' + (w.ver ? 'v' + w.ver : 'v' + C.head); }
   V.S.mode = okMode(e.mode);
-  V.S.hops = e.hops;
+  if (V.S.mode === 'i') V.S.lay = e.mode === 'c' ? 'col' : e.lay ? okLay(e.lay) : V.S.lay;
   modeTabs();
   setFocus(e.iri);
 }
-function focusOn(u) {
-  if (u === V.S.focus) select(u);
-  else setFocus(u, false, null, u);
-}
-function select(u) {
-  V.S.sel = u;
-  save();
-  if (V.S.mode === 'b') { $$('.gv-ring [data-id]').forEach((g) => g.classList.toggle('sel', g.dataset.id === u)); if (V.ring && V.ring.refix) V.ring.refix(); }
-  drawPanel().then(done, done);
-}
 function expand(u, key) {
   const S = V.S;
-  if (S.mode === 'c') {
-    const open = S.cols.some((c) => c.iri === u && !c.key);
-    if (!key && open) { pathInfo(u, colEx(u)).then((f) => { if (f.groups[0]) openCol(u, f.groups[0].key); }); return; }
-    openCol(u, key);
-    return;
-  }
-  const i = S.exp.findIndex((e) => e.iri === u && (e.key || null) === (key || null));
-  if (i >= 0) S.exp.splice(i, 1); else S.exp.push({ iri: u, key: key || null });
-  save();
-  render();
-}
-function isExp(u, key) { return V.S.exp.some((e) => e.iri === u && (e.key || null) === (key || null)); }
-function more(g) {
-  const S = V.S;
-  if (g.n <= MORE_MAX) {
-    S.pred[g.key] = 'show';
-    S.more[g.key] = g.n;
-    save();
-    render();
-    return;
-  }
-  S.cols = [{ iri: S.focus }, { iri: S.focus, key: g.key, page: 0 }];
-  S.mode = 'c';
-  save();
-  modeTabs();
-  render();
+  const open = S.cols.some((c) => c.iri === u && !c.key);
+  if (!key && open) { pathInfo(u, colEx(u)).then((f) => { if (f.groups[0]) openCol(u, f.groups[0].key); }); return; }
+  openCol(u, key);
 }
 
 function nodeQuery(u) {
@@ -773,19 +648,7 @@ function toWorkbench(name, text, node) {
 }
 function queryNode(u) { toWorkbench('Node ' + qname(u), nodeQuery(u), u); }
 
-function sheetPad() {
-  const box = V.el.querySelector('.gv-a, .gv-b');
-  if (!box) return;
-  let h = 0;
-  if (narrow()) for (const el of box.querySelectorAll('.gv-sht')) if (!el.hidden && !el.classList.contains('hidden') && el.offsetParent !== null) h = Math.max(h, el.offsetHeight);
-  const was = box.style.getPropertyValue('--sh');
-  box.style.setProperty('--sh', h + 'px');
-  if (was !== h + 'px' && V.S.mode === 'b' && V.ring && !V.bview) V.ring.fit();
-}
-
 function done() {
-  if (V.animP) { if (!V.animW) { V.animW = true; V.animP.then(() => { V.animW = false; done(); }); } return; }
-  sheetPad();
   const k = curK(), nm = V.S.focus && V.names && V.names[V.S.focus];
   if (k && nm) { const L = vlog(), e = L.log.find((x) => x.k === k); if (e && e.iri === V.S.focus && e.n !== nm) { e.n = nm; vput(L); } }
   V.seq++;
@@ -794,11 +657,9 @@ function done() {
 }
 function snapshot() {
   const S = V.S;
-  const m = V.model;
   return {
-    mode: S.mode, focus: S.focus, sel: S.sel, hops: S.hops, pred: Object.assign({}, S.pred), cls: Object.assign({}, S.cls), clsAll: S.clsAll !== false, gr: Object.assign({}, S.gr), exp: S.exp.slice(), cols: S.cols.map((c) => Object.assign({}, c)),
+    mode: S.mode, lay: S.lay, focus: S.focus, sel: S.sel, cls: Object.assign({}, S.cls), clsAll: S.clsAll !== false, cols: S.cols.map((c) => Object.assign({}, c)),
     si: isSI() ? V.sx || null : null,
-    drawn: m && !isSI() ? [...m.nodes.keys()] : [], groups: m ? m.groups.map((g) => ({ key: g.key, pq: g.pq, n: g.n, state: g.state, shown: g.nodes ? g.nodes.length : 0, rest: g.rest })) : [],
     seq: V.seq,
   };
 }
@@ -807,7 +668,7 @@ async function render() {
   const S = V.S;
   const body = $('#gvbody');
   if (!body) return;
-  const tc = V.tcarry && V.tcarry.focus === S.focus && V.tcarry.mode === S.mode && V.tcarry.hops === S.hops ? V.tcarry : null;
+  const tc = V.tcarry && V.tcarry.focus === S.focus && V.tcarry.c === isC() ? V.tcarry : null;
   V.tcarry = null;
   const my = (V.rseq = (V.rseq || 0) + 1);
   newGen();
@@ -835,44 +696,25 @@ async function render() {
   if (hs0) hs0.innerHTML = '';
   if (!S.focus) {
     const E = { iri: null, name: '', qname: '', sub: '', cls: [], props: [], groups: [], graphs: [], classes: [], total: 0, home: '' };
-    V.model = { f: E, groups: [], vis: [], nodes: new Map(), edges: [], extra: [] };
-    V.drawn = 0;
     body.innerHTML = layoutHtml();
     bindLayout();
-    if (S.mode === 'b') { $('#gvstage').querySelectorAll('svg').forEach((x) => x.remove()); $('#gvstage').insertAdjacentHTML('afterbegin', '<svg class="gv-ring"><g class="vp"><circle class="gv-r2" r="310"/><circle class="gv-r1" r="190"/></g></svg>'); V.ring = ringPan($('#gvstage').querySelector('svg'), 400); countText(); }
-    else { $('#gvcols').innerHTML = ''; }
-    if (S.mode !== 'c') drawRail(V.model);
+    $('#gvcols').innerHTML = '';
     drawLegend(E);
-    $$('[data-hn]').forEach((x) => { x.textContent = '0'; });
     if (V.spend) V.spend.then(done); else done();
     return;
   }
   body.classList.add('loading');
   let panel = null;
   try {
-    if (S.mode === 'c') {
-      V.model = null;
-      const cols = await colData();
-      if (my !== V.rseq) return;
-      body.innerHTML = layoutHtml();
-      bindLayout();
-      drawCols(cols);
-      if (tc) holdCols(tc);
-      drawLegend(cols[0] && cols[0].f);
-    } else {
-      const m = await model();
-      if (my !== V.rseq) return;
-      V.model = m;
-      body.innerHTML = layoutHtml();
-      bindLayout();
-      drawLegend(m.f);
-      V.hold = tc;
-      try { drawB(m); } finally { V.hold = null; }
-      drawRail(m);
-    }
+    const cols = await colData();
+    if (my !== V.rseq) return;
+    body.innerHTML = layoutHtml();
+    bindLayout();
+    drawCols(cols);
+    if (tc) holdCols(tc);
+    drawLegend(cols[0] && cols[0].f);
     if (my !== V.rseq) return;
     panel = drawPanel();
-    hopChips();
   } catch (e) {
     if (my !== V.rseq) return;
     body.innerHTML = `<div class="wb-err mono gv-fail">${esc(e.message || String(e))}</div>`;
@@ -888,38 +730,15 @@ async function render() {
 const narrow = () => innerWidth < 820;
 
 function searchHtml(inline) {
-  return `<div class="gv-sbox${inline ? ' inline' : ''}"><label class="gv-search">${IC.search()}<i class="gv-spin"></i><input placeholder="${isSI() ? 'Find class or instance' : 'Search nodes'}" autocomplete="off" spellcheck="false" aria-label="Search nodes" value="${esc(V.sq || '')}"><span class="wb-kbd mono">/</span></label><div class="gv-res${inline ? '' : ' drop'} hidden" role="listbox"></div></div>`;
+  return `<div class="gv-sbox${inline ? ' inline' : ''}"><label class="gv-search">${IC.search()}<i class="gv-spin"></i><input placeholder="Find class or instance" autocomplete="off" spellcheck="false" aria-label="Search nodes" value="${esc(V.sq || '')}"><span class="wb-kbd mono">/</span></label><div class="gv-res${inline ? '' : ' drop'} hidden" role="listbox"></div></div>`;
 }
 
-function crumbs() {
-  const S = V.S;
-  if (!S.focus) return '<div class="gv-crumbs"></div>';
-  const t = S.trail.slice(-2);
-  const nm = (u) => V.names[u] || local(qname(u));
-  const cr = (u, w, f) => { const x = nm(u), y = fitW(x, w, f) || fitW(local(qname(u)), w, f) || '…'; return { t: esc(y), ti: y !== x ? ` title="${esc(x)}"` : '' }; };
-  const parts = t.map((u, i) => { const c = cr(u, 96, fnt(400, 13)); return `<button class="gv-cr" data-go="${esc(u)}" data-gi="${S.trail.length - t.length + i}"${c.ti}>${c.t}</button>`; });
-  const cf = cr(S.focus, S.mode === 'b' && S.sel && S.sel !== S.focus ? 150 : 220, fnt(600, 13));
-  parts.push(`<span class="gv-cr on"${cf.ti}>${cf.t}</span>`);
-  if (S.mode === 'b' && S.sel && S.sel !== S.focus) { const c = cr(S.sel, 110, fnt(400, 12)); parts.push(`<span class="gv-cr sel"${c.ti}>${c.t}</span>`); }
-  return `<div class="gv-crumbs">${parts.join('<span class="gv-csep">›</span>')}</div>`;
-}
 
 function layoutHtml() {
-  const S = V.S;
   V.names = V.names || {};
-  if (V.model) for (const [k, x] of V.model.nodes) V.names[k] = x.name;
   const nw = narrow();
-  if (S.mode === 'b') {
-    return `<div class="gv-b${nw ? '' : ' wb-panel'}">
-      <div class="gv-stage" id="gvstage">${nw ? '<span class="gv-cnt float mono" id="gvcnt"></span>' : ''}</div>
-      <div class="gv-card gv-bs">${nw ? `<div class="gv-nrow">${navHtml()}${searchHtml(false)}</div>` : `${searchHtml(false)}<div class="gv-nrow">${navHtml()}${crumbs()}</div>`}<div class="gv-hops" id="gvhops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on' : ''}"><span>${h === 1 ? '1 hop' : nw ? h : h + ' hops'}</span><b class="mono" data-hn="${h}">${hopText(h)}</b></button>`).join('')}</div></div>
-      <div class="gv-card gv-sectors${nw ? ' gv-sht' : ''}" id="gvrail"></div>
-      ${nw ? '<aside class="gv-card gv-panel gv-sht" id="gvpanel" hidden></aside>' : `<div class="gv-pw">${rzHtml('p')}<aside class="gv-card gv-panel" id="gvpanel" hidden></aside></div>`}
-      ${nw ? '' : '<div class="gv-bbar"><div class="gv-card gv-zbar"><span class="mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div></div>'}
-    </div>`;
-  }
   return `<div class="gv-c">
-    <div class="gv-strip">${navHtml()}${nw ? '' : searchHtml(false)}<div class="gv-path" id="gvpath"></div>${nw ? '' : '<div class="gv-sa"><button class="gv-btn" id="gvsave" type="button">Save path</button><button class="gv-btn" id="gvsparql" type="button">As SPARQL</button></div>'}</div>
+    <div class="gv-strip">${navHtml()}${nw ? '' : searchHtml(false)}<div class="gv-path" id="gvpath"></div>${nw ? '' : '<div class="gv-sa"><button class="gv-btn" id="gvsave" type="button">Save path</button><button class="gv-btn" id="gvsparql" type="button">As SPARQL</button></div>'}${layHtml()}</div>
     <div class="gv-cbody">
       <section class="gv-cols${nw ? '' : ' wb-panel'}" id="gvcols"></section>
       ${nw ? '' : rzHtml('p')}<aside class="gv-panel${nw ? ' hidden' : ' wb-panel'}" id="gvpanel" hidden></aside>
@@ -933,21 +752,16 @@ function bindLayout() {
   const box = $('.gv-sbox');
   if (box) bindSearch(box);
   $$('.gv-zoom [data-z]').forEach((b) => b.addEventListener('click', () => zoom(b.dataset.z)));
-  $$('[data-go]').forEach((b) => b.addEventListener('click', () => setFocus(b.dataset.go, false, V.S.trail.slice(0, +b.dataset.gi))));
   $$('[data-nav]').forEach((b) => b.addEventListener('click', () => history.go(+b.dataset.nav)));
   $$('.gv-vis').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); visMenu(b); }));
-  const hops = $('#gvhops');
-  if (hops) hops.addEventListener('click', (e) => { const b = e.target.closest('[data-hop]'); if (b) setHops(+b.dataset.hop); });
+  $$('.gv-lay [data-lay]').forEach((b) => b.addEventListener('click', () => setLay(b.dataset.lay)));
   const sv = $('#gvsave'), sq = $('#gvsparql');
   if (sv) sv.addEventListener('click', savePath);
   if (sq) sq.addEventListener('click', () => toWorkbench('Path from ' + local(qname(V.S.focus)), pathQuery()));
 }
 
-function setHops(h) { V.S.hops = h; save(); syncUrl(true); render(); }
-
 function zoom(z) {
-  if (isSI() && V.zz) { if (z === 'fit') V.zz.home(); else V.zz.zoomBy(z === 'in' ? 1.25 : 1 / 1.25); done(); return; }
-  if (V.S.mode === 'b' && V.ring) { if (z === 'fit') V.ring.fit(); else V.ring.zoomBy(z === 'in' ? 1.4 : 1 / 1.4); done(); }
+  if (isSI() && V.zz) { if (z === 'fit') V.zz.home(); else V.zz.zoomBy(z === 'in' ? 1.25 : 1 / 1.25); done(); }
 }
 
 function bindSearch(box) {
@@ -1005,41 +819,7 @@ function bindSearch(box) {
   const pick = (u, isCls) => { res.classList.add('hidden'); inp.blur(); if (V.S.mode === 's' && !isCls) toInst(u); else if (V.S.mode === 'i' && isCls) toSchema(u); else setFocus(u); };
 }
 
-function bindFilters(el) {
-  el.addEventListener('click', (e) => {
-    const S = V.S;
-    const h = e.target.closest('[data-hop]');
-    if (h) { setHops(+h.dataset.hop); return; }
-    const g = e.target.closest('[data-gr]');
-    if (g) { if (S.gr[g.dataset.gr] === false) delete S.gr[g.dataset.gr]; else S.gr[g.dataset.gr] = false; save(); render(); return; }
-    const st = e.target.closest('[data-state]');
-    if (st) {
-      const gg = V.model.groups.find((x) => x.key === st.dataset.state);
-      const order = ['show', 'count', 'off'];
-      S.pred[gg.key] = order[(order.indexOf(gg.state) + 1) % 3];
-      save(); render(); return;
-    }
-    const sec = e.target.closest('[data-sec]');
-    if (sec) { const g2 = V.model.groups.find((x) => x.key === sec.dataset.sec); if (g2) { if (g2.state === 'off') { S.pred[g2.key] = 'show'; save(); render(); } else more(g2); } }
-  });
-}
 
-function drawRail(m) {
-  const S = V.S;
-  const host = $('#gvrail');
-  const grs = m.f.graphs;
-  host.innerHTML = `<div class="gv-sech"><span class="gv-lab">Sectors</span><span class="gv-by">Group by <b>predicate</b></span>${narrow() ? '<button class="gv-handle" data-handle aria-label="Sectors"></button>' : ''}</div><div class="gv-secl">${m.groups.map((g) => {
-    const l = look(g.cls);
-    const lab = { show: 'Shown', count: 'Count', off: 'Off' }[g.state];
-    return `<div class="gv-srow ${g.state}"><i class="gv-bar" style="--c:var(${l.color})"></i><button class="nm" data-sec="${esc(g.key)}" title="${esc(g.dir + ' ' + g.pq)}">${g.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${brk(g.pq)}</button><span class="n mono">${n(g.n)}</span><button class="gv-st ${g.state}" data-state="${esc(g.key)}">${lab}</button></div>`;
-  }).join('')}</div>${grs.length ? `<div class="gv-gchips">${grs.slice(0, 3).map((x) => `<button class="gv-gc${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}" title="${esc(x.iri)}">${brk(x.key)}</button>`).join('')}${grs.length > 3 ? `<button class="gv-gmore mono" data-gmore>+${grs.length - 3}</button>` : ''}</div>` : ''}`;
-  bindFilters(host);
-  const gm = host.querySelector('[data-gmore]');
-  if (gm) gm.addEventListener('click', (e) => { e.stopPropagation(); gmenu(gm, grs); });
-  const hd = host.querySelector('[data-handle]');
-  host.classList.toggle('min', narrow() && V.secMin !== false);
-  if (hd) hd.addEventListener('click', () => { V.secMin = !host.classList.contains('min'); host.classList.toggle('min', V.secMin); sheetPad(); });
-}
 
 const LEGMAX = 40;
 const tpSize = () => narrow() ? 10 : 14;
@@ -1063,7 +843,7 @@ function tpFetch(text, sort, page) {
 }
 
 function drawLegend(f) {
-  const host = $('.gv-canvas') || $('.gv-bbar') || $('.gv-b') || $('.gv-cbody');
+  const host = $('.gv-canvas') || $('.gv-cbody');
   if (!host) return;
   const T = tpS(), nw = narrow();
   const cl = (f && f.classes) || [];
@@ -1077,7 +857,7 @@ function drawLegend(f) {
   el.innerHTML = nw
     ? `<button class="gv-lega" data-topen aria-expanded="${T.open}">Types <b class="mono">${on}/${cl.length}</b></button><div class="gv-legc">${chips}${rest ? `<button class="gv-legm mono" data-topen data-more="${rest}">+${n(rest)}</button>` : ''}</div>`
     : `<span class="gv-legl">Types</span><div class="gv-legc">${chips}<button class="gv-legm mono" data-topen data-more="${rest}" hidden>+${n(rest)}</button></div><button class="gv-lega" data-topen aria-expanded="${T.open}">All types <b class="mono" data-tall>${T.all == null ? '' : n(T.all)}</b></button>`;
-  if (host.classList.contains('gv-bbar')) host.prepend(el); else host.appendChild(el);
+  host.appendChild(el);
   el.addEventListener('click', (e) => {
     const c = e.target.closest('[data-tcls]');
     if (c) { toggleCls(c.dataset.tcls); return; }
@@ -1197,18 +977,6 @@ function tpLoad(el) {
   });
 }
 
-function gmenu(anchor, grs) {
-  closeMenu();
-  const m = document.createElement('div');
-  m.className = 'wb-menu';
-  m.innerHTML = `<div class="wb-ml">${grs.map((x) => `<button data-gr="${esc(x.iri)}" class="${V.S.gr[x.iri] === false ? '' : 'on'}"><span class="t mono">${esc(x.key)}</span><span class="wb-ms mono">${n(x.n)}</span></button>`).join('')}</div>`;
-  document.body.appendChild(m);
-  const r = anchor.getBoundingClientRect();
-  m.style.left = Math.min(r.left, innerWidth - m.offsetWidth - 8) + 'px';
-  m.style.top = Math.max(8, r.top - m.offsetHeight - 6) + 'px';
-  V.menu = m;
-  m.addEventListener('click', (e) => { e.stopPropagation(); const b = e.target.closest('[data-gr]'); if (!b) return; const S = V.S; if (S.gr[b.dataset.gr] === false) delete S.gr[b.dataset.gr]; else S.gr[b.dataset.gr] = false; closeMenu(); save(); render(); });
-}
 
 function holdCols(tc) {
   const h = $('#gvcols');
@@ -1217,29 +985,7 @@ function holdCols(tc) {
   h.scrollLeft = tc.left;
 }
 
-function countText() {
-  const el = $('#gvcnt');
-  if (!el) return;
-  el.innerHTML = `<b>${n(V.drawn)}</b> of ${hopText(V.S.hops)} drawn`;
-}
 
-async function hopChips() {
-  const S = V.S;
-  const u = S.focus;
-  if (!u) return;
-  const need = S.hops === 1 ? [1] : [1, S.hops];
-  const gen = V.ac;
-  await Promise.all(need.map(async (h) => {
-    let r = null;
-    try { r = await hopCount(u, h); } catch (_) {}
-    if (gen !== V.ac) return;
-    V.hops[u + ' ' + h] = r;
-    if (u !== V.S.focus) return;
-    const el = V.el.querySelector(`[data-hn="${h}"]`);
-    if (el) el.textContent = hopText(h);
-  }));
-  if (gen === V.ac && u === V.S.focus) { countText(); done(); }
-}
 
 function svgShape(shape, r, cls) {
   if (shape === 'square') return `<rect class="${cls}" x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}" rx="2"/>`;
@@ -1247,370 +993,7 @@ function svgShape(shape, r, cls) {
   if (shape === 'ring') return `<circle class="${cls} ring" r="${r * 0.85}"/>`;
   return `<circle class="${cls}" r="${r}"/>`;
 }
-const pt = (r, a) => [Math.cos(a) * r, Math.sin(a) * r];
 const f1 = (x) => Math.round(x * 10) / 10;
-function arc(r, a0, a1) {
-  const [x0, y0] = pt(r, a0), [x1, y1] = pt(r, a1);
-  return `M${f1(x0)} ${f1(y0)}A${r} ${r} 0 ${a1 - a0 > Math.PI ? 1 : 0} 1 ${f1(x1)} ${f1(y1)}`;
-}
-
-function ringAvail(svg) {
-  const W = svg.clientWidth, H = svg.clientHeight;
-  if (narrow()) return { av: Math.max(120, Math.min(W, H)), cx: W / 2, cy: H / 2 };
-  const sb = svg.getBoundingClientRect();
-  let l = 0, r = W;
-  const side = (sel) => { const e = document.querySelector(sel); if (!e || e.hidden || e.classList.contains('hidden') || !e.offsetParent) return null; const b = e.getBoundingClientRect(); return b.width ? [b.left - sb.left, b.right - sb.left] : null; };
-  for (const sel of ['.gv-bs', '#gvrail']) { const x = side(sel); if (x && x[0] < W / 2) l = Math.max(l, x[1] + 8); }
-  const p = side('#gvpanel');
-  if (p && p[0] > W / 2 && p[0] - 8 - l >= W * 0.45) r = p[0] - 8;
-  if (r - l < W * 0.4) { l = 0; r = W; }
-  const lg = document.querySelector('#gvleg'), lb = lg && lg.getBoundingClientRect();
-  const hb = lb && lb.width ? Math.max(H * 0.6, Math.min(H, lb.top - sb.top - 4)) : H;
-  return { av: Math.max(120, Math.min(r - l, hb - 40)), cx: (l + r) / 2, cy: hb / 2 + 10 };
-}
-
-function drawB(m) {
-  const S = V.S;
-  const items = m.vis.map((g) => ({ g, k: g.state === 'show' ? g.nodes.length + (g.rest > 0 ? 1 : 0) : 2 })).filter((it) => it.k > 0 && (it.g.state === 'show' ? it.g.nodes.length || it.g.rest : it.g.total));
-  const T = items.reduce((a, it) => a + it.k, 0) || 1;
-  const hd = V.hold;
-  const gap = items.length > 1 ? Math.min(0.06, 1.2 / items.length) : 0;
-  const A = Math.PI * 2 - gap * items.length;
-  const alH = hd && V.rmem && V.rmem.focus === S.focus ? ringAlloc(items, T, A, gap, V.rmem) : null;
-  const mem = alH ? V.rmem : null;
-  const r1 = mem ? mem.r1 : T > 60 ? 6 : 8;
-  const R1 = mem ? mem.R1 : Math.max(190, Math.ceil((T * (r1 * 2.4 + 6)) / A));
-  const al = alH || ringAlloc(items, T, A, gap, null);
-  const nm = { focus: S.focus, R1, r1, g: {}, n: {}, c: {} };
-  const RG = 170;
-  const maxHop = m.extra.reduce((a, e) => (e.nodes.length ? Math.max(a, e.hop) : a), 1);
-  const ringR = (h) => R1 + (h - 1) * RG;
-  const spokes = [], arcs = [], nodesSvg = [], chips = [];
-  const L = { nodes: [], arcs: [], chips: [], R1, r1, RG, maxHop, Rh: 118, lpx: 210 };
-  const pos = new Map();
-  pos.set(S.focus, [0, 0, 0]);
-  const rings = [`<circle class="gv-r1" r="${R1}"/>`];
-  for (let h = 2; h <= maxHop; h++) rings.push(`<circle class="gv-r2" r="${ringR(h)}"/>`);
-  let drawn = 0;
-  for (const [ii, it] of items.entries()) {
-    const g = it.g;
-    const [a0, a1] = al[ii], span = a1 - a0;
-    nm.g[g.key] = [a0, a1];
-    const l = look(g.cls);
-    const mid = (a0 + a1) / 2;
-    if (g.state === 'show') {
-      arcs.push(`<path class="gv-arc" style="--c:var(${l.color})" d="${arc(R1, a0, a1)}"/>`);
-      const slots = g.nodes.length + (g.rest > 0 ? 1 : 0);
-      const ths = ringSlots(g, a0, span, slots, mem, Math.min(span / slots, (r1 * 2.4 + 6) / R1) * 0.8);
-      g.nodes.forEach((x, i) => {
-        const th = ths.n[i];
-        nm.n[x.iri] = th;
-        const [px, py] = pt(R1, th);
-        pos.set(x.iri, [px, py, th]);
-        spokes.push(`<line class="gv-sp" data-e="${esc(x.iri)}" x1="0" y1="0" x2="${f1(px)}" y2="${f1(py)}"/>`);
-        nodesSvg.push(nodeSvg(x, px, py, th, look(x.cls), r1, g.pq));
-        L.nodes.push({ id: x.iri, th, R: R1, r: r1, hop: 1, full: disp(x).t, deg: x.deg || 0, i: L.nodes.length });
-        drawn++;
-      });
-      if (g.rest > 0) {
-        const th = ths.rest;
-        nm.c[g.key] = th;
-        const t = '+' + compact(g.rest);
-        chips.push(`<g class="gv-chip" data-chip="${esc(g.key)}"><rect y="-10" height="20" rx="10"/><text class="b" text-anchor="middle" dy="4"></text></g>`);
-        L.chips.push({ rest: true, th, hh: 10, v: { h: esc(t), w: Math.max(34, tw(t, fnt(600, 12)) + 18) } });
-      }
-      L.arcs.push({ a0, a1, R: R1, r: r1, pq: g.pq, cnt: n(g.total), color: l.color, dir: g.dir });
-    } else {
-      const ticks = Math.min(60, Math.max(4, Math.round(span * 40)));
-      let d = '';
-      for (let i = 0; i < ticks; i++) { const th = a0 + span * ((i + 0.5) / ticks); const [x0, y0] = pt(R1 - 8, th), [x1, y1] = pt(R1 + 10, th); d += `M${f1(x0)} ${f1(y0)}L${f1(x1)} ${f1(y1)}`; }
-      arcs.push(`<path class="gv-band" data-chip="${esc(g.key)}" style="--c:var(${l.color})" d="${d}"/>`);
-      chips.push(`<g class="gv-chip wide" data-chip="${esc(g.key)}"><rect y="-12" height="24" rx="12"/><text text-anchor="middle" dy="4"></text></g>`);
-      L.chips.push({ rest: false, th: mid, hh: 12, lim: span / 2 + gap / 2, cnt: compact(g.total), name: g.clsName ? `${local(g.pq)} · ${g.clsName}` : local(g.pq), alt: local(g.pq) });
-    }
-  }
-  const byParent = new Map();
-  for (const ex of m.extra) { if (!byParent.has(ex.parent)) byParent.set(ex.parent, []); byParent.get(ex.parent).push(ex); }
-  for (const [parent, exs] of byParent) {
-    const pp = pos.get(parent);
-    if (!pp) continue;
-    const kids = exs.flatMap((e) => e.nodes);
-    if (!kids.length) continue;
-    const th = pp[2];
-    const hop = exs[0].hop;
-    const ring = ringR(hop);
-    const step = Math.min(0.12, 1.4 / kids.length);
-    const k0 = th - step * (kids.length - 1) / 2;
-    const l = look(kids[0].cls);
-    const kt = kids.map((x, i) => (mem && mem.n[x.iri] != null ? mem.n[x.iri] : k0 + step * i));
-    const ka = Math.min(...kt) - step / 2, kb = Math.max(...kt) + step / 2;
-    arcs.push(`<path class="gv-arc o" style="--c:var(${l.color})" d="${arc(ring, ka, kb)}"/>`);
-    kids.forEach((x, i) => {
-      const t2 = kt[i];
-      nm.n[x.iri] = t2;
-      const [px, py] = pt(ring, t2);
-      pos.set(x.iri, [px, py, t2]);
-      spokes.push(`<line class="gv-sp o" data-e="${esc(parent)} ${esc(x.iri)}" x1="${f1(pp[0])}" y1="${f1(pp[1])}" x2="${f1(px)}" y2="${f1(py)}"/>`);
-      nodesSvg.push(nodeSvg(x, px, py, t2, look(x.cls), 7, x.pq));
-      L.nodes.push({ id: x.iri, th: t2, R: ring, r: 7, hop, full: disp(x).t, deg: x.deg || 0, i: L.nodes.length });
-      drawn++;
-    });
-    const lab = exs[0].key ? (kids[0].pq || '') : kids.map((k) => local(k.pq)).filter((v, i, s) => s.indexOf(v) === i).slice(0, 2).join(', ');
-    L.arcs.push({ a0: ka, a1: kb, R: ring, r: 7, pq: lab, cnt: n(kids.length), color: l.color });
-  }
-  const f = m.nodes.get(S.focus);
-  const fl = look(f.cls);
-  L.hub = hubLayout(disp(f).t, f.clsName, m.f.sub, L.Rh);
-  const hub = `<g class="gv-n focus gv-hub${S.sel === S.focus ? ' sel' : ''}" data-id="${esc(S.focus)}" data-full="${esc(disp(f).t)}" data-ty="${esc(f.clsName || '')}" style="--c:var(${fl.color})"><circle class="plate" r="${L.Rh}"/><circle class="halo" cy="${f1(L.hub.cy)}" r="24"/><circle class="fill" cy="${f1(L.hub.cy)}" r="18"/>${L.hub.ty ? `<text class="fty" text-anchor="middle" y="${f1(L.hub.tyY)}">${esc(L.hub.ty)}</text>` : ''}<text class="fl" text-anchor="middle">${L.hub.lines.map((s, i) => `<tspan x="0" y="${f1(L.hub.y0 + i * 19)}">${esc(s)}</tspan>`).join('')}</text>${L.hub.sub ? `<text class="fs" text-anchor="middle" y="${f1(L.hub.subY)}">${esc(L.hub.sub)}</text>` : ''}</g>`;
-  const defs = L.arcs.map((_, i) => `<path id="gvsa${i}"/>`).join('');
-  const slabs = L.arcs.map((s, i) => `<text class="gv-slab" data-arc="${i}"><textPath href="#gvsa${i}" startOffset="50%" text-anchor="middle"></textPath></text>`).join('');
-  const host = $('#gvstage');
-  host.querySelectorAll('svg, .gv-tip').forEach((x) => x.remove());
-  host.insertAdjacentHTML('afterbegin', `<svg class="gv-ring" role="img" aria-label="${esc(f.name)}"><defs>${defs}</defs><g class="vp">${rings.join('')}${spokes.join('')}${arcs.join('')}${hub}${slabs}${nodesSvg.join('')}${chips.join('')}</g></svg><div class="gv-tip" hidden></div>`);
-  V.drawn = drawn;
-  countText();
-  const svg = host.querySelector('svg');
-  L.svg = svg;
-  V.rmem = mem ? { focus: S.focus, R1, r1, g: Object.assign(mem.g, nm.g), n: Object.assign(mem.n, nm.n), c: Object.assign(mem.c, nm.c) } : nm;
-  L.els = new Map([...svg.querySelectorAll('.gv-n:not(.focus)')].map((g) => [g.dataset.id, g.querySelector('.nl')]));
-  L.slabs = [...svg.querySelectorAll('.gv-slab textPath')];
-  L.paths = [...svg.querySelectorAll('defs path')];
-  L.chipEls = [...svg.querySelectorAll('.gv-chip')];
-  L.hubEl = svg.querySelector('.gv-hub');
-  V.rl = L;
-  if (hd && hd.old) ringFade(host, svg, hd.old);
-  const outer = ringR(maxHop) + (maxHop > 1 ? 7 : r1) * 1.25 + 8;
-  V.ring = ringPan(svg, (av) => { L.lpx = av >= 600 ? 210 : Math.max(76, Math.round(av * 0.24)); return (av / 2 - 0.85 * (L.lpx + 12) - 8) / outer; }, (u) => ringFix(L, u));
-  svg.addEventListener('click', (e) => {
-    if (V.ring.dragged()) return;
-    const c = e.target.closest('[data-chip]');
-    if (c) { const g = m.groups.find((x) => x.key === c.dataset.chip); if (g) more(g); return; }
-    const nd = e.target.closest('[data-id]');
-    if (nd) focusOn(nd.dataset.id);
-  });
-  const tip = host.querySelector('.gv-tip');
-  svg.addEventListener('pointerover', (e) => {
-    const nd = e.target.closest('.gv-n');
-    if (!nd || e.pointerType === 'touch') return;
-    const sh = nd.querySelector('.fill');
-    const b = sh.getBoundingClientRect(), hb = host.getBoundingClientRect();
-    tip.innerHTML = `<div class="t">${esc(nd.dataset.full || '')}</div>${nd.dataset.ty || nd.dataset.pq ? `<div class="m">${nd.dataset.ty ? `<span>${esc(nd.dataset.ty)}</span>` : ''}${nd.dataset.pq ? `<span class="mono">${esc(nd.dataset.pq)}</span>` : ''}</div>` : ''}`;
-    tip.hidden = false;
-    const tw0 = tip.offsetWidth, th0 = tip.offsetHeight;
-    let x = b.right - hb.left + 10, y = b.top - hb.top - th0 - 6;
-    if (x + tw0 > hb.width - 8) x = b.left - hb.left - tw0 - 10;
-    if (y < 8) y = b.bottom - hb.top + 6;
-    tip.style.left = f1(Math.max(8, x)) + 'px';
-    tip.style.top = f1(Math.max(8, Math.min(hb.height - th0 - 8, y))) + 'px';
-  });
-  svg.addEventListener('pointerout', (e) => { const nd = e.target.closest('.gv-n'); if (nd && !nd.contains(e.relatedTarget)) tip.hidden = true; });
-  svg.addEventListener('pointerdown', () => { tip.hidden = true; });
-  if (S.sel) $$('.gv-ring [data-id]').forEach((g) => g.classList.toggle('sel', g.dataset.id === S.sel));
-}
-
-function ringAlloc(items, T, A, gap, mem) {
-  const TAU = Math.PI * 2;
-  let a = -Math.PI / 2 - (items[0] ? ((items[0].k / T) * A) / 2 : 0);
-  const out = items.map((it) => { const span = Math.min(TAU - 0.04, (it.k / T) * A); const a0 = a + gap / 2; a += span + gap; return [a0, a0 + span]; });
-  if (!mem) return out;
-  const norm = (x) => x - TAU * Math.floor((x + Math.PI) / TAU);
-  const taken = [];
-  items.forEach((it, i) => { const m = mem.g[it.g.key]; if (m) { out[i] = m.slice(); taken.push([norm(m[0]), norm(m[0]) + m[1] - m[0]]); } });
-  items.forEach((it, i) => {
-    if (mem.g[it.g.key]) return;
-    const want = out[i][1] - out[i][0];
-    let best = null;
-    const t = taken.slice().sort((x, y) => x[0] - y[0]);
-    if (!t.length) best = [out[i][0], out[i][0] + TAU];
-    else for (let j = 0; j < t.length; j++) { const s0 = t[j][1], e0 = j + 1 < t.length ? t[j + 1][0] : t[0][0] + TAU; if (!best || e0 - s0 > best[1] - best[0]) best = [s0, e0]; }
-    const room = best[1] - best[0] - gap;
-    if (room < want * 0.6) { out.fail = true; return; }
-    const span = Math.min(want, room);
-    const a0 = (best[0] + best[1]) / 2 - span / 2;
-    out[i] = [a0, a0 + span];
-    taken.push([norm(a0), norm(a0) + span]);
-  });
-  return out.fail ? null : out;
-}
-function ringSlots(g, a0, span, slots, mem, sep) {
-  const nat = Array.from({ length: slots }, (_, i) => a0 + span * ((i + 0.5) / slots));
-  if (!mem) return { n: g.nodes.map((_, i) => nat[i]), rest: nat[slots - 1] };
-  const d = (x, y) => Math.abs(Math.atan2(Math.sin(x - y), Math.cos(x - y)));
-  const n = g.nodes.map((x) => (mem.n[x.iri] != null ? mem.n[x.iri] : null));
-  const used = n.filter((x) => x != null);
-  const rest = g.rest > 0 && mem.c[g.key] != null ? mem.c[g.key] : null;
-  if (rest != null) used.push(rest);
-  const open = nat.filter((t) => used.every((u) => d(t, u) >= sep));
-  n.forEach((x, i) => { if (x == null) { n[i] = open.length ? open.shift() : nat[i]; used.push(n[i]); } });
-  return { n, rest: rest != null ? rest : open.length ? open.pop() : nat[slots - 1] };
-}
-function ringFade(host, svg, old) {
-  const dur = motion(), vp = svg.querySelector('.vp'), now = new Set();
-  const els = [...svg.querySelectorAll('.gv-n:not(.focus), .gv-sp, .gv-chip, .gv-band')];
-  for (const el of els) now.add(rkey(el));
-  const run = [];
-  for (const [k, html] of old) {
-    if (now.has(k)) continue;
-    vp.insertAdjacentHTML(k.startsWith('line') || k.startsWith('path') ? 'afterbegin' : 'beforeend', html);
-    const el = k.startsWith('line') || k.startsWith('path') ? vp.firstElementChild : vp.lastElementChild;
-    el.classList.add('gv-die');
-    el.classList.remove('sel');
-    run.push(el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: dur, fill: 'forwards' }).finished.then(() => el.remove()));
-  }
-  for (const el of els) if (!old.has(rkey(el))) run.push(el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: dur }).finished);
-  if (!run.length) return;
-  host.dataset.anim = '';
-  V.animP = Promise.all(run).catch(() => {}).then(() => { V.animP = null; if (svg.isConnected) delete host.dataset.anim; });
-}
-
-function hubLayout(title, ty, sub, Rh) {
-  const fT = fnt(600, 15), lh = 19;
-  const chord = (y) => Math.max(40, 2 * Math.sqrt(Math.max(0, Rh * Rh - (Math.abs(y) + 10) ** 2)) - 28);
-  let best = null;
-  for (let nL = 1; nL <= 3; nL++) {
-    const tyH = ty ? 18 : 0, subH = sub ? 20 : 0;
-    const H = 48 + 10 + tyH + nL * lh + subH;
-    const top = -H / 2;
-    const y0 = top + 48 + 10 + tyH + 14;
-    const lines = wrapW(title, (i) => chord(y0 + i * lh - 5), nL, fT);
-    best = { cy: top + 24, tyY: top + 48 + 10 + 11, y0, lines, subY: y0 + (lines.length - 1) * lh + 20, H };
-    if (lines.join(' ').replace(/\s+/g, '') === String(title).replace(/\s+/g, '')) break;
-  }
-  best.ty = ty ? fitW(ty.toUpperCase(), chord(best.tyY), fnt(600, 10.5)) : '';
-  best.sub = sub ? fitW(sub, chord(best.subY), fnt(400, 12)) : '';
-  return best;
-}
-
-function ringFix(L, u) {
-  if (!L.svg.isConnected) return;
-  const sel = V.S.sel;
-  const lh = 12 * u * 1.2;
-  const fl = fnt(400, 12);
-  const dist = (x, y) => { const d = Math.abs(x - y) % (Math.PI * 2); return d > Math.PI ? Math.PI * 2 - d : d; };
-  const fs = 11 * u;
-  const edge1 = L.R1 - L.r1 * 1.25 - 4 * u;
-  const s = Math.max(0.6, Math.min(u, (edge1 - fs - 4 * u) / L.Rh));
-  const slabOk = L.Rh * s <= edge1 - fs - 2 * u;
-  L.hubEl.setAttribute('transform', s !== 1 ? `scale(${f1(s * 100) / 100})` : '');
-  const placedC = [];
-  const fc = fnt(600, 12), fr = fnt(400, 12);
-  L.chipEls.forEach((el, i) => {
-    const c = L.chips[i];
-    const cs = Math.abs(Math.cos(c.th)), sn = Math.abs(Math.sin(c.th));
-    const ri = L.R1 + (c.rest ? L.r1 * 1.25 : 10) + 4 * u;
-    let v = c.v || null;
-    if (!c.rest) {
-      const tmax = (ri * Math.sin(Math.min(c.lim, 1.45))) / u - 3;
-      const wmax = Math.min(240, L.lpx + 20, sn > 0.05 ? ((tmax - c.hh * cs) / sn) * 2 : 240);
-      const cw = tw(c.cnt, fc);
-      const room = wmax - 26 - cw - tw(' ', fr);
-      const rest = room < 40 ? '' : tw(c.name, fr) <= room ? c.name : tw(c.alt, fr) <= room ? c.alt : fitW(c.alt, room, fr);
-      const w = Math.max(34, cw + 26 + (rest ? tw(' ' + rest, fr) : 0));
-      v = w <= wmax ? { h: `<tspan class="b">${esc(c.cnt)}</tspan>${rest ? ' ' + esc(rest) : ''}`, w } : null;
-    }
-    let ah = 0, hr = 0;
-    if (v) {
-      hr = (v.w / 2) * cs + c.hh * sn;
-      const ht = (v.w / 2) * sn + c.hh * cs + 3;
-      ah = Math.asin(Math.min(1, (ht * u) / ri));
-      if (placedC.some((p) => dist(p.th, c.th) < p.ah + ah)) v = null;
-    }
-    el.style.display = v ? '' : 'none';
-    if (!v) return;
-    placedC.push({ th: c.th, ah });
-    const [x, y] = pt(ri + hr * u, c.th);
-    el.setAttribute('transform', `translate(${f1(x)} ${f1(y)}) scale(${f1(u * 100) / 100})`);
-    const r = el.querySelector('rect');
-    r.setAttribute('x', f1(-v.w / 2));
-    r.setAttribute('width', f1(v.w));
-    const t = el.querySelector('text');
-    if (t.dataset.h !== v.h) { t.innerHTML = v.h; t.dataset.h = v.h; }
-  });
-  const placed = new Map();
-  const order = L.nodes.slice().sort((x, y) => (y.id === sel) - (x.id === sel) || y.deg - x.deg || x.i - y.i);
-  let shown = 0, hidden = 0;
-  for (const it of order) {
-    const el = L.els.get(it.id);
-    if (!el) continue;
-    const Rl = it.R + it.r + 8;
-    const half = lh / 2 / Rl;
-    const wpx = it.hop < L.maxHop ? Math.min(L.lpx, (L.RG - (8.75 + 19 * u) - (it.r + 8)) / u) : L.lpx;
-    const txt = wpx > 24 ? fitW(it.full, wpx, fl) : '';
-    const ring = placed.get(it.R) || [];
-    let ok = !!txt;
-    if (ok) ok = !ring.some((p) => dist(p, it.th) < half * 2) && (it.R !== L.R1 || !placedC.some((c) => dist(c.th, it.th) < c.ah + half));
-    if (ok) { ring.push(it.th); placed.set(it.R, ring); shown++; } else hidden++;
-    if (el.textContent !== (ok ? txt : '')) el.textContent = ok ? txt : '';
-    el.style.display = ok ? '' : 'none';
-  }
-  const fa = fnt(500, 11), fcn = fnt(600, 11);
-  L.arcs.forEach((s0, i) => {
-    const tp = L.slabs[i], path = L.paths[i];
-    const mid = (s0.a0 + s0.a1) / 2;
-    const half = Math.min((s0.a1 - s0.a0) / 2, 1.2);
-    const top = Math.sin(mid) < 0;
-    const edge = s0.R - s0.r * 1.25 - 4 * u;
-    const Rp = top ? edge - 0.78 * fs : edge - 0.22 * fs;
-    path.setAttribute('d', top ? arc(Rp, mid - half, mid + half) : arcRev(Rp, mid + half, mid - half));
-    const avail = (half * 2 * (Rp - fs) - 10 * u) / u;
-    const cw = tw(' ' + s0.cnt, fcn);
-    let p = '';
-    if (cw < avail) {
-      const room = avail - cw;
-      p = tw(s0.pq, fa) <= room ? s0.pq : fitW(local(s0.pq), room, fa);
-      if (p.replace('…', '').length < 3) p = '';
-    }
-    const html = p && (slabOk || s0.R !== L.R1) ? `<tspan>${esc(p)}</tspan> <tspan class="c" style="--c:var(${s0.color})">${esc(s0.cnt)}</tspan>` : '';
-    if (tp.dataset.h !== html) { tp.innerHTML = html; tp.dataset.h = html; }
-    tp.parentNode.style.display = html ? '' : 'none';
-  });
-  V.ringLab = { shown, hidden, u: f1(u * 100) / 100, hub: f1(s * 100) / 100 };
-}
-
-function nodeSvg(x, px, py, th, lk, r, pq) {
-  const right = Math.cos(th) >= 0;
-  const deg = (th * 180 / Math.PI) + (right ? 0 : 180);
-  return `<g class="gv-n" data-id="${esc(x.iri)}" data-full="${esc(disp(x).t)}" data-ty="${esc(x.clsName || '')}" data-pq="${esc(pq || '')}" transform="translate(${f1(px)} ${f1(py)})" style="--c:var(${lk.color})"><rect class="selbox" x="${-r - 5}" y="${-r - 5}" width="${2 * r + 10}" height="${2 * r + 10}" rx="5"/>${svgShape(lk.shape, r, 'fill')}<text class="nl" transform="rotate(${f1(deg)})" x="${right ? r + 8 : -r - 8}" dy=".35em" text-anchor="${right ? 'start' : 'end'}"></text></g>`;
-}
-
-function arcRev(r, a0, a1) {
-  const [x0, y0] = pt(r, a0), [x1, y1] = pt(r, a1);
-  return `M${f1(x0)} ${f1(y0)}A${r} ${r} 0 ${a0 - a1 > Math.PI ? 1 : 0} 0 ${f1(x1)} ${f1(y1)}`;
-}
-
-function ringPan(svg, extent, onScale) {
-  const vp = svg.querySelector('.vp');
-  const S = { k: 1, tx: 0, ty: 0, drag: null, moved: false };
-  let lastU = 0;
-  const W = () => svg.clientWidth, H = () => svg.clientHeight;
-  const apply = () => {
-    vp.setAttribute('transform', `translate(${f1(S.tx)} ${f1(S.ty)}) scale(${S.k})`);
-    const u = Math.max(1, 0.85 / S.k);
-    svg.style.setProperty('--inv', String(u));
-    if (onScale && Math.abs(u - lastU) > 1e-3) { lastU = u; onScale(u); }
-  };
-  const kf = typeof extent === 'function' ? extent : (av) => av / (extent * 2);
-  const fit = () => {
-    const ra = ringAvail(svg);
-    S.k = Math.max(0.02, Math.min(1.6, kf(ra.av)));
-    S.tx = ra.cx;
-    S.ty = ra.cy;
-    lastU = 0;
-    apply();
-  };
-  if (V.bview) { kf(ringAvail(svg).av); Object.assign(S, V.bview); } else fit();
-  apply();
-  const zoomAt = (px, py, k) => { k = Math.max(0.02, Math.min(6, k)); S.tx = px - ((px - S.tx) / S.k) * k; S.ty = py - ((py - S.ty) / S.k) * k; S.k = k; apply(); keep(); };
-  const keep = () => { V.bview = { k: S.k, tx: S.tx, ty: S.ty }; };
-  let travel = 0;
-  svg.addEventListener('pointerdown', (e) => { if (e.button !== 0 && e.pointerType === 'mouse') return; S.drag = { x: e.clientX, y: e.clientY, tx: S.tx, ty: S.ty }; travel = 0; });
-  svg.addEventListener('pointermove', (e) => { if (!S.drag) return; travel = Math.max(travel, Math.hypot(e.clientX - S.drag.x, e.clientY - S.drag.y)); if (travel > 3) { if (!svg.hasPointerCapture(e.pointerId)) svg.setPointerCapture(e.pointerId); S.tx = S.drag.tx + e.clientX - S.drag.x; S.ty = S.drag.ty + e.clientY - S.drag.y; apply(); } });
-  const end = () => { if (S.drag && travel > 3) keep(); S.drag = null; };
-  svg.addEventListener('pointerup', end);
-  svg.addEventListener('pointercancel', end);
-  svg.addEventListener('wheel', (e) => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, S.k * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
-  return { fit: () => { fit(); V.bview = null; }, zoomBy: (f) => zoomAt(W() / 2, H() / 2, S.k * f), dragged: () => travel > 3, state: () => ({ k: S.k, tx: S.tx, ty: S.ty }), refix: () => { if (onScale) onScale(Math.max(1, 0.85 / S.k)); } };
-}
 
 async function colData() {
   const S = V.S;
@@ -1795,14 +1178,13 @@ async function drawPanel() {
   const S = V.S;
   const host = $('#gvpanel');
   if (!host) return;
-  let u = S.mode === 'c' ? (S.sel || S.focus) : S.sel;
+  const u = S.sel || S.focus;
   const my = (V.pseq = (V.pseq || 0) + 1);
-  if (!u && S.focus) { try { if ((await info(S.focus)).uses) u = S.focus; } catch (_) {} if (my !== V.pseq) return; }
   if (!u) { host.hidden = true; host.innerHTML = ''; return; }
   let f, ur = null;
   host.dataset.pend = '1';
   try {
-    f = S.mode === 'c' ? await pathInfo(u, colEx(u)) : await info(u);
+    f = await pathInfo(u, colEx(u));
     if (f.uses) { const st = uvState(u); ur = await uses(u, st.page, st.text).catch((e) => ({ err: e.message || String(e) })); }
   } catch (e) { if (my === V.pseq) { delete host.dataset.pend; host.hidden = false; host.innerHTML = `<div class="wb-err mono">${esc(e.message)}</div>`; } return; }
   if (my !== V.pseq) return;
@@ -1810,53 +1192,35 @@ async function drawPanel() {
   const nw = narrow();
   const ty = f.cls[0];
   const isF = u === S.focus;
-  const expd = isExp(u, null);
-  const head = `<div class="gv-dhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span class="gv-tyn">${esc(ty ? ty.name : '')}</span>${nw ? `<span class="gv-dn mono">${n(f.total)} edges</span>` : ''}${S.mode === 'b' && !nw ? '<button class="gv-x" data-close aria-label="Close">×</button>' : ''}</div><div class="gv-dt${f.label && !/^[\w.]+$/.test(disp(f).t) ? '' : ' mono'}">${brk(disp(f).t)}</div><div class="gv-di mono">${brk(f.props.find((p) => /file|path/i.test(p[0])) ? f.props.find((p) => /file|path/i.test(p[0]))[1] : f.qname)}</div>${f.home ? `<div class="gv-dg mono">${brk(f.home)}</div>` : ''}</div>`;
-  const acts = `<div class="gv-acts"><button class="gv-btn pri" data-act="focus" ${isF ? 'disabled' : ''}>Focus</button><button class="gv-btn${expd ? ' on' : ''}" data-act="expand" aria-pressed="${expd}">Expand</button><button class="gv-btn" data-act="query">Query</button><a class="gv-btn" data-term href="${esc(C.termHref(u))}" data-nav>Open term</a></div>`;
+  const uh = ur ? usesHtml(u, ur) : '';
+  const bindU = () => { const sec = V.el.querySelector('.gv-uses'); if (sec) bindUses(sec, u); };
+  if (nw) { host.hidden = true; host.innerHTML = ''; drawNarrowC(f, u); if (uh) { $('#gvcols').insertAdjacentHTML('beforeend', `<div class="gv-col gv-uvc">${uh}</div>`); bindU(); } return; }
+  const head = `<div class="gv-dhead"><div class="gv-dh">${swatch(ty ? ty.iri : null)}<span class="gv-tyn">${esc(ty ? ty.name : '')}</span></div><div class="gv-dt${f.label && !/^[\w.]+$/.test(disp(f).t) ? '' : ' mono'}">${brk(disp(f).t)}</div><div class="gv-di mono">${brk(f.props.find((p) => /file|path/i.test(p[0])) ? f.props.find((p) => /file|path/i.test(p[0]))[1] : f.qname)}</div>${f.home ? `<div class="gv-dg mono">${brk(f.home)}</div>` : ''}</div>`;
+  const acts = `<div class="gv-acts"><button class="gv-btn pri" data-act="focus" ${isF ? 'disabled' : ''}>Focus</button><button class="gv-btn" data-act="expand">Expand</button><button class="gv-btn" data-act="query">Query</button><a class="gv-btn" data-term href="${esc(C.termHref(u))}" data-nav>Open term</a></div>`;
   const edgeRow = (g) => {
-    const on = S.mode === 'c' ? S.cols.some((c) => c.iri === u && c.key === g.key) : isF ? g.state === 'show' || (g.state === undefined && gstate(g) === 'show') : isExp(u, g.key);
+    const on = S.cols.some((c) => c.iri === u && c.key === g.key);
     return `<button class="gv-er${on ? ' on' : ''}" data-ek="${esc(g.key)}" aria-pressed="${on}"><span class="d">${g.dir}</span><span class="nm mono">${brk(g.pq)}</span><span class="n mono">${n(g.n)}</span><span class="t">${on ? '✓' : '+'}</span></button>`;
   };
   const props = f.props.slice(0, 8);
   const prose = (v) => /\s/.test(String(v)) && String(v).length > 48;
   const propsHtml = props.length ? `<div class="gv-dsec gv-kv">${props.map(([k, v]) => prose(v) ? `<div class="kv long"><span>${esc(local(k))}</span><p class="gv-pv">${esc(v)}</p><button class="gv-lnk gv-pvm" data-pv hidden>More</button></div>` : `<div class="kv"><span>${esc(local(k))}</span><span${/\s/.test(String(v)) ? '' : ' class="mono"'}>${brk(v)}</span></div>`).join('')}${f.props.length > 8 ? `<button class="gv-lnk" data-act="query">${n(f.props.length - 8)} more</button>` : ''}</div>` : '';
-  const groups = isF && V.model ? V.model.groups : f.groups;
-  const edges = `<div class="gv-dsec gv-edges"><div class="gv-sh"><span>Edges</span><span class="mono">${n(f.total)}</span></div>${groups.map(edgeRow).join('') || '<div class="wb-none">0</div>'}</div>`;
-  const foot = `<div class="gv-dfoot"><button data-act="copy">Copy IRI</button>${!isF && S.mode !== 'c' ? '<button data-act="hide">Hide</button>' : ''}</div>`;
-  const mini = S.mode === 'c' && !nw ? `<div class="gv-dsec gv-mini">${miniSvg(f, 340, 180)}</div>` : '';
-  const uh = ur ? usesHtml(u, ur) : '';
-  const bindU = () => { const sec = V.el.querySelector('.gv-uses'); if (sec) bindUses(sec, u); };
-  if (nw && S.mode === 'c') { host.hidden = true; host.innerHTML = ''; drawNarrowC(f, u); if (uh) { $('#gvcols').insertAdjacentHTML('beforeend', `<div class="gv-col gv-uvc">${uh}</div>`); bindU(); } return; }
-  if (nw) {
-    const top = groups.slice(0, 3);
-    host.innerHTML = `<button class="gv-handle" data-handle aria-label="Details"></button>${head}<div class="gv-echips">${top.map((g) => `<button class="gv-ec${S.mode !== 'c' && isExp(u, g.key) ? ' on' : ''}" data-ek="${esc(g.key)}"><span class="mono">${esc(g.pq)}</span><b class="mono">${n(g.n)}</b></button>`).join('')}${groups.length > 3 ? `<button class="gv-ec more" data-handle>+${groups.length - 3}</button>` : ''}</div>${uh}<div class="gv-full">${propsHtml}${edges}</div>${acts}`;
-  } else {
-    host.innerHTML = head + (S.mode === 'c' ? '' : acts) + uh + mini + propsHtml + edges + (S.mode === 'c' ? `<div class="gv-dsp"></div>${acts}` : foot);
-  }
+  const edges = `<div class="gv-dsec gv-edges"><div class="gv-sh"><span>Edges</span><span class="mono">${n(f.total)}</span></div>${f.groups.map(edgeRow).join('') || '<div class="wb-none">0</div>'}</div>`;
+  const mini = `<div class="gv-dsec gv-mini">${miniSvg(f, 340, 180)}</div>`;
+  host.innerHTML = head + uh + mini + propsHtml + edges + `<div class="gv-dsp"></div>${acts}`;
   bindU();
   host.hidden = false;
   host.querySelectorAll('.kv.long').forEach((k) => { const p = k.querySelector('.gv-pv'); k.querySelector('[data-pv]').hidden = p.scrollHeight <= p.clientHeight + 2; });
-  host.classList.toggle('full', !!V.sheetFull);
-  if (S.mode === 'b') { const rl = $('#gvrail'); if (rl && nw) rl.classList.add('hidden'); }
   host.onclick = (e) => {
     const a = e.target.closest('[data-act]');
     const pv = e.target.closest('[data-pv]');
     if (pv) { const k = pv.closest('.kv'); const on = k.classList.toggle('open'); pv.textContent = on ? 'Less' : 'More'; done(); return; }
-    if (e.target.closest('[data-handle]')) { V.sheetFull = !V.sheetFull; host.classList.toggle('full', V.sheetFull); done(); return; }
-    if (e.target.closest('[data-close]')) { S.sel = null; save(); host.hidden = true; $$('.gv-ring [data-id]').forEach((g) => g.classList.remove('sel')); const rl = $('#gvrail'); if (rl) rl.classList.remove('hidden'); done(); return; }
     const ek = e.target.closest('[data-ek]');
-    if (ek) {
-      if (isF && S.mode !== 'c') { const g = V.model.groups.find((x) => x.key === ek.dataset.ek); S.pred[g.key] = g.state === 'show' ? (g.n > DENSE ? 'count' : 'off') : 'show'; save(); render(); return; }
-      expand(u, ek.dataset.ek);
-      return;
-    }
+    if (ek) { expand(u, ek.dataset.ek); return; }
     if (!a) return;
     const k = a.dataset.act;
     if (k === 'focus') setFocus(u);
     else if (k === 'expand') expand(u, null);
     else if (k === 'query') queryNode(u);
-    else if (k === 'copy') { try { navigator.clipboard.writeText(u); } catch (_) {} a.textContent = 'Copied'; done(); }
-    else if (k === 'hide') { S.hidden = S.hidden.concat([u]).slice(-200); S.sel = null; save(); render(); }
   };
 }
 
@@ -1871,7 +1235,6 @@ function drawNarrowC(f, u) {
 const ROWS_I = 50;
 const IPAGE = 50;
 const CLS_T = ['http://www.w3.org/2002/07/owl#Class', 'http://www.w3.org/2000/01/rdf-schema#Class'];
-const isSI = () => V.S.mode === 's' || V.S.mode === 'i';
 const idOf = (u) => local(qname(u));
 function schema(u) { return memo0('schema ' + u, () => gq('schema', { iri: u })); }
 function scS() {
@@ -1962,13 +1325,13 @@ function siHtml(kind, cls, inst) {
   const zoom = '<div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div>';
   if (nw) {
     return `<div class="gv-si gv-si-${kind} nw">
-      <div class="gv-ntop">${searchHtml(false)}<div class="gv-nrow">${navHtml()}${crumbsSI(cls, inst)}</div></div>
+      <div class="gv-ntop">${searchHtml(false)}<div class="gv-nrow">${navHtml()}${crumbsSI(cls, inst)}${kind === 'i' ? layHtml() : ''}</div></div>
       ${kind === 's' ? '<div class="gv-stage gv-sst" id="gvstage"></div><aside class="gv-ssh" id="gvpanel"></aside>' : '<div class="gv-ilist" id="gvstage"></div>'}
     </div>`;
   }
   return `<div class="gv-si gv-si-${kind}">
     <section class="gv-canvas wb-panel">
-      <div class="gv-ch"><div class="gv-chl">${navHtml()}${crumbsSI(cls, inst)}</div><div class="gv-chr"><span class="gv-cnt mono" id="gvcnt"></span>${zoom}</div></div>
+      <div class="gv-ch"><div class="gv-chl">${navHtml()}${crumbsSI(cls, inst)}</div><div class="gv-chr">${kind === 'i' ? layHtml() : ''}<span class="gv-cnt mono" id="gvcnt"></span>${zoom}</div></div>
       <div class="gv-stage gv-sst" id="gvstage"></div>
     </section>
     ${rzHtml('p')}<aside class="gv-spane wb-panel" id="gvpanel"></aside>
@@ -1991,7 +1354,7 @@ async function renderS(my) {
     let c = null;
     const want = V.wantCls;
     V.wantCls = false;
-    if (u && !want) { S.mode = 'i'; save(); syncUrl(false); modeTabs(); return renderI(my); }
+    if (u && !want) { S.mode = 'i'; save(); syncUrl(false); modeTabs(); if (isC()) { render(); return null; } return renderI(my); }
     if (u) { try { const f = await info(u); c = f.cls[0] ? f.cls[0].iri : null; } catch (_) {} }
     if (!c) { const r = await gq('classes', { size: 1, sort: 'count' }); c = r.rows && r.rows[0] ? r.rows[0].c.iri : null; }
     if (my !== V.rseq) return null;
@@ -2379,6 +1742,7 @@ function facetMenu(anchor, sc, p0) {
 
 async function renderI(my) {
   const S = V.S;
+  if (!S.focus) { $('#gvbody').innerHTML = siHtml('i', null, null); bindSI(); V.sx = { kind: 'i', focus: null, groups: [] }; return null; }
   const f = await info(S.focus);
   if (my !== V.rseq) return null;
   const cls = f.cls[0] || null;
