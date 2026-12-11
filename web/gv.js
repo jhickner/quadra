@@ -4,11 +4,10 @@ const CKEY = 'quadra.gv.cls';
 const WBKEY = 'quadra.wb';
 const TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#';
-const MODES = [['s', 'Schema'], ['i', 'Instance'], ['a', 'Canvas'], ['b', 'Rings'], ['c', 'Columns']];
+const MODES = [['s', 'Schema'], ['i', 'Instance'], ['b', 'Rings'], ['c', 'Columns']];
 const PAL = ['--accent', '--ic-pred', '--amber', '--violet', '--green', '--sx-iri', '--ic-prop', '--red'];
 const SHAPES = ['circle', 'square', 'ring', 'diamond'];
 const DENSE = 24;
-const CAP_A = 8;
 const CAP_B = 10;
 const MORE_MAX = 40;
 const BIG = 5000;
@@ -19,7 +18,6 @@ const RZ = { c: [160, 900], p: [280, 900] };
 
 const IC = {
   search: (s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M9.2 9.2L12.5 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
-  a: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.4" fill="currentColor"/><circle cx="3" cy="3.5" r="1.6" fill="currentColor"/><circle cx="13" cy="4" r="1.6" fill="currentColor"/><circle cx="12.5" cy="12.5" r="1.6" fill="currentColor"/><path d="M8 8L3 3.5M8 8L13 4M8 8l4.5 4.5" stroke="currentColor" stroke-width="1.1"/></svg>',
   b: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="1.5 1.5"/></svg>',
   c: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="6.3" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="11.1" y="2" width="3.4" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
   prev: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M8.5 3L4.5 7l4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -117,8 +115,9 @@ function swatch(u, cls) {
   return `<i class="gv-sw ${l.shape}${cls ? ' ' + cls : ''}" style="--c:var(${l.color})"></i>`;
 }
 
-const DEF = { mode: 's', focus: null, sel: null, hops: 1, dir: 'both', pred: {}, cls: {}, clsAll: true, gr: {}, trail: [], exp: [], more: {}, cols: [], hidden: [], sort: 'deg' };
-function loadS() { return Object.assign({}, DEF, readJ(KEY) || {}); }
+const DEF = { mode: 's', focus: null, sel: null, hops: 1, pred: {}, cls: {}, clsAll: true, gr: {}, trail: [], exp: [], more: {}, cols: [], hidden: [], sort: 'deg' };
+function loadS() { const s = Object.assign({}, DEF, readJ(KEY) || {}); s.mode = okMode(s.mode); delete s.dir; return s; }
+function okMode(m) { return MODES.some((x) => x[0] === m) ? m : 's'; }
 function save() { writeJ(KEY, V.S); }
 
 function put(k, fn) {
@@ -172,8 +171,7 @@ function keepPos() {
   V.tcarry = null;
   if (!S.focus) return;
   const base = { mode: S.mode, focus: S.focus, hops: S.hops };
-  if (S.mode === 'a' && V.qg && V.el.querySelector('#gvstage .gv-qg')) V.tcarry = Object.assign(base, { view: V.qg.view(), pos: V.qg.world(true), snap: V.qg.snap() });
-  else if (S.mode === 'b' && V.rl && V.rl.svg && V.rl.svg.isConnected && V.ring) {
+  if (S.mode === 'b' && V.rl && V.rl.svg && V.rl.svg.isConnected && V.ring) {
     V.bview = V.ring.state();
     const old = new Map();
     for (const el of V.rl.svg.querySelectorAll('.gv-n:not(.focus):not(.gv-die), .gv-sp:not(.gv-die), .gv-chip:not(.gv-die), .gv-band:not(.gv-die)')) old.set(rkey(el), el.outerHTML);
@@ -259,9 +257,8 @@ function nb(u, g, off, size, opt = {}) {
 
 function nb2(u, limit, ex) {
   const off = Object.entries(V.S.pred).filter(([, v]) => v === 'off').map(([k]) => k.slice(k.indexOf(' ') + 1));
-  const d = V.S.dir;
-  return memo(`nb2 ${u} ${limit} ${d} ${off.join(' ')} ${(ex || []).join(' ')}`, async () => {
-    const r = await gq('nb', { iri: u, dir: d, size: limit, ex: ex || [], pred_off: off, ...clsQ(), gr_off: offGr() });
+  return memo(`nb2 ${u} ${limit} ${off.join(' ')} ${(ex || []).join(' ')}`, async () => {
+    const r = await gq('nb', { iri: u, dir: 'both', size: limit, ex: ex || [], pred_off: off, ...clsQ(), gr_off: offGr() });
     return nbRows(r).map((row) => rowNode(row.x, row.cls, { key: row.dir + ' ' + row.p.iri, pq: row.p.qname || qname(row.p.iri), dir: row.dir }));
   });
 }
@@ -367,7 +364,6 @@ function bindResize() {
 const settled = (ps, fb) => Promise.allSettled(ps).then((rs) => rs.map((r, i) => r.status === 'fulfilled' ? r.value : fb(i, r.reason)));
 
 function gstate(g) {
-  if (V.S.dir !== 'both' && g.dir !== V.S.dir) return 'off';
   return V.S.pred[g.key] || (g.n > DENSE ? 'count' : 'show');
 }
 
@@ -375,7 +371,7 @@ async function model() {
   const S = V.S;
   const f = await info(S.focus);
   V.hops[S.focus + ' 1'] = { n: f.hop1, capped: f.capped };
-  const cap = S.mode === 'b' ? CAP_B : CAP_A;
+  const cap = CAP_B;
   const hidden = new Set(S.hidden);
   const groups = f.groups.map((g) => Object.assign({}, g, { state: gstate(g) }));
   if (!groups.some((g) => g.state === 'show')) {
@@ -529,7 +525,6 @@ function bindTop() {
   modeTabs();
   if (!window.__gvBound) {
     window.__gvBound = true;
-    document.addEventListener('quadra:theme', () => { if (V && V.qg && document.body.contains(V.el.querySelector('.gv'))) V.qg.draw(); });
     document.addEventListener('keydown', (e) => {
       if (!V || !document.body.contains(V.el.querySelector('.gv'))) return;
       if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
@@ -591,7 +586,6 @@ function setMode(m) {
   if (m === V.S.mode) return;
   if (m === 'i' && V.S.mode === 's' && V.sc && V.sc.sel) { toInst(V.sc.sel); return; }
   if (m === 's') V.wantCls = true;
-  if (V.qg) { V.view = V.qg.view(); }
   V.S.mode = m;
   save();
   syncUrl(true);
@@ -611,14 +605,11 @@ function setFocus(u, quiet, trail, sel) {
 }
 function resetFocus(u) {
   const S = V.S;
-  V.carry = null;
-  if (V.qg && S.mode === 'a' && S.focus && S.focus !== u && V.el.querySelector('#gvstage .gv-qg')) V.carry = { from: S.focus, to: u, view: V.qg.view(), pos: V.qg.world() };
   S.focus = u;
   S.sel = null;
   S.exp = [];
   S.more = {};
   S.cols = [{ iri: u }];
-  V.view = null;
   V.bview = null;
 }
 function syncUrl(push) {
@@ -719,7 +710,7 @@ function jump(k) {
   if (!e) return;
   const w = wbState();
   if ((w.ver || null) !== (e.v || null)) { w.ver = e.v || null; writeJ(WBKEY, w); V.cache.clear(); $('#gvat').textContent = '@ ' + (w.ver ? 'v' + w.ver : 'v' + C.head); }
-  V.S.mode = e.mode;
+  V.S.mode = okMode(e.mode);
   V.S.hops = e.hops;
   modeTabs();
   setFocus(e.iri);
@@ -731,7 +722,6 @@ function focusOn(u) {
 function select(u) {
   V.S.sel = u;
   save();
-  if (V.qg && V.S.mode === 'a') V.qg.select(u);
   if (V.S.mode === 'b') { $$('.gv-ring [data-id]').forEach((g) => g.classList.toggle('sel', g.dataset.id === u)); if (V.ring && V.ring.refix) V.ring.refix(); }
   drawPanel().then(done, done);
 }
@@ -808,7 +798,7 @@ function snapshot() {
   const S = V.S;
   const m = V.model;
   return {
-    mode: S.mode, focus: S.focus, sel: S.sel, hops: S.hops, dir: S.dir, pred: Object.assign({}, S.pred), cls: Object.assign({}, S.cls), clsAll: S.clsAll !== false, gr: Object.assign({}, S.gr), exp: S.exp.slice(), cols: S.cols.map((c) => Object.assign({}, c)),
+    mode: S.mode, focus: S.focus, sel: S.sel, hops: S.hops, pred: Object.assign({}, S.pred), cls: Object.assign({}, S.cls), clsAll: S.clsAll !== false, gr: Object.assign({}, S.gr), exp: S.exp.slice(), cols: S.cols.map((c) => Object.assign({}, c)),
     si: isSI() ? V.sx || null : null,
     drawn: m && !isSI() ? [...m.nodes.keys()] : [], groups: m ? m.groups.map((g) => ({ key: g.key, pq: g.pq, n: g.n, state: g.state, shown: g.nodes ? g.nodes.length : 0, rest: g.rest })) : [],
     seq: V.seq,
@@ -849,11 +839,9 @@ async function render() {
     const E = { iri: null, name: '', qname: '', sub: '', cls: [], props: [], groups: [], graphs: [], classes: [], total: 0, home: '' };
     V.model = { f: E, groups: [], vis: [], nodes: new Map(), edges: [], extra: [] };
     V.drawn = 0;
-    V.qg = null;
     body.innerHTML = layoutHtml();
     bindLayout();
-    if (S.mode === 'a') countText();
-    else if (S.mode === 'b') { $('#gvstage').querySelectorAll('svg').forEach((x) => x.remove()); $('#gvstage').insertAdjacentHTML('afterbegin', '<svg class="gv-ring"><g class="vp"><circle class="gv-r2" r="310"/><circle class="gv-r1" r="190"/></g></svg>'); V.ring = ringPan($('#gvstage').querySelector('svg'), 400); countText(); }
+    if (S.mode === 'b') { $('#gvstage').querySelectorAll('svg').forEach((x) => x.remove()); $('#gvstage').insertAdjacentHTML('afterbegin', '<svg class="gv-ring"><g class="vp"><circle class="gv-r2" r="310"/><circle class="gv-r1" r="190"/></g></svg>'); V.ring = ringPan($('#gvstage').querySelector('svg'), 400); countText(); }
     else { $('#gvcols').innerHTML = ''; }
     if (S.mode !== 'c') drawRail(V.model);
     drawLegend(E);
@@ -881,7 +869,7 @@ async function render() {
       bindLayout();
       drawLegend(m.f);
       V.hold = tc;
-      try { if (S.mode === 'a') drawA(m); else drawB(m); } finally { V.hold = null; }
+      try { drawB(m); } finally { V.hold = null; }
       drawRail(m);
     }
     if (my !== V.rseq) return;
@@ -923,17 +911,6 @@ function layoutHtml() {
   V.names = V.names || {};
   if (V.model) for (const [k, x] of V.model.nodes) V.names[k] = x.name;
   const nw = narrow();
-  if (S.mode === 'a') {
-    return `<div class="gv-a">
-      ${nw ? `<div class="gv-ntop"><div class="gv-nrow">${navHtml()}${searchHtml(false)}</div><div class="gv-fchips" id="gvfchips"></div></div>` : `<aside class="gv-rail wb-panel"><div class="gv-rs">${searchHtml(true)}</div><div class="gv-rf" id="gvrail"></div></aside>`}
-      <section class="gv-canvas${nw ? '' : ' wb-panel'}">
-        ${nw ? '' : `<div class="gv-ch"><div class="gv-chl">${navHtml()}${crumbs()}</div><div class="gv-chr"><span class="gv-cnt mono" id="gvcnt"></span><div class="gv-zoom"><button data-z="out" aria-label="Zoom out">−</button><button data-z="fit">Fit</button><button data-z="in" aria-label="Zoom in">+</button></div></div></div>`}
-        <div class="gv-stage" id="gvstage">${nw ? '<span class="gv-cnt float mono" id="gvcnt"></span><div class="gv-zoom v"><button data-z="in" aria-label="Zoom in">+</button><button data-z="out" aria-label="Zoom out">−</button></div>' : ''}</div>
-      </section>
-      ${nw ? '' : rzHtml('p')}<aside class="gv-panel${nw ? ' gv-sht' : ' wb-panel'}" id="gvpanel" hidden></aside>
-      <div class="gv-sheet hidden" id="gvsheet"></div>
-    </div>`;
-  }
   if (S.mode === 'b') {
     return `<div class="gv-b${nw ? '' : ' wb-panel'}">
       <div class="gv-stage" id="gvstage">${nw ? '<span class="gv-cnt float mono" id="gvcnt"></span>' : ''}</div>
@@ -971,7 +948,6 @@ function setHops(h) { V.S.hops = h; save(); syncUrl(true); render(); }
 
 function zoom(z) {
   if (isSI() && V.zz) { if (z === 'fit') V.zz.home(); else V.zz.zoomBy(z === 'in' ? 1.25 : 1 / 1.25); done(); return; }
-  if (V.S.mode === 'a' && V.qg) { if (z === 'fit') V.qg.fit(); else V.qg.zoomBy(z === 'in' ? 1.4 : 1 / 1.4); done(); return; }
   if (V.S.mode === 'b' && V.ring) { if (z === 'fit') V.ring.fit(); else V.ring.zoomBy(z === 'in' ? 1.4 : 1 / 1.4); done(); }
 }
 
@@ -1030,33 +1006,11 @@ function bindSearch(box) {
   const pick = (u, isCls) => { res.classList.add('hidden'); inp.blur(); if (V.S.mode === 's' && !isCls) toInst(u); else if (V.S.mode === 'i' && isCls) toSchema(u); else setFocus(u); };
 }
 
-function railSections(m) {
-  const S = V.S;
-  const f = m.f;
-  const g = m.groups;
-  const vis = g.filter((x) => x.state !== 'off').length;
-  const hopsHtml = `<div class="gv-hrow"><span class="gv-lab">Hops</span><div class="gv-seg mono" data-seg="hops">${[1, 2, 3].map((h) => `<button data-hop="${h}" class="${S.hops === h ? 'on acc' : ''}">${h}</button>`).join('')}</div><div class="gv-seg" data-seg="dir">${[['out', 'Out'], ['in', 'In'], ['both', 'Both']].map(([k, l]) => `<button data-dir="${k}" class="${S.dir === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
-  const predHtml = `<div class="gv-sec"><div class="gv-sh"><span>Predicates</span><span class="mono">${n(g.length)}</span></div>${g.map((x) => `<button class="gv-row ${x.state}" data-pred="${esc(x.key)}" aria-pressed="${x.state === 'show'}" title="${esc(x.dir + ' ' + x.pq)}"><i class="gv-box${x.state === 'show' ? ' on' : ''}"></i><span class="nm mono">${x.dir === 'in' ? '<span class="gv-in">←</span>' : ''}${brk(x.pq)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
-  const on = f.graphs.filter((x) => S.gr[x.iri] !== false).length;
-  const grHtml = `<div class="gv-sec"><div class="gv-sh"><span>Named graphs</span><span class="mono">${n(f.graphs.length)} of <span data-gtot>${n(V.gcount || V.graphs.length)}</span></span></div>${f.graphs.map((x) => `<button class="gv-row${S.gr[x.iri] === false ? ' off' : ''}" data-gr="${esc(x.iri)}" aria-pressed="${S.gr[x.iri] !== false}"><i class="gv-box${S.gr[x.iri] !== false ? ' on' : ''}"></i><span class="nm mono">${esc(x.key)}</span><span class="n mono">${n(x.n)}</span></button>`).join('') || '<div class="wb-none">0</div>'}</div>`;
-  return { hopsHtml, predHtml, grHtml, vis, on };
-}
-
 function bindFilters(el) {
   el.addEventListener('click', (e) => {
     const S = V.S;
     const h = e.target.closest('[data-hop]');
     if (h) { setHops(+h.dataset.hop); return; }
-    const d = e.target.closest('[data-dir]');
-    if (d) { S.dir = d.dataset.dir; save(); render(); return; }
-    const p = e.target.closest('[data-pred]');
-    if (p) {
-      const g = V.model.groups.find((x) => x.key === p.dataset.pred);
-      const st = g.state;
-      if (S.dir !== 'both' && g.dir !== S.dir) { S.dir = 'both'; S.pred[g.key] = 'show'; }
-      else S.pred[g.key] = st === 'show' ? (g.n > DENSE ? 'count' : 'off') : 'show';
-      save(); render(); return;
-    }
     const g = e.target.closest('[data-gr]');
     if (g) { if (S.gr[g.dataset.gr] === false) delete S.gr[g.dataset.gr]; else S.gr[g.dataset.gr] = false; save(); render(); return; }
     const st = e.target.closest('[data-state]');
@@ -1064,7 +1018,6 @@ function bindFilters(el) {
       const gg = V.model.groups.find((x) => x.key === st.dataset.state);
       const order = ['show', 'count', 'off'];
       S.pred[gg.key] = order[(order.indexOf(gg.state) + 1) % 3];
-      if (S.dir !== 'both' && gg.dir !== S.dir) S.dir = 'both';
       save(); render(); return;
     }
     const sec = e.target.closest('[data-sec]');
@@ -1075,15 +1028,6 @@ function bindFilters(el) {
 function drawRail(m) {
   const S = V.S;
   const host = $('#gvrail');
-  const R = railSections(m);
-  if (S.mode === 'a') {
-    if (!narrow()) { host.innerHTML = R.hopsHtml + R.predHtml + R.grHtml; bindFilters(host); return; }
-    const fc = $('#gvfchips');
-    fc.innerHTML = `<button class="gv-fc acc" data-sheet="hops">${S.hops} hop${S.hops > 1 ? 's' : ''}</button><button class="gv-fc" data-sheet="pred">Predicates <b class="mono">${R.vis}/${m.groups.length}</b></button><button class="gv-fc" data-sheet="gr">Graphs <b class="mono">${R.on}</b></button>`;
-    fc.addEventListener('click', (e) => { const b = e.target.closest('[data-sheet]'); if (b) openSheet(b.dataset.sheet); });
-    if (V.sheet) openSheet(V.sheet);
-    return;
-  }
   const grs = m.f.graphs;
   host.innerHTML = `<div class="gv-sech"><span class="gv-lab">Sectors</span><span class="gv-by">Group by <b>predicate</b></span>${narrow() ? '<button class="gv-handle" data-handle aria-label="Sectors"></button>' : ''}</div><div class="gv-secl">${m.groups.map((g) => {
     const l = look(g.cls);
@@ -1165,7 +1109,7 @@ function legFit(el) {
   more.hidden = !rest;
   const over = () => box.scrollWidth > box.clientWidth + 1;
   let hid = 0;
-  if (over()) { more.hidden = false; for (let i = cs.length - 1; i >= 0 && over(); i--) { cs[i].hidden = true; hid++; } }
+  if (over()) { more.hidden = false; for (let i = cs.length - 1; i >= 0 && over(); i--) { cs[i].hidden = true; hid++; more.textContent = '+' + n(rest + hid); } }
   more.textContent = '+' + n(rest + hid);
   more.hidden = rest + hid === 0;
   if (V.tp && V.tp.open) { const tp = $('#gvtp'); if (tp) tpPos(tp); }
@@ -1267,182 +1211,6 @@ function gmenu(anchor, grs) {
   m.addEventListener('click', (e) => { e.stopPropagation(); const b = e.target.closest('[data-gr]'); if (!b) return; const S = V.S; if (S.gr[b.dataset.gr] === false) delete S.gr[b.dataset.gr]; else S.gr[b.dataset.gr] = false; closeMenu(); save(); render(); });
 }
 
-function openSheet(k) {
-  const sh = $('#gvsheet');
-  if (!sh || !V.model) return;
-  V.sheet = k;
-  const R = railSections(V.model);
-  const body = { hops: R.hopsHtml, pred: R.predHtml, gr: R.grHtml }[k];
-  sh.innerHTML = `<div class="gv-shh"><button class="gv-handle" data-close aria-label="Close"></button></div><div class="gv-shb">${body}</div>`;
-  sh.classList.remove('hidden');
-  sh.querySelector('[data-close]').addEventListener('click', () => { V.sheet = null; sh.classList.add('hidden'); done(); });
-  bindFilters(sh.querySelector('.gv-shb'));
-}
-
-function layoutA(m) {
-  const S = V.S;
-  const items = [];
-  for (const g of m.vis) {
-    const slots = [];
-    if (g.state === 'show') { for (const x of g.nodes) slots.push({ node: x }); if (g.rest > 0) slots.push({ chip: g, kind: 'rest' }); }
-    else if (g.total > 0) slots.push({ chip: g, kind: 'count' });
-    if (slots.length) items.push({ g, slots });
-  }
-  const T = items.reduce((a, it) => a + it.slots.length, 0) || 1;
-  const nw = narrow();
-  const R1 = nw ? 150 : 230;
-  const pos = new Map();
-  const nodes = [], edges = [];
-  const f = m.nodes.get(S.focus);
-  const fl = look(f.cls);
-  nodes.push({ id: S.focus, label: disp(f).t, tag: f.clsName, sub: m.f.sub, x: 0, y: 0, r: nw ? 22 : 28, big: true, color: fl.color, shape: 'circle' });
-  pos.set(S.focus, [0, 0, -Math.PI / 2]);
-  let a0 = -Math.PI / 2 - (Math.PI * 2 / T) * 0.5 * (items[0] ? Math.min(items[0].slots.length, 1) : 0);
-  for (const it of items) {
-    const span = (it.slots.length / T) * Math.PI * 2;
-    it.slots.forEach((s, i) => {
-      const th = a0 + span * ((i + 0.5) / it.slots.length);
-      const stag = it.slots.length > 4 && i % 2 ? 46 : 0;
-      const r = (s.chip ? R1 + 40 : R1 + stag) * (T <= 3 ? 0.8 : 1);
-      const x = Math.cos(th) * r, y = Math.sin(th) * r;
-      if (s.node) {
-        const l = look(s.node.cls);
-        nodes.push({ id: s.node.iri, label: disp(s.node).t, tag: s.node.clsName, cls: s.node.cls, x, y, r: 9, color: l.color, shape: l.shape });
-        pos.set(s.node.iri, [x, y, th]);
-      } else {
-        const g = s.chip;
-        const id = 'chip:' + g.key;
-        const l = look(g.cls);
-        nodes.push({ id, chip: s.kind === 'rest' ? '+' + n(g.rest) : n(g.total), chip2: s.kind === 'rest' ? g.clsName : `${local(g.pq)}${g.clsName ? ' · ' + g.clsName : ''}`, chip3: s.kind === 'rest' ? '' : local(g.pq), dash: s.kind === 'count', x, y, r: 10, color: l.color, key: g.key });
-        edges.push({ s: S.focus, t: id, dash: s.kind === 'count' });
-      }
-    });
-    a0 += span;
-  }
-  const byParent = new Map();
-  for (const ex of m.extra) { if (!byParent.has(ex.parent)) byParent.set(ex.parent, []); byParent.get(ex.parent).push(...ex.nodes); }
-  const place = (parent) => {
-    const kids = byParent.get(parent) || [];
-    const pp = pos.get(parent);
-    if (!pp || !kids.length) return;
-    const [px, py] = pp;
-    const th = parent === S.focus ? 0 : Math.atan2(py, px);
-    const spread = Math.min(1.2, 0.22 * kids.length);
-    const r = nw ? 90 : 130;
-    kids.forEach((k, i) => {
-      if (pos.has(k.iri)) return;
-      const a = th + (kids.length === 1 ? 0 : -spread / 2 + spread * (i / (kids.length - 1)));
-      const x = px + Math.cos(a) * r, y = py + Math.sin(a) * r;
-      const l = look(k.cls);
-      nodes.push({ id: k.iri, label: disp(k).t, tag: k.clsName, cls: k.cls, x, y, r: 7, color: l.color, shape: l.shape });
-      pos.set(k.iri, [x, y, a]);
-    });
-    kids.forEach((k) => place(k.iri));
-  };
-  for (const [k] of pos) if (k !== S.focus) place(k);
-  place(S.focus);
-  const firstOf = new Map();
-  for (const it of items) if (it.g.state === 'show' && it.g.nodes.length) firstOf.set(it.g.key, it.g.nodes[Math.floor((it.g.nodes.length - 1) / 2)].iri);
-  for (const e of m.edges) {
-    if (!pos.has(e.s) || !pos.has(e.t)) continue;
-    const mid = !e.hop && firstOf.get(e.key);
-    const g = m.groups.find((x) => x.key === e.key);
-    const lab = mid && (e.s === mid || e.t === mid) ? `${e.pq}${g && g.total > 1 ? ' ×' + n(g.total) : ''}` : (e.hop && V.S.exp.length && e.hop > 1 && !V.S.hops ? e.pq : '');
-    edges.push({ s: e.s, t: e.t, label: lab });
-  }
-  return { nodes, edges };
-}
-
-function drawA(m) {
-  const host = $('#gvstage');
-  const d = layoutA(m);
-  const cy = V.carry, hd = V.hold;
-  V.carry = null;
-  let anim = null, view = V.view;
-  if (hd && hd.pos[V.S.focus]) {
-    anim = holdA(d, hd);
-    view = hd.view;
-  } else if (cy && cy.to === V.S.focus && cy.pos[cy.to] && !V.view) {
-    const U = cy.pos[cy.to], O = cy.pos[cy.from], pf = d.nodes.find((x) => x.id === cy.from);
-    const rot = O && pf && (pf.x || pf.y) ? Math.atan2(O[1] - U[1], O[0] - U[0]) - Math.atan2(pf.y, pf.x) : 0;
-    const c = Math.cos(rot), s = Math.sin(rot);
-    const from = {};
-    for (const p of d.nodes) {
-      const x = p.x, y = p.y;
-      p.x = U[0] + x * c - y * s;
-      p.y = U[1] + x * s + y * c;
-      const o = !p.chip && cy.pos[p.id];
-      if (o) { p.x = o[0]; p.y = o[1]; from[p.id] = o; } else from[p.id] = U;
-    }
-    anim = { from, dur: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450 };
-    view = cy.view;
-  }
-  const fin = Object.fromEntries(d.nodes.filter((x) => !x.die).map((x) => [x.id, [x.x, x.y]]));
-  V.amem = anim && anim.hold && V.amem && V.amem.focus === V.S.focus ? { focus: V.S.focus, pos: Object.assign(V.amem.pos, fin) } : { focus: V.S.focus, pos: fin };
-  const box = document.createElement('div');
-  box.className = 'gv-qg';
-  host.prepend(box);
-  V.qg = QuadraGraph.mount(box, { nodes: d.nodes, edges: d.edges, groups: [] }, {
-    fixed: true, flat: true, controls: false, keepLabels: true, sel: V.S.sel, view, anim, labelColor: true, allEdgeLabels: true, halo: narrow() ? '--bg' : '--panel',
-    onSelect: (id) => { if (!id) return; if (id.startsWith('chip:')) { const g = m.groups.find((x) => x.key === id.slice(5)); if (g) more(g); return; } focusOn(id); },
-  });
-  V.view = null;
-  V.animP = null;
-  if (V.qg.anim) { host.dataset.anim = ''; V.animP = V.qg.anim.then(() => { V.animP = null; delete host.dataset.anim; }); }
-  const drawn = d.nodes.filter((x) => !x.chip && !x.die && x.id !== V.S.focus).length;
-  V.drawn = drawn;
-  countText();
-}
-
-function holdA(d, hd) {
-  const S = V.S, cur = hd.pos, mem = V.amem && V.amem.focus === S.focus ? V.amem.pos : {};
-  const F = cur[S.focus], f0 = d.nodes.find((x) => x.id === S.focus) || { x: 0, y: 0 };
-  const at = new Map(), from = {}, born = {};
-  const ids = new Set(d.nodes.map((x) => x.id));
-  const old = hd.snap.nodes.filter((x) => !ids.has(x.id));
-  for (const p of d.nodes) { const o = cur[p.id]; if (o) { p.x = o[0]; p.y = o[1]; at.set(p.id, o); from[p.id] = o; } }
-  const nb = new Map();
-  const link = (a, b) => { if (!nb.has(a)) nb.set(a, []); nb.get(a).push(b); };
-  for (const e of d.edges) { link(e.s, e.t); link(e.t, e.s); }
-  const free = (x, y, r) => { for (const [a, b] of at.values()) if ((a - x) ** 2 + (b - y) ** 2 < r * r) return false; return true; };
-  for (const p of d.nodes) {
-    if (cur[p.id]) continue;
-    const fx = p.x - f0.x, fy = p.y - f0.y, m = mem[p.id], R0 = p.chip ? 40 : 26;
-    if (m && free(m[0], m[1], 14)) { p.x = m[0]; p.y = m[1]; }
-    else {
-      const q = (nb.get(p.id) || []).find((u) => at.has(u)) || S.focus;
-      const Q = at.get(q) || F;
-      let a, r;
-      if (q === S.focus) { a = Math.atan2(fy, fx); r = Math.hypot(fx, fy) || 230; }
-      else { a = Math.atan2(Q[1] - F[1], Q[0] - F[0]); r = 120; }
-      let x = Q[0] + Math.cos(a) * r, y = Q[1] + Math.sin(a) * r;
-      search: for (let ring = 0; ring < 6; ring++) for (let i = 0; i < 24; i++) {
-        const t = a + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 0.13, rr = r + ring * 34;
-        const xx = Q[0] + Math.cos(t) * rr, yy = Q[1] + Math.sin(t) * rr;
-        if (free(xx, yy, R0)) { x = xx; y = yy; break search; }
-      }
-      p.x = x; p.y = y;
-    }
-    at.set(p.id, [p.x, p.y]);
-    from[p.id] = [p.x, p.y];
-    born[p.id] = 1;
-  }
-  for (const x of old) {
-    const g = Object.assign({}, x);
-    g.die = true;
-    from[g.id] = [g.x, g.y];
-    d.nodes.push(g);
-  }
-  const all = new Set(d.nodes.map((x) => x.id));
-  const seen = new Set(d.edges.map((e) => e.s + ' ' + e.t));
-  for (const e of hd.snap.edges) {
-    if (seen.has(e.s + ' ' + e.t) || !all.has(e.s) || !all.has(e.t)) continue;
-    seen.add(e.s + ' ' + e.t);
-    d.edges.push({ s: e.s, t: e.t, label: e.label, dash: e.dash, die: true });
-  }
-  return { from, born, hold: true, dur: motion() };
-}
-
 function holdCols(tc) {
   const h = $('#gvcols');
   if (!h) return;
@@ -1453,8 +1221,7 @@ function holdCols(tc) {
 function countText() {
   const el = $('#gvcnt');
   if (!el) return;
-  const word = V.S.mode === 'b' ? 'drawn' : 'nodes';
-  el.innerHTML = `<b>${n(V.drawn)}</b> of ${hopText(V.S.hops)} ${word}`;
+  el.innerHTML = `<b>${n(V.drawn)}</b> of ${hopText(V.S.hops)} drawn`;
 }
 
 async function hopChips() {
@@ -1919,7 +1686,7 @@ function drawCols(cols) {
       const next = cols[i + 1];
       const max = Math.max(1, ...f.groups.map((g) => g.n));
       const sec = (dir, lab) => {
-        const gs = f.groups.filter((g) => g.dir === dir && (S.dir === 'both' || S.dir === dir));
+        const gs = f.groups.filter((g) => g.dir === dir);
         if (!gs.length) return '';
         return `<div class="gv-cgl">${lab}</div>${gs.map((g) => { const l = look(g.cls); const on = next && next.c.key === g.key; return `<button class="gv-cg${on ? ' on' : ''}" data-col="${i}" data-key="${esc(g.key)}" title="${esc(g.pq)}"><span class="r"><span class="nm mono">${esc(g.pq)}</span><span class="n mono">${n(g.n)}</span></span><i class="gv-meter"><b style="--c:var(${l.color});width:${Math.max(3, Math.round(100 * g.n / max))}%"></b></i></button>`; }).join('')}`;
       };
@@ -2077,10 +1844,10 @@ async function drawPanel() {
     const pv = e.target.closest('[data-pv]');
     if (pv) { const k = pv.closest('.kv'); const on = k.classList.toggle('open'); pv.textContent = on ? 'Less' : 'More'; done(); return; }
     if (e.target.closest('[data-handle]')) { V.sheetFull = !V.sheetFull; host.classList.toggle('full', V.sheetFull); done(); return; }
-    if (e.target.closest('[data-close]')) { S.sel = null; save(); host.hidden = true; if (V.qg) V.qg.select(null); $$('.gv-ring [data-id]').forEach((g) => g.classList.remove('sel')); const rl = $('#gvrail'); if (rl) rl.classList.remove('hidden'); done(); return; }
+    if (e.target.closest('[data-close]')) { S.sel = null; save(); host.hidden = true; $$('.gv-ring [data-id]').forEach((g) => g.classList.remove('sel')); const rl = $('#gvrail'); if (rl) rl.classList.remove('hidden'); done(); return; }
     const ek = e.target.closest('[data-ek]');
     if (ek) {
-      if (isF && S.mode !== 'c') { const g = V.model.groups.find((x) => x.key === ek.dataset.ek); S.pred[g.key] = g.state === 'show' ? (g.n > DENSE ? 'count' : 'off') : 'show'; if (S.dir !== 'both' && g.dir !== S.dir) S.dir = 'both'; save(); render(); return; }
+      if (isF && S.mode !== 'c') { const g = V.model.groups.find((x) => x.key === ek.dataset.ek); S.pred[g.key] = g.state === 'show' ? (g.n > DENSE ? 'count' : 'off') : 'show'; save(); render(); return; }
       expand(u, ek.dataset.ek);
       return;
     }
