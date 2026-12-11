@@ -6513,20 +6513,75 @@ async function gsi_schema(browser, G, theme, w, h, want) {
     await gv_do(pg, () => pg.click("#gvichips [data-fx='0']"));
     s = await si();
     check(s.total === want.nt && !s.f.length, `${tag}: removing the chip clears the filter ${s.total}`);
-    const row = s.rows[1];
-    await gv_do(pg, () => pg.click(`[data-irow='${row}']`));
-    const acts = await pg.$$eval(`[data-irow='${row}'] button`, "els => els.map((e) => e.textContent)");
-    check(eq(acts, ["Focus"]), `${tag}: a selected row offers only Focus ${pyrepr(acts)}`);
-    const fit = await pg.evaluate(GV_FIT_JS);
-    check(fit.sw <= fit.w && !truthy(fit.over), `${tag}: nothing overflows ${pyrepr(fit)}`);
+    if (nw) {
+      await pg.click("#gvichips [data-fp='']");
+      await gv_do(pg, () => pg.click(`.gv-fm [data-fpp='${GSI_A}']`));
+    } else {
+      await gv_do(pg, () => pg.click(`#gvichips [data-fp='${GSI_A}']`));
+    }
+    await gv_do(pg, () => pg.click(".gv-fm [data-fv='0']"));
+    await gv_do(pg, () => pg.fill("[data-ifilter]", "T-1"));
+    if (!nw) await gv_do(pg, () => pg.click("#gvift [data-isort]"));
+    await gv_do(pg, () => pg.click("#gvift [data-ipg='1']"));
+    const L0 = await si();
+    const row = L0.rows[30];
+    const top0 = await pg.$eval(`[data-irow='${row}']`, "e => { e.scrollIntoView({ block: 'center' }); return document.querySelector('#gvitab').scrollTop; }");
+    const lsnap = async () => ({ page: (await si()).page, sort: (await si()).sort, f: (await si()).f, text: (await si()).text, rows: (await si()).rows, top: await pg.$eval("#gvitab", "e => e.scrollTop"), on: await pg.$$eval("#gvitab .gv-ir.on", "els => els.map((e) => e.dataset.irow)"), inp: await pg.inputValue("[data-ifilter]"), chips: await pg.$$eval("#gvichips .gv-fch.on", "els => els.map((e) => e.textContent)"), foot: await pg.innerText("#gvift") });
+    check(L0.page === 1 && L0.f.length === 1 && L0.text === "T-1" && L0.sort === (nw ? "deg" : "id") && top0 > 0, `${tag}: the list is filtered, sorted, paged and scrolled before opening a row ${pyrepr([L0.page, L0.f, L0.text, L0.sort, top0])}`);
+    const fit0 = await pg.evaluate(GV_FIT_JS);
+    check(fit0.sw <= fit0.w && !truthy(fit0.over), `${tag}: nothing overflows ${pyrepr(fit0)}`);
     await pg.screenshot({ path: path.join(SHOTS, "gvsi", `schema-${w}-${theme}.png`) });
     if (w === 1440) {
       const res = await pg.evaluate(WB_CONTRAST_JS);
       check(res.n > 0 && !truthy(res.fails), `${tag}: text meets WCAG AA ${pyrepr(res.fails.slice(0, 4))}`);
     }
-    await gv_do(pg, () => pg.click(`[data-irow='${row}'] [data-ifocus]`));
+    const before = { ...(await lsnap()), on: [row] };
+    await gv_do(pg, () => pg.click(`[data-irow='${row}'] .id`));
+    s = await si();
+    const DET_JS = "() => { const p = document.querySelector('#gvpanel').getBoundingClientRect(), d = document.querySelector('.gv-ids'), r = d.getBoundingClientRect(), h = document.querySelector('.gv-idh'); return { id: d.querySelector('.gv-idhd .t').textContent, iri: d.querySelector('.gv-idhd .q').textContent, kinds: [...d.querySelectorAll('.gv-idc')].map((e) => e.dataset.cls), btns: [...h.querySelectorAll('button')].map((e) => e.textContent.trim()), props: d.querySelectorAll('.gv-kvr').length, list: !!document.querySelector('#gvitab'), inside: r.top >= p.top - 1 && r.bottom <= p.bottom + 1 && r.left >= p.left - 1 && r.right <= p.right + 1, scroll: d.scrollHeight > d.clientHeight + 1, oy: getComputedStyle(d).overflowY }; }";
+    let D = await pg.evaluate(DET_JS);
+    const node = await j(await G.c.get("/api/graph/node", { params: { iri: row } }));
+    const want0 = Object.fromEntries(node.groups.map((g) => [g.dir + " " + g.p.iri, g.n]));
+    check(eq(s.det, [row]) && !D.list && D.iri === row && D.id === row.split("/").pop() && D.kinds.includes(GSI_T) && eq(D.btns, ["Back", "Focus"]) && D.inside && D.oy === "auto", `${tag}: a row opens its detail in the pane with Back and Focus ${pyrepr([s.det, D])}`);
+    check(eq(Object.fromEntries(s.dgroups.map((g) => [g.key, g.n])), want0), `${tag}: the detail lists the links grouped by predicate ${pyrepr(s.dgroups.map((g) => [g.key, g.n]))}`);
+    const AFO = "out " + GSI_A, AFI = "in " + GSI_A;
+    check(s.dgroups.find((g) => g.key === AFO)?.rows.includes(GV_F), `${tag}: the open group lists its linked items ${pyrepr(s.dgroups.find((g) => g.key === AFO))}`);
+    await gv_do(pg, () => pg.click(`.gv-ids [data-dk='${AFO}'] [data-dgo='${GV_F}']`));
+    s = await si();
+    D = await pg.evaluate(DET_JS);
+    check(eq(s.det, [row, GV_F]) && D.iri === GV_F && eq(Object.fromEntries(s.dgroups.map((g) => [g.key, g.n])), GV_HOOD), `${tag}: a linked item opens its own detail in the pane ${pyrepr([s.det, s.dgroups.map((g) => [g.key, g.n])])}`);
+    let ga = s.dgroups.find((g) => g.key === AFI);
+    const ft0 = await pg.innerText(`.gv-ids [data-dk='${AFI}'] .gv-dgft`);
+    check(ga.open && ga.rows.length === 20 && ga.total === GV_TICKETS && ft0.includes(`1–20 of ${n_(GV_TICKETS)}`) && D.scroll && D.inside, `${tag}: a group of ${n_(GV_TICKETS)} links shows a page of 20 and the detail scrolls inside the pane ${pyrepr([ga.rows.length, ga.total, ft0, D.scroll])}`);
+    await gv_do(pg, () => pg.$eval(`.gv-ids [data-dk='${AFI}'] [data-dpg='1']`, "e => e.click()"));
+    s = await si();
+    const ga1 = s.dgroups.find((g) => g.key === AFI);
+    check(ga1.page === 1 && ga1.rows.length === 20 && !ga1.rows.some((x) => ga.rows.includes(x)) && (await pg.innerText(`.gv-ids [data-dk='${AFI}'] .gv-dgft`)).includes("21–40"), `${tag}: the group pager moves to the next 20 links ${pyrepr(ga1.rows.slice(0, 2))}`);
+    await pg.fill(`.gv-ids [data-dtx='${AFI}']`, "T-1100");
+    await pg.waitForFunction(`() => ((window.__gv.si.dgroups || []).find((g) => g.key === '${AFI}') || {}).total === 1`);
+    await gv_wait(pg, -1);
+    s = await si();
+    check(eq(s.dgroups.find((g) => g.key === AFI).rows, [GV_M + "ticket/T-1100"]), `${tag}: the group filter searches on the server ${pyrepr(s.dgroups.find((g) => g.key === AFI).rows)}`);
+    await gv_do(pg, () => pg.fill(`.gv-ids [data-dtx='${AFI}']`, ""));
+    await pg.$eval(".gv-ids", "e => { e.scrollTop = 0; }");
+    const fit1 = await pg.evaluate(GV_FIT_JS);
+    check(fit1.sw <= fit1.w && !truthy(fit1.over), `${tag}: the detail does not overflow ${pyrepr(fit1)}`);
+    await pg.screenshot({ path: path.join(SHOTS, "gvsi", `detail-${w}-${theme}.png`) });
+    if (w === 1440) {
+      const res = await pg.evaluate(WB_CONTRAST_JS);
+      check(res.n > 0 && !truthy(res.fails), `${tag}: the detail meets WCAG AA ${pyrepr(res.fails.slice(0, 4))}`);
+    }
+    await gv_do(pg, () => pg.click(".gv-idh [data-iback]"));
+    s = await si();
+    D = await pg.evaluate(DET_JS);
+    check(eq(s.det, [row]) && D.iri === row, `${tag}: Back walks to the previous detail ${pyrepr(s.det)}`);
+    await gv_do(pg, () => pg.click(".gv-idh [data-iback]"));
+    const after = await lsnap();
+    check(eq(after, before), `${tag}: Back returns to the list as it was ${pyrepr([before, after].map((x) => [x.page, x.sort, x.f, x.text, x.top, x.on, x.inp, x.chips, x.rows.length]))}`);
+    await gv_do(pg, () => pg.click(`[data-irow='${row}'] .id`));
+    await gv_do(pg, () => pg.click(".gv-idh [data-ifocus]"));
     st = await gv_st(pg);
-    check(st.mode === "i" && st.focus === row && pg.url().includes("mode=i"), `${tag}: Focus opens Instance mode on the row ${st.mode} ${st.focus}`);
+    check(st.mode === "i" && st.focus === row && pg.url().includes("mode=i"), `${tag}: Focus in the detail opens Instance mode on the item ${st.mode} ${st.focus}`);
     await pg.goBack();
     await gv_wait(pg, -1);
     st = await gv_st(pg);

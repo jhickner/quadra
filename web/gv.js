@@ -533,7 +533,7 @@ function bindTop() {
       }
       const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
       if (e.altKey && !typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); if (e.key === 'ArrowLeft') history.back(); else history.forward(); return; }
-      if (e.key === 'Enter' && !typing && !e.altKey && V.S.mode === 's' && V.sc && V.sc.sel && !(e.target.closest && e.target.closest('button, a'))) { e.preventDefault(); toInst(V.sc.sel); return; }
+      if (e.key === 'Enter' && !typing && !e.altKey && V.S.mode === 's' && scCur() && !(e.target.closest && e.target.closest('button, a'))) { e.preventDefault(); toInst(scCur()); return; }
       if (e.key === 'Enter' && !typing && !e.altKey && !isSI() && !(e.target.closest && e.target.closest('button, a, [data-rz]'))) { const u = V.S.sel; if (u && u !== V.S.focus && !u.startsWith('chip:')) { e.preventDefault(); setFocus(u); return; } }
       if (e.key === 'Escape') { closeMenu(); if (V.tp && V.tp.open) tpToggle(false); const r = V.el.querySelector('.gv-res.drop'); if (r) r.classList.add('hidden'); }
     });
@@ -584,7 +584,7 @@ function modeTabs() {
 }
 function setMode(m) {
   if (m === V.S.mode) return;
-  if (m === 'i' && V.S.mode === 's' && V.sc && V.sc.sel) { toInst(V.sc.sel); return; }
+  if (m === 'i' && V.S.mode === 's' && scCur()) { toInst(scCur()); return; }
   if (m === 's') V.wantCls = true;
   V.S.mode = m;
   save();
@@ -1876,10 +1876,11 @@ const isSI = () => V.S.mode === 's' || V.S.mode === 'i';
 const idOf = (u) => local(qname(u));
 function schema(u) { return memo0('schema ' + u, () => gq('schema', { iri: u })); }
 function scS() {
-  if (!V.sc) V.sc = { tab: 'inst', cls: null, text: '', sort: 'deg', page: 0, f: [], sel: null, cols: { title: true, out: true, in: true }, facets: null, sheet: true };
-  if (V.sc.cls !== V.S.focus) Object.assign(V.sc, { cls: V.S.focus, text: '', page: 0, f: [], sel: null, facets: null });
+  if (!V.sc) V.sc = { tab: 'inst', cls: null, text: '', sort: 'deg', page: 0, f: [], sel: null, cols: { title: true, out: true, in: true }, facets: null, sheet: true, det: [], top: 0 };
+  if (V.sc.cls !== V.S.focus) Object.assign(V.sc, { cls: V.S.focus, text: '', page: 0, f: [], sel: null, facets: null, det: [], top: 0 });
   return V.sc;
 }
+function scCur() { const s = V.sc; return s ? (s.det && s.det.length ? s.det[s.det.length - 1].iri : s.sel) : null; }
 function igS() {
   if (!V.ig || V.ig.iri !== V.S.focus) V.ig = { iri: V.S.focus, open: {}, pg: {}, tx: {} };
   return V.ig;
@@ -2152,6 +2153,7 @@ function drawSPanel(sc, cls) {
     b.querySelector('[data-sq]').addEventListener('click', () => toWorkbench('Instances of ' + qname(sc.iri), `SELECT ?instance\nWHERE {\n  ?instance a ${iri(sc.iri)} .\n}\nLIMIT 100`));
     return Promise.resolve();
   }
+  if (s.det.length) return drawIDet(sc, cls);
   b.innerHTML = `<div class="gv-ibar"><label class="gv-ifl">${IC.search(12)}<input placeholder="${nw ? 'Filter' : 'Filter by ID or title'}" value="${esc(s.text)}" autocomplete="off" spellcheck="false" aria-label="Filter instances" data-ifilter></label>${nw ? '' : '<button class="gv-ob" data-icols>Columns</button>'}</div><div class="gv-ichips" id="gvichips"></div><div class="gv-itab" id="gvitab"></div><div class="gv-ift" id="gvift"></div>`;
   const inp = b.querySelector('[data-ifilter]');
   let t = null;
@@ -2166,12 +2168,97 @@ function drawSPanel(sc, cls) {
     const pg = e.target.closest('[data-ipg]');
     if (pg && !pg.disabled) { s.page = Math.max(0, s.page + +pg.dataset.ipg); s.sel = null; loadInsts(sc).then(done, done); return; }
     if (e.target.closest('[data-isort]')) { s.sort = s.sort === 'deg' ? 'id' : 'deg'; s.page = 0; loadInsts(sc).then(done, done); return; }
-    const fo = e.target.closest('[data-ifocus]');
-    if (fo) { toInst(fo.dataset.ifocus); return; }
     const r = e.target.closest('[data-irow]');
-    if (r) { s.sel = s.sel === r.dataset.irow ? null : r.dataset.irow; drawInsts(sc); done(); }
+    if (r) { const it = $('#gvitab'); s.sel = r.dataset.irow; s.top = it ? it.scrollTop : 0; s.det = [{ iri: s.sel, open: {}, pg: {}, tx: {}, top: 0 }]; drawSPanel(sc, cls).then(done, done); }
   });
-  return loadInsts(sc);
+  const top = s.top;
+  s.top = 0;
+  return loadInsts(sc).then(() => { const it = $('#gvitab'); if (it && top) it.scrollTop = top; });
+}
+
+const DPAGE = 20;
+function detNb(u, g, pg, tx) {
+  return memo0(`dnb ${u} ${g.key} ${pg} ${tx}`, async () => {
+    const r = await gq('nb', { iri: u, p: g.p, dir: g.dir, off: pg * DPAGE, size: DPAGE, sort: 'name', text: tx });
+    return { rows: nbRows(r).map((x) => rowNode(x.x, x.cls, { label: x.x.label || null })), total: r.total, capped: !!r.capped };
+  });
+}
+function detTitle(f) {
+  const id = idOf(f.iri);
+  if (f.label && f.label !== id) return f.label;
+  const t = f.props.find(([k]) => /^(title|summary|subject|headline|name)$/i.test(local(k)));
+  return t ? t[1] : f.sub;
+}
+async function drawIDet(sc, cls) {
+  const s = scS(), b = $('#gvsbody'), e = s.det[s.det.length - 1], u = e.iri;
+  const old = b.querySelector('.gv-ids');
+  const keep = old && old.dataset.iri === u ? old.scrollTop : null;
+  const seq = (s.dseq = (s.dseq || 0) + 1);
+  if (!old || old.dataset.iri !== u) b.innerHTML = `<div class="gv-idt"><div class="gv-idh"><button class="gv-ob gv-idb" data-iback>${IC.prev}<span>Back</span></button><span class="gv-dsp"></span><button class="gv-btn pri sm" data-ifocus="${esc(u)}">Focus</button></div><div class="gv-ids" data-iri="${esc(u)}"></div></div>`;
+  siPend(b, true);
+  b.onclick = (ev) => detClick(ev, sc, cls);
+  b.oninput = (ev) => detInput(ev, sc, cls);
+  let f, lists;
+  try {
+    f = await info(u);
+    const groups = f.groups.filter((g) => g.dir === 'out').concat(f.groups.filter((g) => g.dir === 'in'));
+    groups.forEach((g, i) => { if (e.open[g.key] === undefined) e.open[g.key] = i < 5; });
+    lists = await settled(groups.map((g) => (e.open[g.key] ? detNb(u, g, e.pg[g.key] || 0, e.tx[g.key] || '') : Promise.resolve(null))), (i, er) => ({ rows: [], total: groups[i].n, err: (er && er.message) || String(er) }));
+    f = Object.assign({}, f, { groups });
+  } catch (er) {
+    if (seq !== s.dseq || !b.isConnected) return;
+    siPend(b, false);
+    b.querySelector('.gv-ids').innerHTML = `<div class="wb-err mono">${esc(er.message || String(er))}</div>`;
+    return;
+  }
+  if (seq !== s.dseq || !b.isConnected) return;
+  siPend(b, false);
+  const ids = b.querySelector('.gv-ids');
+  const id = idOf(u), title = detTitle(f);
+  const kinds = f.cls.map((c) => `<button class="gv-idc" data-cls="${esc(c.iri)}">${swatch(c.iri)}<span>${esc(c.name)}</span></button>`).join('');
+  const grp = (g, i) => {
+    const l = lists[i], on = e.open[g.key], pg = e.pg[g.key] || 0, tx = e.tx[g.key] || '';
+    const head = `<button class="gv-dg" data-dgt="${esc(g.key)}" aria-expanded="${!!on}"><span class="a">${g.dir === 'in' ? '←' : '→'}</span><span class="p mono">${esc(g.pq)}</span>${g.cls ? swatch(g.cls) : ''}<span class="c">${esc(g.clsName || '')}</span><span class="n mono">${n(g.n)}</span><span class="ch">${on ? IC.down : IC.next}</span></button>`;
+    if (!on || !l) return `<div class="gv-dgr" data-dk="${esc(g.key)}">${head}</div>`;
+    const tot = l.total, a = tot ? pg * DPAGE + 1 : 0, z = pg * DPAGE + l.rows.length, big = g.n > DPAGE;
+    const rows = l.err ? `<div class="wb-err mono">${esc(l.err)}</div>` : l.rows.map((r) => { const d = disp(r); return `<button class="gv-dr" data-dgo="${esc(r.iri)}" title="${esc(r.iri)}">${swatch(r.cls)}<span class="nm${r.label ? '' : ' mono'}">${esc(d.t)}</span><span class="ty">${esc(r.clsName && r.clsName !== g.clsName ? r.clsName : '')}</span></button>`; }).join('') || '<div class="wb-none">0</div>';
+    const fl = big ? `<label class="gv-ibf gv-dgf">${IC.search(11)}<input placeholder="Filter" value="${esc(tx)}" aria-label="Filter ${esc(g.pq)}" autocomplete="off" spellcheck="false" data-dtx="${esc(g.key)}"></label>` : '';
+    const ft = big ? `<div class="gv-dgft"><span class="mono">${n(a)}–${n(z)} of ${n(tot)}${l.capped ? '+' : ''}</span><span class="gv-pgs"><button class="wb-pg step" data-dpg="-1" data-dk2="${esc(g.key)}" ${pg <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-dpg="1" data-dk2="${esc(g.key)}" ${z >= tot ? 'disabled' : ''} aria-label="Next page">›</button></span></div>` : '';
+    return `<div class="gv-dgr open" data-dk="${esc(g.key)}">${head}${fl}<div class="gv-dgl">${rows}</div>${ft}</div>`;
+  };
+  const outs = f.groups.map((g, i) => [g, i]).filter(([g]) => g.dir === 'out'), ins = f.groups.map((g, i) => [g, i]).filter(([g]) => g.dir === 'in');
+  const sec = (t, list) => list.length ? `<div class="gv-rsh"><span>${t}</span><span class="mono">${n(list.length)}</span></div>${list.map(([g, i]) => grp(g, i)).join('')}` : '';
+  ids.innerHTML = `<div class="gv-idhd"><div class="t mono">${esc(id)}</div>${title ? `<div class="s">${esc(title)}</div>` : ''}${kinds ? `<div class="gv-idks">${kinds}</div>` : ''}<div class="q mono">${esc(u)}</div></div>`
+    + (f.props.length ? `<div class="gv-rsh"><span>Properties</span><span class="mono">${n(f.props.length)}</span></div>${f.props.map(([k, v]) => `<div class="gv-kvr"><span class="p mono" title="${esc(k)}">${esc(local(k))}</span><span class="v">${esc(v)}</span></div>`).join('')}` : '')
+    + sec('Out', outs) + sec('In', ins);
+  ids.scrollTop = keep != null ? keep : e.top || 0;
+  if (s.refocus) { const i = ids.querySelector(`[data-dtx="${CSS.escape(s.refocus)}"]`); s.refocus = null; if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
+  V.sx = Object.assign(V.sx || {}, { tab: s.tab, sel: s.sel, det: s.det.map((x) => x.iri), dgroups: f.groups.map((g, i) => ({ key: g.key, n: g.n, open: !!e.open[g.key], page: e.pg[g.key] || 0, total: lists[i] ? lists[i].total : null, rows: lists[i] ? lists[i].rows.map((r) => r.iri) : [] })) });
+}
+function detClick(ev, sc, cls) {
+  const s = scS(), e = s.det[s.det.length - 1];
+  if (!e) return;
+  const ids = $('#gvsbody .gv-ids');
+  const redraw = () => drawSPanel(sc, cls).then(done, done);
+  if (ev.target.closest('[data-iback]')) { s.det.pop(); redraw(); return; }
+  const fo = ev.target.closest('[data-ifocus]');
+  if (fo) { toInst(fo.dataset.ifocus); return; }
+  const c = ev.target.closest('[data-cls]');
+  if (c) { setFocus(c.dataset.cls); return; }
+  const go = ev.target.closest('[data-dgo]');
+  if (go) { e.top = ids ? ids.scrollTop : 0; s.det.push({ iri: go.dataset.dgo, open: {}, pg: {}, tx: {}, top: 0 }); redraw(); return; }
+  const t = ev.target.closest('[data-dgt]');
+  if (t) { e.open[t.dataset.dgt] = !e.open[t.dataset.dgt]; drawIDet(sc, cls).then(done, done); return; }
+  const pg = ev.target.closest('[data-dpg]');
+  if (pg && !pg.disabled) { const k = pg.dataset.dk2; e.pg[k] = Math.max(0, (e.pg[k] || 0) + +pg.dataset.dpg); drawIDet(sc, cls).then(done, done); }
+}
+function detInput(ev, sc, cls) {
+  const i = ev.target.closest('[data-dtx]');
+  if (!i) return;
+  const s = scS(), e = s.det[s.det.length - 1], k = i.dataset.dtx;
+  clearTimeout(s.dtt);
+  siPend($('#gvsbody'), true);
+  s.dtt = setTimeout(() => { e.tx[k] = i.value.trim(); e.pg[k] = 0; s.refocus = k; drawIDet(sc, cls).then(done, done); }, 180);
 }
 
 async function loadInsts(sc) {
@@ -2207,15 +2294,15 @@ function drawInsts(sc) {
     const u = x.x.iri, id = idOf(u), lb = x.x.label && x.x.label !== id ? x.x.label : '';
     const title = x.title || lb;
     const on = s.sel === u;
-    if (nw) return `<div class="gv-ir${on ? ' on' : ''}" data-irow="${esc(u)}"><div class="l1"><span class="id mono">${esc(id)}</span><span class="d mono">${n(x.out + x.in)}</span></div>${title ? `<div class="tt">${esc(title)}</div>` : ''}${on ? `<button class="gv-btn pri wide" data-ifocus="${esc(u)}">Focus</button>` : ''}</div>`;
-    const io = C2.out || C2.in ? (on ? `<span class="fo"><button class="gv-btn pri sm" data-ifocus="${esc(u)}">Focus</button></span>` : `${C2.out ? `<span class="o mono">${n(x.out)}</span>` : ''}${C2.in ? `<span class="o mono">${n(x.in)}</span>` : ''}`) : (on ? `<span class="fo"><button class="gv-btn pri sm" data-ifocus="${esc(u)}">Focus</button></span>` : '');
+    if (nw) return `<div class="gv-ir${on ? ' on' : ''}" data-irow="${esc(u)}"><div class="l1"><span class="id mono">${esc(id)}</span><span class="d mono">${n(x.out + x.in)}</span></div>${title ? `<div class="tt">${esc(title)}</div>` : ''}</div>`;
+    const io = `${C2.out ? `<span class="o mono">${n(x.out)}</span>` : ''}${C2.in ? `<span class="o mono">${n(x.in)}</span>` : ''}`;
     return `<div class="gv-ir${on ? ' on' : ''}" data-irow="${esc(u)}" title="${esc(u)}"><span class="id mono">${esc(id)}</span>${C2.title ? `<span class="tt">${esc(title)}</span>` : '<span class="tt"></span>'}${io}</div>`;
   }).join('');
   const hdr = nw ? '' : `<div class="gv-ih"><span class="id">ID</span><span class="tt">${C2.title ? 'Title' : ''}</span>${C2.out ? '<span class="o">Out</span>' : ''}${C2.in ? '<span class="o">In</span>' : ''}</div>`;
   $('#gvitab').innerHTML = hdr + (rowsHtml || '<div class="wb-none">0</div>');
   const a = r.total ? r.off + 1 : 0, z = r.off + r.rows.length;
   $('#gvift').innerHTML = `<span class="mono">${n(a)}–${n(z)} of ${n(r.total)}${r.capped ? '+' : ''}</span><span class="gv-dsp"></span>${nw ? '' : `<span class="gv-sl">Sort</span><button class="gv-ob" data-isort>${s.sort === 'deg' ? 'Most linked' : 'ID'}</button>`}<span class="gv-pgs"><button class="wb-pg step" data-ipg="-1" ${s.page <= 0 ? 'disabled' : ''} aria-label="Previous page">‹</button><button class="wb-pg step" data-ipg="1" ${z >= r.total ? 'disabled' : ''} aria-label="Next page">›</button></span>`;
-  V.sx = Object.assign(V.sx || {}, { tab: s.tab, rows: r.rows.map((x) => x.x.iri), total: r.total, page: s.page, sel: s.sel, f: s.f.map((x) => x.p + ' ' + x.k), sort: s.sort });
+  V.sx = Object.assign(V.sx || {}, { tab: s.tab, rows: r.rows.map((x) => x.x.iri), total: r.total, page: s.page, sel: s.sel, f: s.f.map((x) => x.p + ' ' + x.k), sort: s.sort, text: s.text, det: [] });
 }
 
 function menuAt(anchor, cls) {
