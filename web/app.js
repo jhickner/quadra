@@ -142,7 +142,17 @@ function instQuery(iri) { return `SELECT ?instance ?g WHERE {\n  GRAPH ?g { ?ins
 function instHref(iri, label) { return '/query?' + new URLSearchParams({ text: instQuery(iri), name: 'Instances of ' + (label || iri.split(/[#/:]/).pop()), run: '1' }); }
 function redirHref(iri, label) { return '/query?' + new URLSearchParams({ text: `SELECT ?alias ?g WHERE {\n  GRAPH ?g { ?alias <http://purl.org/dc/terms/isReplacedBy> <${iri}> }\n}\nLIMIT 100`, name: 'Redirects to ' + (label || iri.split(/[#/:]/).pop()), run: '1' }); }
 function termHref(iri) { return '/term?iri=' + enc(iri) + vparam('&'); }
-function graphHref(iri) { return '/graph?iri=' + enc(iri) + '&sel=1' + vparam('&'); }
+function graphHref(iri, mode) { return '/graph?iri=' + enc(iri) + '&mode=' + mode + '&sel=1' + vparam('&'); }
+const GM_CLS = ['http://www.w3.org/2002/07/owl#Class', 'http://www.w3.org/2000/01/rdf-schema#Class'];
+const GM_VOCAB = /^http:\/\/www\.w3\.org\/(1999\/02\/22-rdf-syntax-ns|2000\/01\/rdf-schema|2002\/07\/owl)#/;
+function graphModes(t) {
+  if (t.has_instances || t.types.some((x) => GM_CLS.includes(x.iri))) return [['s', t.iri, 'Schema']];
+  const c = t.types.find((x) => !GM_VOCAB.test(x.iri));
+  return [['i', t.iri, 'Instance']].concat(c ? [['s', c.iri, 'Schema']] : []);
+}
+function graphJump(t, id, cls) {
+  return `<div class="gjump" id="${id}" role="group" aria-label="Graph"><span class="gl">Graph</span>${graphModes(t).map(([m, u, l]) => `<a class="btn ${cls}" data-gm="${m}" href="${graphHref(u, m)}" data-nav>${l}</a>`).join('')}</div>`;
+}
 function vparam(sep = '?') { const v = new URLSearchParams(location.search).get('v'); return v ? sep + 'v=' + enc(v) : ''; }
 function curV() { return new URLSearchParams(location.search).get('v') || ''; }
 function personName(id) { return id; }
@@ -565,6 +575,7 @@ async function preview(iri) {
     ${t.definition ? textBlock(t.definition, 'pv') : ''}
     <div class="kv">${plainFacts(t.facts).map((f) => `<div class="r"><span class="k">${esc(f.p.label || (f.p.qname || '').split(':').pop())}</span><span class="v">${valueHtml(f.value)}</span></div>`).join('')}
       <div class="r"><span class="k">Owner</span><span class="v">${esc(t.owner_label)}</span></div></div>
+    ${graphJump(t, 'pvgraph', '')}
     <div class="pv-foot"><a class="btn dark grow" href="${termHref(t.iri)}" data-nav>Open term</a>${t.has_instances ? `<a class="btn" id="pvinst" href="${instHref(t.iri, t.label)}" data-nav>Instances</a>` : ''}<button class="btn" id="pvwatch">${t.watching ? 'Watching' : 'Watch'}</button></div>`;
   bindFolds(el);
   $('#pvwatch', el).addEventListener('click', async () => { const w = await api('/api/watch', { body: { target: t.iri, on: !t.watching } }); t.watching = w.watching; $('#pvwatch', el).textContent = w.watching ? 'Watching' : 'Watch'; });
@@ -818,8 +829,7 @@ async function vTerm(view, p) {
     <div class="crumbs">${crumbs.map((c) => `<span>${esc(c)}</span><span class="sep">/</span>`).join('')}<b>${esc(t.label)}</b></div>
     <div class="th"><h1>${esc(t.label)}</h1><div class="chips">${t.types.slice(0, 2).map(typeChip).join('')}${statusChip(t.status, t.status_label)}</div>
       <div class="acts">${t.link ? openLink(t.link, 'btn md', 'open') : ''}${t.link && t.link.download ? dlLink(t.link.download, 'btn md', 'download') : ''}<button class="btn md" id="watch">${IC.eye}<span>${t.watching ? 'Watching' : 'Watch'}</span></button>
-      ${t.has_instances ? `<a class="btn md" id="instq" href="${instHref(t.iri, t.label)}" data-nav>Instances</a>` : ''}<a class="btn md" id="tgraph" href="${graphHref(t.iri)}" data-nav>Graph</a>
-      ${t.read_only ? '' : '<button class="btn md dark" id="edit">Edit as proposal</button>'}</div></div>
+      ${t.has_instances ? `<a class="btn md" id="instq" href="${instHref(t.iri, t.label)}" data-nav>Instances</a>` : ''}${graphJump(t, 'tgraph', 'md')}</div></div>
     <div class="tiri">${esc(t.iri)}</div>
     <div class="tabs">${TERM_TABS.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="tlay"><div class="tmain" id="tmain"></div>
@@ -870,7 +880,6 @@ async function vTerm(view, p) {
   };
   $$('[data-tab]', view).forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   $('#watch', view).addEventListener('click', async () => { const w = await api('/api/watch', { body: { target: t.iri, on: !t.watching } }); t.watching = w.watching; $('#watch span', view).textContent = w.watching ? 'Watching' : 'Watch'; });
-  if ($('#edit', view)) $('#edit', view).addEventListener('click', () => proposeSheet({ term: t }));
   const card = $('.cs-card', view);
   if (card) card.addEventListener('click', () => go('/approvals/' + card.dataset.cs));
   await termTab(view, t, tab, tab === 'facts' ? t.facts : null);
@@ -904,10 +913,10 @@ const GENERIC = {
   sparqlUpdate: ['SPARQL update', ['update']],
 };
 
-function proposeSheet({ term, action, params }) {
+function proposeSheet({ action, params }) {
   const acts = Object.entries(GENERIC).map(([k, [l, f]]) => [k, l, f]);
   for (const [k, a] of Object.entries(S.inst.actions)) acts.push([k, a.label, Object.keys(a.params)]);
-  const def = action || (term ? 'setValue' : 'createTerm');
+  const def = action || 'createTerm';
   const bg = sheet('Propose', `
     <div class="fld"><label>Action</label><select id="pa">${acts.map(([k, l]) => `<option value="${k}" ${k === def ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
     <div id="pf" class="stack"></div><div class="fld"><label>Title</label><input id="pt"></div><div class="fld"><label>Note</label><input id="pn"></div><div id="pv" class="stack"></div>`,
@@ -915,7 +924,6 @@ function proposeSheet({ term, action, params }) {
   const fields = () => acts.find((a) => a[0] === $('#pa', bg).value)[2];
   const draw = () => {
     const vals = Object.assign({}, params || {});
-    if (term) { vals.term = vals.term || term.iri; vals.requirement = vals.requirement || term.iri; }
     $('#pf', bg).innerHTML = fields().map((f) => {
       if (f === 'update') return `<div class="fld"><label>SPARQL Update</label><textarea data-p="update">${esc(vals.update || '')}</textarea></div>`;
       if (f === 'status') return `<div class="fld"><label>Status</label><select data-p="status">${Object.entries(S.inst.statuses).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></div>`;

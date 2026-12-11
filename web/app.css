@@ -236,6 +236,15 @@ option, optgroup { background-color: var(--panel); color: var(--text); }
 .kv .r { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-2); font-size: 12px; }
 .kv .k { width: 112px; flex-shrink: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .kv .v { flex: 1 1 0%; min-width: 0; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
+.gjump { display: inline-flex; align-items: stretch; }
+.gjump > * { border-radius: 0; margin-left: -1px; }
+.gjump > :first-child { border-radius: 8px 0 0 8px; margin-left: 0; }
+.gjump > :last-child { border-radius: 0 8px 8px 0; }
+.gjump .gl { display: inline-flex; align-items: center; padding: 0 12px; border: 1px solid var(--line); background: var(--side); color: var(--text-2); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.gjump .btn:hover, .gjump .btn:focus-visible { position: relative; z-index: 1; }
+.preview .gjump { display: flex; margin-top: auto; }
+.preview .gjump .btn { flex: 1 1 0%; height: 36px; }
+.preview .gjump + .pv-foot { margin-top: 0; }
 .pv-foot { margin-top: auto; display: flex; gap: 8px; }
 .pv-foot .btn { height: 36px; }
 

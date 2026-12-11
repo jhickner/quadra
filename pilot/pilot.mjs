@@ -1796,14 +1796,15 @@ async function g_ui(browser, base, A) {
   await wait_ready(pg, "term", s);
   check((await pg.locator("table.facts tbody tr").count()) >= 1, "ui 2A: consumers tab");
   await pg.screenshot({ path: path.join(SHOTS, "2A.png") });
-  await pg.click("#edit");
+  await pg.click("#propose");
   await pg.waitForSelector(".sheet");
   await pg.selectOption("#pa", "addValue");
+  await pg.fill("[data-p=term]", "https://example.org/fw/moda/rail-up-gating");
   await pg.fill("[data-p=property]", "http://www.w3.org/2004/02/skos/core#example");
   await pg.fill("[data-p=value]", "ui example");
   await pg.click("#pcheck");
   await pg.waitForSelector("#pv .diff .d.add");
-  check((await pg.innerText("#pv")).includes("ui example"), "ui 2A: edit as proposal checks edits");
+  check((await pg.innerText("#pv")).includes("ui example"), "ui 2A: proposal checks edits");
   s = await seq(pg);
   await pg.click("#psubmit");
   await wait_ready(pg, "approvals", s);
@@ -2879,16 +2880,17 @@ async function g_selects(browser, base) {
   const views = [["search", "/search", "search", null], ["approvals", "/approvals", "approvals", null], ["changesets", "/changesets", "changesets", null],
     ["query", "/query", "query", null], ["versions", "/versions", "versions", null], ["rules", "/rules", "rules", null],
     ["rule-edit", "/rules?sel=R-001&edit=1", "rules", "#rgrp"], ["audit", "/audit", "audit", null],
-    ["propose", "/term?iri=" + quote("https://example.org/fw/moda/rail-up-gating", ""), "term", "#edit"]];
+    ["propose", "/term?iri=" + quote("https://example.org/fw/moda/rail-up-gating", ""), "term", "#propose"]];
   const seen = new Set();
   for (const [w, h] of [[1440, 900], [390, 844]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
     await ctx.addCookies([{ name: "quadra_token", value: "dev-admin", url: base }]);
     const pg = await ctx.newPage();
     for (const [name, path_, ready, extra] of views) {
+      if (extra === "#propose" && w < 760) continue;
       await nav(pg, base, path_, ready);
-      if (extra === "#edit") {
-        await pg.click("#edit");
+      if (extra === "#propose") {
+        await pg.click("#propose");
         await pg.waitForSelector("#pa");
       } else if (truthy(extra)) {
         await pg.waitForSelector(extra);
@@ -3907,9 +3909,12 @@ async function g_teamui(T) {
     const errs = [];
     pg.on("pageerror", (e) => errs.push(e.message));
     await nav(pg, T.ce, "/term?iri=" + quote(CEO + "Ticket"), "term");
-    check((await pg.locator("#edit").count()) === 0 && (await pg.isVisible(".th h1")), "teamui: ontology class page offers no edit");
+    const gm = async () => await pg.$$eval("#tgraph [data-gm]", (els) => els.map((e) => [e.dataset.gm, new URL(e.href).searchParams.get("mode"), new URL(e.href).searchParams.get("iri")]));
+    let m = await gm();
+    check(eq(m, [["s", "s", CEO + "Ticket"]]) && (await pg.isVisible(".th h1")), `teamui: ontology class page jumps to the Schema graph ${pyrepr(m)}`);
     await nav(pg, T.ce, "/term?iri=" + quote(TK + "T-1001"), "term");
-    check((await pg.locator("#edit").count()) === 1, "teamui: ticket page keeps Edit as proposal");
+    m = await gm();
+    check(eq(m, [["i", "i", TK + "T-1001"], ["s", "s", CEO + "Ticket"]]), `teamui: ticket page jumps to its Instance graph or its class Schema ${pyrepr(m)}`);
     await pg.screenshot({ path: path.join(SHOTS, "teamui-ticket.png") });
     await nav(pg, T.ce, "/search?q=rail", "search");
     check((await pg.locator(".row").count()) >= 2, "teamui: search finds tickets");
@@ -4297,7 +4302,7 @@ async function g_wb_flow(browser, base, ce) {
 function wb_form_states(refs) {
   const term = "/term?iri=" + quote("https://example.org/data/ce/ticket/T-1001");
   return [["comment", term + "&tab=comments", "term", "#cmt"], ["review", `/approvals/${refs.cs}`, "approvals", "#cnote"],
-    ["propose", term, "term", "#edit"], ["rule", `/rules?sel=${refs.rule}&edit=1`, "rules", "#rgrp"],
+    ["propose", term, "term", "#propose"], ["rule", `/rules?sel=${refs.rule}&edit=1`, "rules", "#rgrp"],
     ["facets", "/search?q=rail", "search", "#q"], ["score", "/", "wb", "score"]];
 }
 
@@ -4395,8 +4400,9 @@ async function g_wb_sizes(browser, base, theme, w, h, refs) {
     }
     for (let [name, p, view, sel] of wb_form_states(refs)) {
       await nav(pg, base, p, view);
-      if (sel === "#edit") {
-        await pg.click("#edit");
+      if (sel === "#propose") {
+        if (w < 760) continue;
+        await pg.click("#propose");
         sel = "#pa";
       } else if (sel === "score") {
         if (w < 1240) {
@@ -7372,9 +7378,9 @@ async function g_gvterm(G) {
   const qs = (u) => parse_qs(new URL(u).search);
   const tq = (u, k = {}) => "/term?" + urlencode({ iri: u, ...k });
 
-  const to_graph = async (pg) => {
+  const to_graph = async (pg, mode = null) => {
     const s = await seq(pg);
-    await pg.click("#tgraph");
+    await pg.click(`#tgraph [data-gm]${mode ? `[data-gm=${mode}]` : ""}`);
     await wait_ready(pg, "gv", s);
     await pg.waitForFunction(GV_IDLE, undefined, { timeout: 30000 });
   };
@@ -7435,7 +7441,49 @@ async function g_gvterm(G) {
     }
   };
 
-  const res = await Promise.allSettled([kinds(), version()]);
+  const modes = async () => {
+    const [ctx, pg, errs] = await gvs_page(browser, G);
+    try {
+      const gm = async () => await pg.$$eval("#tgraph [data-gm]", (els) => els.map((e) => e.dataset.gm + " " + new URL(e.href).searchParams.get("iri")));
+      for (const [kind, u, want] of [["class", GS_HUB, ["s " + GS_HUB]], ["property", GS_RC, ["i " + GS_RC]], ["instance", tk, ["i " + tk, "s " + GS_HUB]]]) {
+        await nav(pg, G.base, tq(u), "term");
+        const got = await gm();
+        check(eq(got, want), `gvterm: ${kind} term page offers graph modes ${pyrepr(got)}`);
+        for (const x of want) {
+          const [m, at] = x.split(" ");
+          await nav(pg, G.base, tq(u), "term");
+          await to_graph(pg, m);
+          const st = await gv_st(pg);
+          const q = qs(pg.url());
+          const tabs = m === "s" ? await pg.$$eval(".gv-stabs [data-stab]", (els) => els.map((e) => e.dataset.stab)) : [];
+          check(eq(q.mode, [m]) && eq(q.iri, [at]) && st.mode === m && st.focus === at && (m !== "s" || eq(tabs, ["details", "inst"])),
+            `gvterm: ${kind} ${m === "s" ? "Schema" : "Instance"} opens mode ${m} at ${at} ${pg.url()} ${pyrepr(st.mode)} ${pyrepr(tabs)}`);
+          await pg.reload();
+          await wait_ready(pg, "gv", -1);
+          await pg.waitForFunction(GV_IDLE, undefined, { timeout: 30000 });
+          const st2 = await gv_st(pg);
+          check(st2.mode === m && st2.focus === at, `gvterm: ${kind} mode ${m} deep link survives reload ${pyrepr([st2.mode, st2.focus])}`);
+        }
+      }
+      await nav(pg, G.base, "/search?" + urlencode({ q: "T-00030", sel: tk }), "search");
+      await pg.waitForSelector("#pvgraph [data-gm]");
+      const pv = await pg.$$eval("#pvgraph [data-gm]", (els) => els.map((e) => e.dataset.gm));
+      check(eq(pv, ["i", "s"]), `gvterm: Terms preview offers the same graph modes ${pyrepr(pv)}`);
+      await pg.screenshot({ path: path.join(SHOTS, "gvterm-preview.png") });
+      await nav(pg, G.base, tq(tk), "term");
+      await pg.screenshot({ path: path.join(SHOTS, "gvterm-term.png") });
+      await pg.setViewportSize({ width: 390, height: 844 });
+      await nav(pg, G.base, tq(tk), "term");
+      const fit = await pg.evaluate("(() => { const b = document.querySelector('#tgraph').getBoundingClientRect(); return b.right <= innerWidth && document.scrollingElement.scrollWidth <= innerWidth; })()");
+      check(fit, "gvterm: phone term page graph modes fit the width");
+      await pg.screenshot({ path: path.join(SHOTS, "gvterm-term-390.png") });
+      check(!errs.length, `gvterm: modes no page errors ${pyrepr(errs.slice(0, 3))}`);
+    } finally {
+      await ctx.close();
+    }
+  };
+
+  const res = await Promise.allSettled([kinds(), version(), modes()]);
   for (const r of res) {
     if (r.status === "rejected") check(false, `gvterm raised ${errmsg(r.reason)}`);
   }
