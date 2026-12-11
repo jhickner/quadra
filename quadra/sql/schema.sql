@@ -459,7 +459,10 @@ drop table if exists auth_setup;
 drop table if exists cnt_g;
 create table if not exists cnt_cls (id serial primary key, key text not null unique);
 create table if not exists cnt_gc (g bigint primary key, c integer not null, n bigint not null);
-create table if not exists cnt_cs (id serial primary key, cs integer[] not null unique);
+create table if not exists cnt_cs (id serial primary key, cs integer[] not null);
+create or replace function cnt_cs_h(integer[]) returns uuid language sql immutable parallel safe as $$ select md5(array_to_string($1, ','))::uuid $$;
+alter table cnt_cs drop constraint if exists cnt_cs_cs_key;
+create unique index if not exists cnt_cs_h on cnt_cs (cnt_cs_h(cs));
 create table if not exists cnt_s (k smallint not null, x bigint not null, cs integer not null, n bigint not null, primary key (k, x, cs));
 create index if not exists cnt_s_cs on cnt_s (cs, k);
 create table if not exists cnt_all (k smallint not null, x bigint not null, n bigint not null, kind smallint not null default 1, lex text not null default '', primary key (k, x));
@@ -527,7 +530,7 @@ begin
   du as (insert into cnt_dup as u (s, p, o, c) select s, p, o, nw from z where nw > 1 order by 1, 2, 3 on conflict (s, p, o) do update set c = excluded.c),
   dd as (delete from cnt_dup u using z where u.s = z.s and u.p = z.p and u.o = z.o and z.nw < 2),
   ch as (select * from z where cw is distinct from cb),
-  ni as (insert into cnt_cs (cs) select distinct cw from ch where cw is not null on conflict (cs) do nothing returning id, cs),
+  ni as (insert into cnt_cs (cs) select distinct cw from ch where cw is not null on conflict (cnt_cs_h(cs)) do nothing returning id, cs),
   ids as (select id, cs from cnt_cs union all select id, cs from ni),
   kk as materialized (select ch.cb, ch.cw, ck.k, ck.x from ch cross join lateral cnt_keys(ch.s, ch.p, ch.o) ck),
   dl as (select q.k, q.x, i.id as cs, sum(q.n) as n from (select k, x, cb as a, -1 as n from kk where cb is not null union all select k, x, cw, 1 from kk where cw is not null) q
@@ -561,7 +564,7 @@ begin
   m as (select t.s, t.p, t.o, gc.c as oc, coalesce(ch.nc, gc.c) as nc from t join quad_head h on h.s = t.s and h.p = t.p and h.o = t.o join cnt_gc gc on gc.g = h.g left join ch on ch.g = h.g),
   z as (select s, p, o, array_agg(distinct oc order by oc) as cb, array_agg(distinct nc order by nc) as cw from m group by 1, 2, 3),
   ch2 as (select * from z where cb <> cw),
-  ni as (insert into cnt_cs (cs) select distinct cw from ch2 on conflict (cs) do nothing returning id, cs),
+  ni as (insert into cnt_cs (cs) select distinct cw from ch2 on conflict (cnt_cs_h(cs)) do nothing returning id, cs),
   ids as (select id, cs from cnt_cs union all select id, cs from ni),
   kk as materialized (select ch2.cb, ch2.cw, ck.k, ck.x from ch2 cross join lateral cnt_keys(ch2.s, ch2.p, ch2.o) ck),
   dl as (select q.k, q.x, i.id as cs, sum(q.n) as n from (select k, x, cb as a, -1 as n from kk union all select k, x, cw, 1 from kk) q join ids i on i.cs = q.a group by 1, 2, 3)
