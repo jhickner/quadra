@@ -22,6 +22,9 @@ static const char *USAGE =
     "\n"
     "Team data graph server: Git-pinned ontology, validated loads, change sets and approvals over Postgres, SPARQL 1.1 with SERVICE,\n"
     "quadra:similar() vector similarity and quadra:knn nearest-neighbour search on pgvector HNSW by node, text or query vector \"[0.12, ...]\" (PREFIX quadra: <urn:quadra:>; embeddings: in the config).\n"
+    "With embeddings.chunks (properties; whole, default 2000; size, default 1500; overlap, default 200 characters) text values up to whole are embedded as one passage\n"
+    "and longer ones split into size-character passages, kept beside their term: hits return the term once,\n"
+    "scored by its best passage, and quadra:snippet(?t, \"text\") gives that passage.\n"
     "Queries run as a read-only database role (QUADRA_READ_PG_URL to supply your own).\n"
     "\n"
     "options:\n"
@@ -39,9 +42,10 @@ static const char *USAGE =
     "  catalog [--host H] [--port N] [--token T]... [--catalog-schema S]\n"
     "                                                    run the shared catalog that servers register their graphs in\n"
     "  example-repos [--src DIR] [--out DIR]             build Git ontology repos from example folders, one tag per version folder\n"
-    "  embed                                             embed the label and definition of every term for quadra:similar() and quadra:knn\n"
-    "  vectors load FILE... --model ID | models | drop --model ID\n"
-    "                                                    vectors computed elsewhere: JSON lines {\"node\": IRI, \"hash\": H, \"vector\": [numbers]}\n"
+    "  embed                                             embed the label and definition of every term, and the chunks of embeddings.chunks properties\n"
+    "  vectors load FILE... --model ID [--chunks] | models | drop --model ID\n"
+    "                                                    vectors computed elsewhere: JSON lines {\"node\": IRI, \"hash\": H, \"vector\": [numbers]};\n"
+    "                                                    --chunks: passage vectors {\"node\": IRI, \"property\": IRI, \"text\": passage, \"vector\": [numbers]}\n"
     "  mcp [--url URL] [--token T] [--model M] [--prompt-hash H] [--list]\n"
     "                                                    MCP server on stdio for a running quadra (QUADRA_URL, QUADRA_TOKEN); tools follow the caller's role\n"
     "  code lint|link --repo R --work DIR [...]          code link tools: lint tags and shipping ranges, link code to the ontology\n"
@@ -494,8 +498,9 @@ int main(int argc, char **argv) {
     }
     quadra_vectors_stop(app);
     qj *st = quadra_vectors_sync(&x);
+    if (quadra_vectors_chunks_on(app)) st = quadra_chunks_sync(&x);
     out_json(&x, st);
-    int bad = qj_truthy(qj_get(st, "error"));
+    int bad = qj_truthy(qj_get(st, "error")) || qj_truthy(qj_path(st, "chunks.error"));
     return finish(app, &x, bad);
   }
   if (!strcmp(cmd, "vectors")) {
@@ -542,7 +547,7 @@ int main(int argc, char **argv) {
           return finish(app, &x, 1);
         }
         const char *base = strrchr(files[k], '/');
-        qj *r = quadra_vectors_load_lines(&x, model, "cli", base ? base + 1 : files[k], file_next, f);
+        qj *r = (flag(&a, "--chunks") ? quadra_chunks_load_lines : quadra_vectors_load_lines)(&x, model, "cli", base ? base + 1 : files[k], file_next, f);
         if (f != stdin) fclose(f);
         if (!tot) tot = r;
         else {

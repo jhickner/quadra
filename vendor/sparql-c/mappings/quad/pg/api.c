@@ -14,6 +14,8 @@ typedef struct {
   char *iri, *sql;
   int nargs;
   char *score;
+  char *cfn[4], *col[4];
+  int ncol;
 } spg_fn;
 
 struct spg {
@@ -46,11 +48,23 @@ static const char *knn_score_fn(void *ctx, const char *iri) {
   return 0;
 }
 
+static const char *knn_col_fn(void *ctx, const char *iri, int i, const char **col) {
+  spg *g = ctx;
+  for (int k = 0; k < g->nknns; k++)
+    if (!strcmp(g->knns[k].iri, iri)) {
+      if (i < 0 || i >= g->knns[k].ncol) return 0;
+      *col = g->knns[k].col[i];
+      return g->knns[k].cfn[i];
+    }
+  return 0;
+}
+
 static void hook(spg *g) {
   g->c.dh.ext = ext_fn;
   g->c.dh.ectx = g;
   g->c.qh.knn = knn_fn;
   g->c.qh.knn_score = knn_score_fn;
+  g->c.qh.knn_col = knn_col_fn;
 }
 
 const char *spg_schema_sql(void) { return pgc_schema_sql; }
@@ -77,6 +91,7 @@ void spg_close(spg *g) {
     free(g->knns[i].iri);
     free(g->knns[i].sql);
     free(g->knns[i].score);
+    for (int k = 0; k < g->knns[i].ncol; k++) free(g->knns[i].cfn[k]), free(g->knns[i].col[k]);
   }
   free(g->knns);
   free(g);
@@ -202,7 +217,7 @@ int spg_register_function(spg *g, const char *iri, const char *sql_name, int nar
   spg_fn *f = realloc(g->fns, sizeof *f * (size_t)(g->nfns + 1));
   if (!f) return cerr(&g->c, "out of memory");
   g->fns = f;
-  f[g->nfns] = (spg_fn){strdup(iri), strdup(sql_name), nargs, 0};
+  f[g->nfns] = (spg_fn){strdup(iri), strdup(sql_name), nargs, 0, {0}, {0}, 0};
   if (!f[g->nfns].iri || !f[g->nfns].sql) return cerr(&g->c, "out of memory");
   g->nfns++;
   return 1;
@@ -221,7 +236,7 @@ int spg_register_knn(spg *g, const char *iri, const char *sql_template) {
   spg_fn *f = realloc(g->knns, sizeof *f * (size_t)(g->nknns + 1));
   if (!f) return cerr(&g->c, "out of memory");
   g->knns = f;
-  f[g->nknns] = (spg_fn){strdup(iri), strdup(sql_template), 0, 0};
+  f[g->nknns] = (spg_fn){strdup(iri), strdup(sql_template), 0, 0, {0}, {0}, 0};
   if (!f[g->nknns].iri || !f[g->nknns].sql) return cerr(&g->c, "out of memory");
   g->nknns++;
   return 1;
@@ -234,6 +249,28 @@ int spg_register_knn_score(spg *g, const char *iri, const char *fn_iri) {
       if (fn_iri && *fn_iri && !f) return cerr(&g->c, "out of memory");
       free(g->knns[i].score);
       g->knns[i].score = f;
+      return 1;
+    }
+  return cerr(&g->c, "vector search IRI is not registered");
+}
+
+int spg_register_knn_column(spg *g, const char *iri, const char *fn_iri, const char *col) {
+  if (!fn_iri || !*fn_iri || !col || !*col) return cerr(&g->c, "vector search column needs a function IRI and a column name");
+  for (const char *p = col; *p; p++)
+    if (!((*p >= 'a' && *p <= 'z') || *p == '_')) return cerr(&g->c, "vector search column names are lower-case letters and _");
+  for (int i = 0; i < g->nknns; i++)
+    if (!strcmp(g->knns[i].iri, iri)) {
+      spg_fn *k = &g->knns[i];
+      int at = k->ncol;
+      for (int j = 0; j < k->ncol; j++)
+        if (!strcmp(k->cfn[j], fn_iri)) at = j;
+      if (at >= 4) return cerr(&g->c, "vector search takes at most 4 columns");
+      char *a = strdup(fn_iri), *b = strdup(col);
+      if (!a || !b) return free(a), free(b), cerr(&g->c, "out of memory");
+      if (at < k->ncol) free(k->cfn[at]), free(k->col[at]);
+      else k->ncol++;
+      k->cfn[at] = a;
+      k->col[at] = b;
       return 1;
     }
   return cerr(&g->c, "vector search IRI is not registered");

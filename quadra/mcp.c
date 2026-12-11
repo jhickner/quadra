@@ -20,7 +20,8 @@ static const char *SPARQL_DESC =
     "or release name. changeset: preview with that change set staged. quadra:similar(a, b) with PREFIX quadra: <urn:quadra:> gives the cosine similarity (xsd:double) of two "
     "terms, of a term and a text, or of a term and a query vector given as a JSON array string of the embedding's numbers, e.g. BIND(quadra:similar(?t, \"rail stays on after suspend\") AS ?score) ORDER BY DESC(?score). For nearest-neighbour search over the vector "
     "index, put ?t quadra:knn (\"rail stays on after suspend\" 20) first in the pattern: it binds the 20 nearest nodes you may read; a node IRI or a query vector string \"[0.12, -0.5, ...]\" works in place of the text; add \"exact\" for exact search or "
-    "\"model=ID\" for loaded vectors of another model.";
+    "\"model=ID\" for loaded vectors of another model. Long text values may be embedded as passages: a term then comes back once, scored by its best passage, and "
+    "BIND(quadra:snippet(?t, \"rail stays on after suspend\") AS ?passage) gives the passage that matched.";
 
 static const tool TOOLS[] = {
     {"quadra_session", "Who you are: person, role, groups, instance name, head version, counts.", "GET", "/api/session", "", T_GET},

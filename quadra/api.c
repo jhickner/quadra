@@ -1301,7 +1301,8 @@ static qj *h_vectors(call *c) {
     qj_set(o, "deleted", qj_int(A_, quadra_vectors_drop(x, model, qj_get(b, "nodes"))));
     return o;
   }
-  qj *res = quadra_vectors_load_lines(x, model, S(c->p, "id"), qp(c, "source") ? qp(c, "source") : "api", body_next, c);
+  int ch = qp(c, "chunks") && strcmp(qp(c, "chunks"), "0") && strcmp(qp(c, "chunks"), "false");
+  qj *res = (ch ? quadra_chunks_load_lines : quadra_vectors_load_lines)(x, model, S(c->p, "id"), qp(c, "source") ? qp(c, "source") : "api", body_next, c);
   c->status = qj_gi(res, "rejected", 0) ? 207 : 201;
   return res;
 }
@@ -2195,6 +2196,7 @@ static qj *h_admin_embed(call *c) {
   if (!quadra_vectors_on(x->app)) quadra_raise(x, 404, "embeddings are off in the config");
   if (!quadra_cfg_board(CFG, c->p)) quadra_raise(x, 403, "board only");
   qj *o = quadra_vectors_sync(x);
+  if (quadra_vectors_chunks_on(x->app) && qp(c, "chunks")) o = quadra_chunks_sync(x);
   qj_set(o, "on", qj_bool(A_, 1));
   qj_set(o, "function", qj_str(A_, QUADRA_FN_SIMILAR));
   return o;

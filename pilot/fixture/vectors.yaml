@@ -21,6 +21,9 @@ graphs:
   tickets: {label: Tickets, steward: vec-leads}
   chunks: {label: Document chunks, steward: vec-leads}
   sealed: {label: Sealed chunks, steward: vec-leads, marking: sealed}
+  docs: {label: Documents, steward: vec-leads}
+  docs3: {label: Document three, steward: vec-leads}
+  docs5: {label: Document five, steward: vec-leads}
 
 modules:
   kb:
@@ -59,6 +62,11 @@ embeddings:
   document_prefix: ""
   query_prefix: ""
   max_scan_tuples: 40
+  chunks:
+    properties: ["https://example.org/vec/ticket/notes"]
+    size: 120
+    overlap: 20
+    whole: 120
 
 limits:
   human: {timeout_ms: 10000, max_patterns: 30, page_rows: 10000, max_cost: 0}

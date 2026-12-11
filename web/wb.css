@@ -208,6 +208,7 @@
 .wb-match .nm:hover { color: var(--accent); text-decoration: underline !important; }
 .wb-match .sc { background: var(--tint); color: var(--accent); border-radius: 5px; padding: 1px 7px; font-size: 11.5px; line-height: 14px; flex-shrink: 0; }
 .wb-match .l2 { color: var(--sub); font-size: 12.5px; line-height: 16px; }
+.wb-match .l3 { color: var(--text); font-size: 12px; line-height: 16px; border-left: 2px solid var(--line); padding-left: 8px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .wb-match { cursor: pointer; outline: 0; }
 .wb-match:focus-visible { border-color: var(--accent); }
 .wb-match.first { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
